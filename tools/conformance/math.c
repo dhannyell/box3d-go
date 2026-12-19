@@ -1176,13 +1176,51 @@ static int collideHulls( float* out, const float* f )
 	return n;
 }
 
+// Returns a triangle that looks up, in different sizes.
+static void makeTriangle( b3Vec3* v, int c )
+{
+	float size = c % 4 == 2 ? 8.0f : 1.0f;
+	v[0] = (b3Vec3){ -size, 0.0f, -size };
+	v[1] = (b3Vec3){ -size, 0.0f, size };
+	v[2] = (b3Vec3){ size, 0.0f, c % 4 == 3 ? -0.95f : -size };
+	if ( c % 4 == 1 )
+	{
+		for ( int i = 0; i < 3; ++i )
+		{
+			v[i] = b3Add( v[i], (b3Vec3){ randomRange( -0.5f, 0.5f ), randomRange( -0.2f, 0.2f ), randomRange( -0.5f, 0.5f ) } );
+		}
+	}
+}
+
+// Writes a triangle in the frame of a shape that moves.
+static int putTriangles( float* f, const b3Vec3* triangle, b3Transform t, int count )
+{
+	float motion[7 * 8];
+	putMotion( motion, t, count );
+	for ( int i = 0; i < 3 * count; ++i )
+	{
+		put3( f + 3 * i, b3InvTransformPoint( get7( motion + 7 * ( i / 3 ) ), triangle[i % 3] ) );
+	}
+	return 9 * count;
+}
+
+static int putTriangleManifold( float* out, const b3LocalManifold* m )
+{
+	int n = putManifold( out, m );
+	if ( m->pointCount > 0 )
+	{
+		out[n++] = (float)m->feature;
+	}
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
 		printf( "fn %s %d\n", NAME, COUNT );                                                                           \
 		for ( int c = 0; c < COUNT; ++c )                                                                              \
 		{                                                                                                              \
-			float in[256] = { 0 }, out[512] = { 0 };                                                                    \
+			float in[256] = { 0 }, out[2048] = { 0 };                                                                   \
 			s_degenerate = c == 0;                                                    \
 			int inCount = fill( in, KINDS );                                                                           \
 			int outCount = 1;                                                                                          \
@@ -2005,6 +2043,101 @@ int main( void )
 		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
 		inCount += putMotion( in + inCount, t, 4 );
 		outCount = collideHulls( out, in );
+	} );
+
+	CASES( "collideTriangleAndSphere", 200, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c );
+		inCount = putSphere( in, c );
+		b3Sphere b = getSphere( in );
+		b3Transform t = placeConvex( triangle, 3, &b.center, 1, b.radius, c );
+		if ( c == 0 )
+		{
+			// The center is on the triangle.
+			t = (b3Transform){ b3MulSV( 0.5f, b3Add( triangle[0], triangle[2] ) ), b3Quat_identity };
+		}
+		inCount += putTriangles( in + inCount, triangle, t, 1 );
+		for ( int i = 0; i < 3; ++i )
+		{
+			triangle[i] = get3( in + 4 + 3 * i );
+		}
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideTriangleAndSphere( &m, 4, triangle, &b );
+		outCount = putTriangleManifold( out, &m );
+	} );
+	CASES( "collideTriangleAndCapsule", 900, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c / 3 );
+		inCount = putCapsule( in, c );
+		b3Capsule b = getCapsule( in );
+		// Some segments start through the triangle.
+		float radius = c % 8 < 4 ? b.radius : 0.0f;
+		b3Transform t = placeConvex( triangle, 3, &b.center1, 2, radius, c / 2 );
+		if ( c % 7 == 0 )
+		{
+			t = (b3Transform){ { randomRange( -1, 1 ), randomRange( 0.0f, 0.2f ), randomRange( -1, 0.5f ) }, randomQuat() };
+		}
+		if ( c == 1 )
+		{
+			// Both ends are over the edges of the triangle.
+			b = (b3Capsule){ { -0.5f, 0.0f, 0.0f }, { 0.5f, 0.0f, 0.0f }, 0.25f };
+			put3( in, b.center1 );
+			put3( in + 3, b.center2 );
+			in[6] = b.radius;
+			t = (b3Transform){ { -0.5f, 0.2f, 0.0f }, b3Quat_identity };
+		}
+		inCount += putTriangles( in + inCount, triangle, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			for ( int j = 0; j < 3; ++j )
+			{
+				triangle[j] = get3( in + 7 + 9 * i + 3 * j );
+			}
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideTriangleAndCapsule( &m, 4, triangle, &b, &cache );
+			outCount += putTriangleManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "collideTriangleAndHull", 1200, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c / 6 );
+		inCount = putConvex( in, c );
+		int k = 0;
+		b3HullData* b = getConvex( in, &k );
+		int manual = c % 10 < 7 ? 0 : b3_manualFaceAxisA + c % 10 - 7;
+		bool speculative = c % 4 != 1;
+		in[inCount++] = (float)manual;
+		in[inCount++] = (float)speculative;
+		b3Transform t = placeConvex( triangle, 3, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += putTriangles( in + inCount, triangle, t, 4 );
+		b3SATCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 4; ++i )
+		{
+			for ( int j = 0; j < 3; ++j )
+			{
+				triangle[j] = get3( in + k + 2 + 9 * i + 3 * j );
+			}
+			if ( manual != 0 )
+			{
+				cache = (b3SATCache){ .type = (uint8_t)manual };
+			}
+			b3LocalManifoldPoint points[64] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideTriangleAndHull( &m, 64, triangle[0], triangle[1], triangle[2], b, &cache, speculative );
+			outCount += putTriangleManifold( out + outCount, &m );
+			out[outCount++] = cache.separation;
+			out[outCount++] = (float)cache.type;
+			out[outCount++] = (float)cache.indexA;
+			out[outCount++] = (float)cache.indexB;
+			// The reference also counts a manual axis as a hit.
+			out[outCount++] = manual != 0 ? 0.0f : (float)cache.hit;
+		}
 	} );
 
 	return 0;

@@ -137,13 +137,17 @@ divergence keeps its number and gains a `Resolved` line.
 
 ### D-011 The collide functions return the manifold
 
-- File: convex_manifold.go (upstream `b3CollideSpheres` and the others)
+- File: convex_manifold.go, triangle_manifold.go (upstream `b3CollideSpheres`
+  and the others)
 - Tier: T2
 - Reason: the reference writes to a manifold and a point buffer of the caller,
   and returns nothing when the capacity is too small. Two convex shapes never
   have more than four points.
 - Behaviour: each function returns a `LocalManifold` with room for four points,
   and does not allocate. The caches can be nil. A `SATCache` with a type that
-  is not for two hulls panics, where the reference asserts.
+  is not for these shapes panics, where the reference asserts. A contact with
+  a triangle can have more points, so it is a `TriangleManifold` with a slice.
+  The caller can give the memory. A small buffer grows, where the reference
+  drops points. A manual axis does not count as a cache hit.
 - Test: TestCollideDoesNotAllocate and TestCollideHullsRejectsAnotherCache in
   manifold_test.go

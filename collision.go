@@ -324,6 +324,20 @@ type LocalManifold struct {
 	PointCount int
 }
 
+// TriangleManifold holds the contact points of a triangle and another shape, in
+// the frame of the other shape.
+type TriangleManifold struct {
+	// Normal is a unit vector that points from the triangle to the shape. It is
+	// zero when there are no points.
+	Normal Vec3
+
+	// Points is empty when the shapes do not touch.
+	Points []LocalManifoldPoint
+
+	// Feature is the part of the triangle or of the hull that gives the normal.
+	Feature TriangleFeature
+}
+
 // SeparatingFeature is the kind of an axis that separates two shapes.
 type SeparatingFeature uint8
 

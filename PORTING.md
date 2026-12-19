@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17 and 20 to 24 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17 and 20 to 25 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -256,9 +256,12 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 24 have landed, with these gaps:
   time counts, but no body falls asleep until the islands land. `stepIndex`
   and the contact softness wait for their first reader.
 - Orders 18 and 19: the step needs no arena yet.
-- Order 24: `LocalManifold` has no triangle fields yet. They land with the
-  triangle manifolds. `b3GetBestAxis` has no reader in the reference, so it
-  does not cross.
+- Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
+  cross.
+- Order 25: `b3BuildTriangleAndCapsuleFaceContact` and
+  `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
+  normal to the triangle. They land there, on top of the methods that clip
+  against the triangle. So do the triangle index and the flags of a point.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -269,7 +272,7 @@ file has no other dependency. What is left of order 38 is the continuous stage
 of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
-Order 25, `triangle_manifold.go`, is next.
+Order 26, `contact.go`, is next.
 
 ## The map
 

@@ -118,9 +118,8 @@ func capsuleSegment(p, q Vec3) [2]clipVertex {
 // clipSegment keeps the part of a segment behind a plane. It returns false
 // when the part has no length.
 func clipSegment(segment *[2]clipVertex, plane Plane) bool {
-	vertex1, vertex2 := segment[0], segment[1]
-	distance1 := planeSeparation(plane, vertex1.position)
-	distance2 := planeSeparation(plane, vertex2.position)
+	distance1 := planeSeparation(plane, segment[0].position)
+	distance2 := planeSeparation(plane, segment[1].position)
 	if distance1 <= 0 && distance2 <= 0 {
 		return true
 	}
@@ -128,7 +127,15 @@ func clipSegment(segment *[2]clipVertex, plane Plane) bool {
 		return false
 	}
 
-	// The vertex that is behind comes first, so the segment can turn around.
+	cutSegment(segment, distance1, distance2)
+	return true
+}
+
+// cutSegment cuts a segment at a plane. The distances of its ends to the plane
+// have different signs. The end that is behind comes first in the result, so
+// the segment can turn around.
+func cutSegment(segment *[2]clipVertex, distance1, distance2 float32) {
+	vertex1, vertex2 := segment[0], segment[1]
 	t := distance1 / (distance1 - distance2)
 	cut := clipVertex{position: Lerp(vertex1.position, vertex2.position, t)}
 	if distance1 > 0 {
@@ -138,7 +145,6 @@ func clipSegment(segment *[2]clipVertex, plane Plane) bool {
 		cut.pair = vertex2.pair
 	}
 	segment[1] = cut
-	return true
 }
 
 // sidePlane returns the plane through an edge of a face that looks away from
@@ -508,6 +514,23 @@ func appendFacePolygon(
 	}
 }
 
+// clipToFace clips a polygon against the sides of a face. It stops when less
+// than three vertices are left. It uses the memory of both slices.
+func (h *HullData) clipToFace(polygon, spare []clipVertex, face int) []clipVertex {
+	refPlane := h.planes[face]
+	first := h.faces[face].Edge
+	for edge := first; ; {
+		side, next := h.sidePlane(edge, refPlane.Normal)
+		clipped := clipPolygon(spare[:0], polygon, side, int(edge), refPlane)
+		polygon, spare = clipped, polygon
+
+		edge = next
+		if len(polygon) < 3 || edge == first {
+			return polygon
+		}
+	}
+}
+
 // collideFaceA clips a face of hull B against a face of hull A. The vertex is
 // the one of hull B that is the closest to the face. The type of the returned
 // cache is InvalidAxis when the hulls do not touch.
@@ -517,21 +540,9 @@ func collideFaceA(hullA, hullB *HullData, transformBtoA Transform, face, vertex 
 
 	var buffer1, buffer2 [maxClipPoints]clipVertex
 	polygon := appendFacePolygon(buffer1[:0], hullB, incident, transformBtoA, refPlane)
-	spare := buffer2[:0]
-
-	first := hullA.faces[face].Edge
-	for edge := first; ; {
-		side, next := hullA.sidePlane(edge, refPlane.Normal)
-		clipped := clipPolygon(spare[:0], polygon, side, int(edge), refPlane)
-		polygon, spare = clipped, polygon
-		if len(polygon) < 3 {
-			return LocalManifold{}, SATCache{}
-		}
-
-		edge = next
-		if edge == first {
-			break
-		}
+	polygon = hullA.clipToFace(polygon, buffer2[:0], face)
+	if len(polygon) < 3 {
+		return LocalManifold{}, SATCache{}
 	}
 
 	// The point halfway to the face does not move when the other hull gets the
@@ -708,12 +719,7 @@ func CollideHulls(hullA, hullB *HullData, transformBtoA Transform, cache *SATCac
 		case FaceAxisB:
 			axis = query.faceB
 		}
-		*cache = SATCache{
-			Separation: axis.separation,
-			Type:       query.separatedFeature,
-			IndexA:     uint8(axis.indexA),
-			IndexB:     uint8(axis.indexB),
-		}
+		*cache = axis.cache(axis.separation, query.separatedFeature)
 		return LocalManifold{}
 	}
 

@@ -138,18 +138,77 @@ func traceCollideHulls(a *traceArgs) []float32 {
 	return out
 }
 
+func (a *traceArgs) triangle() *[3]Vec3 { return &[3]Vec3{a.v3(), a.v3(), a.v3()} }
+
+func flatTriangleManifold(m TriangleManifold) []float32 {
+	out := flat(len(m.Points))
+	if len(m.Points) == 0 {
+		return out
+	}
+	out = append(out, flat(m.Normal)...)
+	for _, p := range m.Points {
+		out = append(out, flat(p.Point, p.Separation, uint64(p.Pair.id()))...)
+	}
+	return append(out, float32(m.Feature))
+}
+
+func traceCollideTriangleAndSphere(a *traceArgs) []float32 {
+	sphere := a.sphere()
+	return flatTriangleManifold(CollideTriangleAndSphere(a.triangle(), sphere, nil))
+}
+
+func traceCollideTriangleAndCapsule(a *traceArgs) []float32 {
+	capsule := a.capsule()
+	var cache SimplexCache
+	var out []float32
+	for range 3 {
+		out = append(out, flatTriangleManifold(CollideTriangleAndCapsule(a.triangle(), capsule, &cache, nil))...)
+		out = append(out, float32(cache.Count))
+	}
+	return out
+}
+
+func traceCollideTriangleAndHull(a *traceArgs) []float32 {
+	hull := a.convex()
+	manual := SeparatingFeature(a.f())
+	speculative := a.f() != 0
+	var cache SATCache
+	var out []float32
+	for range 4 {
+		if manual != InvalidAxis {
+			cache = SATCache{Type: manual}
+		}
+		m := CollideTriangleAndHull(a.triangle(), hull, &cache, speculative, nil)
+		out = append(out, flatTriangleManifold(m)...)
+		out = append(out, flat(cache.Separation, int(cache.Type), int(cache.IndexA), int(cache.IndexB), cache.Hit)...)
+	}
+	return out
+}
+
 // A step runs these for every pair of shapes that are close.
 func TestCollideDoesNotAllocate(t *testing.T) {
 	box := MakeCubeHull(0.5)
 	sphere := &Sphere{Radius: 0.5}
 	capsule := &Capsule{Center1: Vec3{X: -0.3}, Center2: Vec3{X: 0.3}, Radius: 0.5}
 	touching := Transform{P: Vec3{Y: 0.99}, Q: QuatIdentity()}
+	triangle := &[3]Vec3{{X: -1, Y: -0.49, Z: -1}, {X: -1, Y: -0.49, Z: 1}, {X: 1, Y: -0.49, Z: -1}}
+	points := make([]LocalManifoldPoint, 16)
+	single := func(m TriangleManifold) LocalManifold { return LocalManifold{PointCount: len(m.Points)} }
 	for name, collide := range map[string]func() LocalManifold{
 		"hulls":           func() LocalManifold { return CollideHulls(box, box, touching, nil) },
 		"hull, sphere":    func() LocalManifold { return CollideHullAndSphere(box, sphere, touching, nil) },
 		"hull, capsule":   func() LocalManifold { return CollideHullAndCapsule(box, capsule, touching, nil) },
 		"capsules":        func() LocalManifold { return CollideCapsules(capsule, capsule, touching) },
 		"capsule, sphere": func() LocalManifold { return CollideCapsuleAndSphere(capsule, sphere, touching) },
+		"triangle, sphere": func() LocalManifold {
+			return single(CollideTriangleAndSphere(triangle, sphere, points))
+		},
+		"triangle, capsule": func() LocalManifold {
+			return single(CollideTriangleAndCapsule(triangle, capsule, nil, points))
+		},
+		"triangle, hull": func() LocalManifold {
+			return single(CollideTriangleAndHull(triangle, box, nil, true, points))
+		},
 	} {
 		if collide().PointCount == 0 {
 			t.Errorf("%s: no contact", name)

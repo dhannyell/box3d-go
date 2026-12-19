@@ -15,6 +15,11 @@ type separatingAxis struct {
 	indexB int
 }
 
+// cache returns the axis in the form that the next call reads.
+func (a *separatingAxis) cache(separation float32, kind SeparatingFeature) SATCache {
+	return SATCache{Separation: separation, Type: kind, IndexA: uint8(a.indexA), IndexB: uint8(a.indexB)}
+}
+
 // axisQuery holds the best axis of each kind.
 type axisQuery struct {
 	faceA separatingAxis
