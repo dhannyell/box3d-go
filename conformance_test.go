@@ -385,7 +385,10 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 		point, feature := closestPointOnTriangle(a.v3(), a.v3(), a.v3(), a.v3())
 		return flat(point, int(feature))
 	},
-	"worldSteps": traceWorldSteps,
+	"worldSteps":    traceWorldSteps,
+	"pairSet":       tracePairSet,
+	"contactLinks":  traceContactLinks,
+	"updateContact": traceUpdateContact,
 }
 
 func traceRayCastAABB(a *traceArgs) []float32 {

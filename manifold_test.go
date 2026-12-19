@@ -185,6 +185,147 @@ func traceCollideTriangleAndHull(a *traceArgs) []float32 {
 	return out
 }
 
+// createGeometry adds a sphere, a capsule or a hull to a body.
+func (a *traceArgs) createGeometry(body BodyId, options int) {
+	var geometry shape
+	switch a.f() {
+	case 0:
+		geometry = shape{shapeType: SphereShape, sphere: *a.sphere()}
+	case 1:
+		geometry = shape{shapeType: CapsuleShape, capsule: *a.capsule()}
+	default:
+		geometry = shape{shapeType: HullShape, hull: a.convex()}
+	}
+	def := DefaultShapeDef()
+	def.BaseMaterial.Friction = a.f()
+	def.BaseMaterial.Restitution = a.f()
+	def.BaseMaterial.RollingResistance = a.f()
+	def.BaseMaterial.TangentVelocity = a.v3()
+	def.EnableHitEvents = options&4 != 0
+	def.EnablePreSolveEvents = options&8 == 0
+	if options&16 != 0 {
+		// A convex shape uses the first one.
+		def.Materials = []SurfaceMaterial{def.BaseMaterial, DefaultSurfaceMaterial()}
+		def.BaseMaterial.Friction = 9
+	}
+	switch geometry.shapeType {
+	case SphereShape:
+		CreateSphereShape(body, &def, &geometry.sphere)
+	case CapsuleShape:
+		CreateCapsuleShape(body, &def, &geometry.capsule)
+	default:
+		CreateHullShape(body, &def, geometry.hull)
+	}
+}
+
+func flatContact(c *contact) []float32 {
+	out := flat(
+		uint64(c.flags), c.friction, c.restitution, c.rollingResistance, c.tangentVelocity, len(c.manifolds),
+	)
+	for i := range c.manifolds {
+		m := &c.manifolds[i]
+		out = append(out, flat(m.Normal, m.TwistImpulse, m.FrictionImpulse, m.RollingImpulse, m.PointCount)...)
+		for _, p := range m.Points[:m.PointCount] {
+			out = append(out, flat(
+				p.AnchorA, p.AnchorB, p.Separation, p.NormalImpulse, p.TotalNormalImpulse, p.NormalVelocity,
+				uint64(p.FeatureId), p.Persisted,
+			)...)
+		}
+	}
+	return out
+}
+
+func traceUpdateContact(a *traceArgs) []float32 {
+	worldDef := DefaultWorldDef()
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	w := getWorldFromId(worldId)
+
+	options := int(a.f())
+	var preSolve []float32
+	if options&1 != 0 {
+		worldId.SetPreSolveCallback(func(_, _ ShapeId, point Pos, normal Vec3) bool {
+			preSolve = flat(point, normal)
+			return point.X < 0.25
+		})
+	}
+	var sims [2]*bodySim
+	for i := range sims {
+		def := DefaultBodyDef()
+		if i == 1 || options&2 == 0 {
+			def.Type = DynamicBody
+		}
+		a.createGeometry(CreateBody(worldId, &def), options)
+	}
+	for i := range sims {
+		sims[i] = w.bodySim(&w.bodies[i])
+	}
+	w.createContact(&w.shapes[1], &w.shapes[0])
+	c := &w.contacts[0]
+	simA, simB := sims[c.edges[0].bodyId], sims[c.edges[1].bodyId]
+
+	move := func(sim *bodySim, transform Transform) {
+		sim.transform = transform
+		sim.center = TransformPoint(transform, sim.localCenter)
+	}
+	poseA := a.transform()
+	var poses [4]Transform
+	for i := range poses {
+		poses[i] = a.transform()
+	}
+	smallMove := a.transform()
+
+	var out []float32
+	for i, pose := range poses {
+		move(sims[0], poseA)
+		move(sims[1], MulTransforms(poseA, pose))
+		if i == 2 {
+			for j := range w.shapes {
+				w.shapes[j].flags &^= enableHitEvents
+				w.shapes[j].firstMaterial().RollingResistance = 0
+			}
+		}
+		c.flags |= relativeTransformValid
+		c.cachedRotationA, c.cachedRotationB = simA.transform.Q, simB.transform.Q
+		preSolve = make([]float32, 6)
+		out = append(out, flat(w.updateContact(c, simA, simB))...)
+		out = append(out, preSolve...)
+		out = append(out, flatContact(c)...)
+
+		for j := range c.manifolds {
+			m := &c.manifolds[j]
+			m.TwistImpulse = 0.5 + float32(i)
+			m.FrictionImpulse = Vec3{X: 1, Y: 2, Z: float32(i)}
+			m.RollingImpulse = Vec3{X: 3, Y: float32(i), Z: 4}
+			for k := range m.PointCount {
+				p := &m.Points[k]
+				p.baseSeparation = p.Separation
+				p.NormalImpulse = float32(10*i + k + 1)
+				p.TotalNormalImpulse = 7
+				p.NormalVelocity = -2
+			}
+		}
+		moved := sims[1].transform
+		move(sims[1], Transform{P: moved.P.Add(smallMove.P), Q: MulQuat(smallMove.Q, moved.Q)})
+		awakeSims, staticSims := w.fixedSets[awakeSet].bodySims, w.fixedSets[staticSet].bodySims
+
+		// The first call does nothing, because the flag is not set.
+		c.prepareRecycledContact(awakeSims, staticSims)
+		if len(c.manifolds) > 0 {
+			out = append(out, c.manifolds[0].Points[0].Separation)
+		}
+		c.flags |= simRecycled
+		c.prepareRecycledContact(awakeSims, staticSims)
+		out = append(out, flatContact(c)...)
+		for j := range c.manifolds {
+			for k := range c.manifolds[j].Points {
+				c.manifolds[j].Points[k].NormalVelocity = -2
+			}
+		}
+	}
+	return out
+}
+
 // A step runs these for every pair of shapes that are close.
 func TestCollideDoesNotAllocate(t *testing.T) {
 	box := MakeCubeHull(0.5)
@@ -216,6 +357,29 @@ func TestCollideDoesNotAllocate(t *testing.T) {
 		if n := testing.AllocsPerRun(10, func() { collide() }); n != 0 {
 			t.Errorf("%s: %v allocations", name, n)
 		}
+	}
+}
+
+// A contact that starts and stops touching uses its memory again.
+func TestUpdateContactDoesNotAllocate(t *testing.T) {
+	worldId := createTestWorld(t)
+	w := getWorldFromId(worldId)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	bodyDef.Type = DynamicBody
+	for range 2 {
+		CreateHullShape(CreateBody(worldId, &bodyDef), &shapeDef, MakeCubeHull(0.5))
+	}
+	w.createContact(&w.shapes[0], &w.shapes[1])
+	a, b := w.bodySim(&w.bodies[0]), w.bodySim(&w.bodies[1])
+	if n := testing.AllocsPerRun(10, func() {
+		for _, height := range []float32{0.99, 2} {
+			b.transform.P.Y = height
+			if touching := w.updateContact(&w.contacts[0], a, b); touching != (height < 1) {
+				t.Errorf("at height %v: touching is %v", height, touching)
+			}
+		}
+	}); n != 0 {
+		t.Errorf("an update allocates %v times, want 0", n)
 	}
 }
 

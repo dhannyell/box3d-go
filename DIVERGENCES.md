@@ -151,3 +151,15 @@ divergence keeps its number and gains a `Resolved` line.
   drops points. A manual axis does not count as a cache hit.
 - Test: TestCollideDoesNotAllocate and TestCollideHullsRejectsAnotherCache in
   manifold_test.go
+
+### D-012 A contact owns its manifolds
+
+- File: contact.go (upstream `b3ResizeContactManifolds` and `b3AddType`)
+- Tier: T2
+- Reason: the reference takes manifolds from shared pools behind a lock. In Go
+  a slice does the same, and no worker waits. It also fills a table with the
+  pairs of shape types at the start.
+- Behaviour: a contact slot keeps its memory for its next contact. An order of
+  the shape types replaces the table. The pre-solve callback takes no context.
+  `ContactId.GetData` panics for a stale id, as in D-008.
+- Test: TestUpdateContactDoesNotAllocate in manifold_test.go

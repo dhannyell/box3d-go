@@ -46,6 +46,8 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		h:            timeStep / float32(subStepCount),
 		subStepCount: subStepCount,
 	})
+	w.endEventIndex = 1 - w.endEventIndex
+	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
 	w.locked = false
 }
 

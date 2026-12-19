@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17 and 20 to 25 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -244,9 +244,9 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 25 have landed, with these gaps:
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
   - the broad phase proxies, and with them the pairs that a new shape needs;
-  - the islands, the contacts and the joints, and with them the functions that
+  - the islands and the joints, and with them the functions that
     move a body between sets: sleep, merge, enable, disable and a change of
-    type. Wake has landed, without its contacts and islands;
+    type. Wake has landed, without its touching contacts and islands;
   - the sensors, so `CreateSphereShape` and the others refuse a sensor;
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
@@ -262,6 +262,14 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 25 have landed, with these gaps:
   `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
   normal to the triangle. They land there, on top of the methods that clip
   against the triangle. So do the triangle index and the flags of a point.
+- Order 26: a contact exists, finds its points and goes away with its shapes,
+  but no step creates one yet. The collide stage of the step does, after the
+  broad phase. These parts wait:
+  - the links to the island and to the graph color, at orders 30 and 31;
+  - the compound, mesh and height field shapes, at `shapes2`, and with them the
+    child index, the flip of a manifold and the limit of eight manifolds;
+  - the counters of the separating axis test;
+  - the begin and hit events, and the function that returns the events.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -272,7 +280,7 @@ file has no other dependency. What is left of order 38 is the continuous stage
 of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
-Order 26, `contact.go`, is next.
+Order 28, the collide and solver stages, is next. It needs orders 29 to 35.
 
 ## The map
 

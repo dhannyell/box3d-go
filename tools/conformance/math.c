@@ -3,6 +3,7 @@
 // See README.md for the build and the format.
 #include "aabb.h"
 #include "body.h"
+#include "contact.h"
 #include "hull.h"
 #include "math_internal.h"
 #include "manifold.h"
@@ -10,6 +11,7 @@
 #include "recording.h"
 #include "shape.h"
 #include "solver_set.h"
+#include "table.h"
 
 #include "box3d/box3d.h"
 #include "box3d/collision.h"
@@ -1214,6 +1216,410 @@ static int putTriangleManifold( float* out, const b3LocalManifold* m )
 	return n;
 }
 
+// Adds and removes pairs. Writes each answer and then the slots.
+static int pairSet( float* out, const float* f, int count )
+{
+	b3HashSet set = b3CreateSet( 1 );
+	int n = 0;
+	for ( int i = 0; i < count; i += 3 )
+	{
+		uint64_t key = b3ShapePairKey( (int)f[i + 1], (int)f[i + 2], 0 );
+		out[n++] = (float)( f[i] < 5.0f ? b3AddKey( &set, key ) : b3RemoveKey( &set, key ) );
+	}
+	out[n++] = (float)set.count;
+	for ( uint32_t i = 0; i < set.capacity; ++i )
+	{
+		n += putBits( out + n, set.items[i].key );
+	}
+	b3DestroySet( &set );
+	return n;
+}
+
+// Writes the lists of contacts of the bodies and of the solver sets.
+static int putContactLinks( float* out, b3World* world )
+{
+	int n = putLinks( out, world );
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		b3Body* body = world->bodies.data + i;
+		bool used = body->id != B3_NULL_INDEX;
+		out[n++] = used ? (float)body->headContactKey : 0.0f;
+		out[n++] = used ? (float)body->contactCount : 0.0f;
+	}
+	for ( int i = 0; i < world->contacts.count; ++i )
+	{
+		b3Contact* contact = world->contacts.data + i;
+		out[n++] = (float)contact->generation;
+		out[n++] = (float)contact->contactId;
+		if ( contact->contactId == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		out[n++] = (float)contact->setIndex;
+		out[n++] = (float)contact->localIndex;
+		out[n++] = (float)contact->shapeIdA;
+		out[n++] = (float)contact->shapeIdB;
+		out[n++] = (float)contact->encodedBodySimA;
+		out[n++] = (float)contact->encodedBodySimB;
+		n += putBits( out + n, contact->flags );
+		out[n++] = contact->rollingResistance;
+		for ( int j = 0; j < 2; ++j )
+		{
+			out[n++] = (float)contact->edges[j].bodyId;
+			out[n++] = (float)contact->edges[j].prevKey;
+			out[n++] = (float)contact->edges[j].nextKey;
+		}
+	}
+	for ( int i = 0; i < b3GetSolverSetCount( world ); ++i )
+	{
+		b3SolverSet* set = b3GetSolverSet( world, i );
+		out[n++] = (float)set->contactIndices.count;
+		for ( int j = 0; j < set->contactIndices.count; ++j )
+		{
+			out[n++] = (float)set->contactIndices.data[j];
+		}
+	}
+	out[n++] = (float)world->broadPhase.pairSet.count;
+	for ( int i = 0; i < world->contactEndEvents[0].count; ++i )
+	{
+		b3ContactEndTouchEvent* event = world->contactEndEvents[0].data + i;
+		n += putBits( out + n, b3StoreShapeId( event->shapeIdA ) );
+		n += putBits( out + n, b3StoreShapeId( event->shapeIdB ) );
+		out[n++] = (float)event->contactId.index1;
+		out[n++] = (float)event->contactId.generation;
+	}
+	return n;
+}
+
+static b3ShapeId createContactShape( b3BodyId bodyId, int kind, int pick )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.baseMaterial.rollingResistance = 0.01f * (float)( pick % 4 );
+	def.enableContactEvents = pick % 2 == 0;
+	def.enableHitEvents = pick % 5 == 0;
+	def.enablePreSolveEvents = pick % 6 == 0;
+	def.enableSpeculativeContact = pick % 7 != 0;
+	if ( kind == 0 )
+	{
+		b3Sphere sphere = { { 0.0f, 0.0f, 0.0f }, 0.5f };
+		return b3CreateSphereShape( bodyId, &def, &sphere );
+	}
+	if ( kind == 1 )
+	{
+		b3Capsule capsule = { { -1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, 0.25f };
+		return b3CreateCapsuleShape( bodyId, &def, &capsule );
+	}
+	b3BoxHull box = b3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	return b3CreateHullShape( bodyId, &def, &box.base );
+}
+
+// Creates and destroys bodies, shapes and contacts in a random order. Two
+// inputs select each operation and its target.
+static int contactLinks( float* out, const float* f, int count )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3BodyId bodies[128];
+	int bodyCount = 0;
+
+	for ( int i = 0; i < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 4 || bodyCount < 2 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = (b3BodyType)( pick % 3 );
+			def.isEnabled = pick % 11 != 0;
+			def.isAwake = pick % 5 > 1;
+			def.enableContactRecycling = pick % 13 != 0;
+			bodies[bodyCount] = b3CreateBody( worldId, &def );
+			createContactShape( bodies[bodyCount], pick / 7 % 3, pick );
+			bodyCount += 1;
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		if ( kind < 5 )
+		{
+			createContactShape( target, pick / 7 % 3, pick );
+		}
+		else if ( kind < 14 )
+		{
+			b3Shape* shapeA = world->shapes.data + pick % world->shapes.count;
+			b3Shape* shapeB = world->shapes.data + pick / 100 % world->shapes.count;
+			if ( shapeA->id == B3_NULL_INDEX || shapeB->id == B3_NULL_INDEX || shapeA->bodyId == shapeB->bodyId )
+			{
+				continue;
+			}
+			int setA = world->bodies.data[shapeA->bodyId].setIndex;
+			int setB = world->bodies.data[shapeB->bodyId].setIndex;
+			if ( setA == b3_disabledSet || setB == b3_disabledSet || ( setA == b3_staticSet && setB == b3_staticSet ) ||
+				 b3ContainsKey( &world->broadPhase.pairSet, b3ShapePairKey( shapeA->id, shapeB->id, 0 ) ) )
+			{
+				continue;
+			}
+			b3CreateContact( world, shapeA, shapeB, 0 );
+			b3Contact* contact = world->contacts.data + b3GetIdCapacity( &world->contactIdPool ) - 1;
+			if ( pick % 3 != 0 && contact->setIndex == b3_awakeSet )
+			{
+				contact->flags |= b3_contactTouchingFlag;
+			}
+		}
+		else if ( kind < 16 && world->contacts.count > 0 )
+		{
+			b3Contact* contact = world->contacts.data + pick % world->contacts.count;
+			if ( contact->contactId != B3_NULL_INDEX )
+			{
+				b3DestroyContact( world, contact, pick % 2 == 0 );
+			}
+		}
+		else if ( kind < 17 )
+		{
+			b3WakeBody( world, world->bodies.data + target.index1 - 1 );
+		}
+		else if ( kind < 18 )
+		{
+			b3ShapeId shapes[32];
+			int shapeCount = b3Body_GetShapes( target, shapes, 32 );
+			if ( shapeCount > 0 )
+			{
+				b3DestroyShape( shapes[pick / 7 % shapeCount], true );
+			}
+		}
+		else
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+
+	int n = putContactLinks( out, world );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Writes the geometry of a sphere, a capsule or a hull.
+static int putGeometry( float* f, int kind, int c )
+{
+	f[0] = (float)kind;
+	return 1 + ( kind == 0 ? putSphere( f + 1, c ) : kind == 1 ? putCapsule( f + 1, c ) : putConvex( f + 1, c ) );
+}
+
+typedef struct Geometry
+{
+	int kind;
+	b3Sphere sphere;
+	b3Capsule capsule;
+	b3HullData* hull;
+	b3SurfaceMaterial material;
+} Geometry;
+
+static Geometry getGeometry( const float* f, int* k )
+{
+	Geometry g = { .kind = (int)f[( *k )++], .material = b3DefaultSurfaceMaterial() };
+	if ( g.kind == 0 )
+	{
+		g.sphere = getSphere( f + *k );
+		*k += 4;
+	}
+	else if ( g.kind == 1 )
+	{
+		g.capsule = getCapsule( f + *k );
+		*k += 7;
+	}
+	else
+	{
+		g.hull = getConvex( f, k );
+	}
+	return g;
+}
+
+static const b3Vec3* geometryPoints( const Geometry* g, int* count, float* radius )
+{
+	*count = g->kind == 0 ? 1 : g->kind == 1 ? 2 : g->hull->vertexCount;
+	*radius = g->kind == 0 ? g->sphere.radius : g->kind == 1 ? g->capsule.radius : 0.0f;
+	return g->kind == 0 ? &g->sphere.center : g->kind == 1 ? &g->capsule.center1 : b3GetHullPoints( g->hull );
+}
+
+static b3ShapeId createGeometry( b3BodyId bodyId, const b3ShapeDef* def, const Geometry* g )
+{
+	return g->kind == 0	  ? b3CreateSphereShape( bodyId, def, &g->sphere )
+		   : g->kind == 1 ? b3CreateCapsuleShape( bodyId, def, &g->capsule )
+						  : b3CreateHullShape( bodyId, def, g->hull );
+}
+
+static float s_preSolve[6];
+
+static bool preSolve( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)shapeIdA;
+	(void)shapeIdB;
+	(void)context;
+	put3( s_preSolve, point );
+	put3( s_preSolve + 3, normal );
+	return point.x < 0.25f;
+}
+
+static int putContact( float* out, const b3Contact* contact )
+{
+	int n = putBits( out, contact->flags );
+	out[n++] = contact->friction;
+	out[n++] = contact->restitution;
+	out[n++] = contact->rollingResistance;
+	n += put3( out + n, contact->tangentVelocity );
+	out[n++] = (float)contact->manifoldCount;
+	for ( int i = 0; i < contact->manifoldCount; ++i )
+	{
+		const b3Manifold* m = contact->manifolds + i;
+		n += put3( out + n, m->normal );
+		out[n++] = m->twistImpulse;
+		n += put3( out + n, m->frictionImpulse );
+		n += put3( out + n, m->rollingImpulse );
+		out[n++] = (float)m->pointCount;
+		for ( int j = 0; j < m->pointCount; ++j )
+		{
+			const b3ManifoldPoint* p = m->points + j;
+			n += put3( out + n, p->anchorA );
+			n += put3( out + n, p->anchorB );
+			out[n++] = p->separation;
+			out[n++] = p->normalImpulse;
+			out[n++] = p->totalNormalImpulse;
+			out[n++] = p->normalVelocity;
+			n += putBits( out + n, p->featureId );
+			out[n++] = (float)p->persisted;
+		}
+	}
+	return n;
+}
+
+static void moveSim( b3BodySim* sim, b3Transform transform )
+{
+	sim->transform = transform;
+	sim->center = b3TransformWorldPoint( transform, sim->localCenter );
+}
+
+// Updates a contact at four poses. After each update it writes impulses, moves
+// body B a little and recycles the contact.
+static int updateContact( float* out, const float* f )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+
+	int k = 0;
+	int options = (int)f[k++];
+	if ( options & 1 )
+	{
+		b3World_SetPreSolveCallback( worldId, preSolve, NULL );
+	}
+	b3BodyId bodies[2];
+	b3ShapeId shapes[2];
+	for ( int i = 0; i < 2; ++i )
+	{
+		Geometry g = getGeometry( f, &k );
+		b3BodyDef bodyDef = b3DefaultBodyDef();
+		bodyDef.type = i == 0 && ( options & 2 ) ? b3_staticBody : b3_dynamicBody;
+		bodies[i] = b3CreateBody( worldId, &bodyDef );
+		b3ShapeDef def = b3DefaultShapeDef();
+		def.baseMaterial.friction = f[k++];
+		def.baseMaterial.restitution = f[k++];
+		def.baseMaterial.rollingResistance = f[k++];
+		def.baseMaterial.tangentVelocity = get3( f + k );
+		k += 3;
+		def.enableHitEvents = ( options & 4 ) != 0;
+		def.enablePreSolveEvents = ( options & 8 ) == 0;
+		b3SurfaceMaterial materials[2] = { def.baseMaterial, b3DefaultSurfaceMaterial() };
+		if ( options & 16 )
+		{
+			// A convex shape uses the first one.
+			def.materials = materials;
+			def.materialCount = 2;
+			def.baseMaterial.friction = 9.0f;
+		}
+		shapes[i] = createGeometry( bodies[i], &def, &g );
+	}
+	b3CreateContact( world, world->shapes.data + shapes[1].index1 - 1, world->shapes.data + shapes[0].index1 - 1, 0 );
+	b3Contact* contact = world->contacts.data;
+	b3Transform poseA = get7( f + k );
+	k += 7;
+
+	int n = 0;
+	for ( int i = 0; i < 4; ++i )
+	{
+		b3BodySim* sims[2];
+		for ( int j = 0; j < 2; ++j )
+		{
+			sims[j] = b3GetBodySim( world, world->bodies.data + bodies[j].index1 - 1 );
+		}
+		moveSim( sims[0], poseA );
+		moveSim( sims[1], b3MulTransforms( poseA, get7( f + k + 7 * i ) ) );
+
+		if ( i == 2 )
+		{
+			for ( int j = 0; j < 2; ++j )
+			{
+				b3Shape* shape = world->shapes.data + j;
+				shape->flags &= ~b3_enableHitEvents;
+				b3SurfaceMaterial* material = b3GetShapeMaterials( shape );
+				material->rollingResistance = 0.0f;
+			}
+		}
+
+		int a = contact->edges[0].bodyId, b = contact->edges[1].bodyId;
+		contact->flags |= b3_relativeTransformValid;
+		contact->cachedRotationA = sims[a]->transform.q;
+		contact->cachedRotationB = sims[b]->transform.q;
+		memset( s_preSolve, 0, sizeof( s_preSolve ) );
+		out[n++] = (float)b3UpdateContact( world, 0, contact, world->shapes.data + contact->shapeIdA, sims[a]->localCenter,
+										   &sims[a]->transform, world->shapes.data + contact->shapeIdB, sims[b]->localCenter,
+										   &sims[b]->transform, false, &world->taskContexts.data[0].arena );
+		memcpy( out + n, s_preSolve, sizeof( s_preSolve ) );
+		n += 6 + putContact( out + n + 6, contact );
+
+		for ( int j = 0; j < contact->manifoldCount; ++j )
+		{
+			b3Manifold* m = contact->manifolds;
+			m->twistImpulse = 0.5f + (float)i;
+			m->frictionImpulse = (b3Vec3){ 1.0f, 2.0f, (float)i };
+			m->rollingImpulse = (b3Vec3){ 3.0f, (float)i, 4.0f };
+			for ( int p = 0; p < m->pointCount; ++p )
+			{
+				m->points[p].baseSeparation = m->points[p].separation;
+				m->points[p].normalImpulse = (float)( 10 * i + p + 1 );
+				m->points[p].totalNormalImpulse = 7.0f;
+				m->points[p].normalVelocity = -2.0f;
+			}
+		}
+		b3Transform moved = sims[1]->transform;
+		moved.p = b3Add( moved.p, get3( f + k + 28 ) );
+		moved.q = b3MulQuat( get4( f + k + 31 ), moved.q );
+		moveSim( sims[1], moved );
+		for ( int j = 0; j < 2; ++j )
+		{
+			b3PrepareRecycledContact( contact, b3GetSolverSet( world, b3_awakeSet )->bodySims.data,
+									  b3GetSolverSet( world, b3_staticSet )->bodySims.data );
+			// The first call does nothing, because the flag is not set.
+			if ( j == 1 )
+			{
+				n += putContact( out + n, contact );
+			}
+			else if ( contact->manifoldCount > 0 )
+			{
+				out[n++] = contact->manifolds[0].points[0].separation;
+			}
+			contact->flags |= b3_simRecycled;
+		}
+		for ( int p = 0; p < 4 && contact->manifoldCount > 0; ++p )
+		{
+			contact->manifolds[0].points[p].normalVelocity = -2.0f;
+		}
+		contact->flags &= ~b3_simRecycled;
+	}
+	b3DestroyWorld( worldId );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -2138,6 +2544,58 @@ int main( void )
 			// The reference also counts a manual axis as a hit.
 			out[outCount++] = manual != 0 ? 0.0f : (float)cache.hit;
 		}
+	} );
+
+	CASES( "pairSet", 24, "", {
+		inCount = c == 0 ? 3 : 240;
+		int range = 4 + 2 * c;
+		for ( int i = 0; i < inCount; i += 3 )
+		{
+			in[i] = (float)( ( randomBits() >> 8 ) % ( c % 2 ? 8 : 10 ) );
+			int a = (int)( ( randomBits() >> 8 ) % range );
+			in[i + 1] = (float)a;
+			in[i + 2] = (float)( ( a + 1 + ( randomBits() >> 8 ) % ( range - 1 ) ) % range );
+		}
+		outCount = pairSet( out, in, inCount );
+	} );
+	CASES( "contactLinks", 120, "", {
+		inCount = ( 60 + 2 * c ) & ~1;
+		inCount = inCount > 256 ? 256 : inCount;
+		for ( int i = 0; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < 16 ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 100000 );
+		}
+		outCount = contactLinks( out, in, inCount );
+	} );
+	CASES( "updateContact", 360, "", {
+		static const int kinds[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 2, 0 }, { 2, 1 }, { 2, 2 } };
+		Geometry g[2];
+		int k1 = 0;
+		in[inCount++] = (float)( ( c / 6 ) % 32 );
+		for ( int i = 0; i < 2; ++i )
+		{
+			inCount += putGeometry( in + inCount, kinds[c % 6][i], i == 0 ? c / 6 : c / 36 );
+			int k = i == 0 ? 1 : k1;
+			g[i] = getGeometry( in, &k );
+			in[inCount++] = randomRange( 0.0f, 1.0f );
+			in[inCount++] = randomRange( 0.0f, 1.0f );
+			in[inCount++] = ( c / 6 + i ) % 3 == 0 ? randomRange( 0.0f, 0.5f ) : 0.0f;
+			inCount += put3( in + inCount, c % 5 ? b3Vec3_zero : randomVector() );
+			k1 = inCount;
+		}
+		inCount += put7( in + inCount, c < 12 ? b3Transform_identity : (b3Transform){ randomVector(), randomQuat() } );
+		int countA;
+		int countB;
+		float radiusA;
+		float radiusB;
+		const b3Vec3* pointsA = geometryPoints( g + 0, &countA, &radiusA );
+		const b3Vec3* pointsB = geometryPoints( g + 1, &countB, &radiusB );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( pointsA, countA, pointsB, countB, radiusA + radiusB, c / 6 );
+		inCount += putMotion( in + inCount, t, 4 );
+		inCount += put3( in + inCount, b3MulSV( 0.01f, randomUnit() ) );
+		inCount += put4( in + inCount, b3MakeQuatFromAxisAngle( randomUnit(), 0.02f ) );
+		outCount = updateContact( out, in );
 	} );
 
 	return 0;

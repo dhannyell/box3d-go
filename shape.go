@@ -2,7 +2,7 @@ package b3
 
 // maxShapes is the largest number of shapes in a world. A pair of shape ids
 // must fit in one key.
-const maxShapes = 1 << 22
+const maxShapes = 1 << shapePower
 
 // aabbMarginFraction is the padding of a shape box, as a fraction of the size
 // of the shape. MaxAABBMargin caps it.
@@ -241,7 +241,8 @@ func (w *world) freeShape(s *shape) {
 	*s = shape{id: nullIndex, generation: s.generation}
 }
 
-// DestroyShape removes a shape from its body. Turn updateBodyMass off to
+// DestroyShape removes a shape from its body. It wakes the bodies that touch
+// the shape. Turn updateBodyMass off to
 // remove several shapes, and then call ApplyMassFromShapes once.
 func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 	w := getWorld(shapeId.world0).mustBeUnlocked()
@@ -258,11 +259,40 @@ func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 		b.headShapeId = s.nextShapeId
 	}
 	b.shapeCount--
+	w.destroyShapeContacts(b, s.id)
 	w.freeShape(s)
 
 	if updateBodyMass {
 		w.updateBodyMassData(b)
 	}
+}
+
+// firstMaterial is the only material of a convex shape.
+func (s *shape) firstMaterial() *SurfaceMaterial {
+	if len(s.materials) > 0 {
+		return &s.materials[0]
+	}
+	return &s.material
+}
+
+// radius is zero for a hull.
+func (s *shape) radius() float32 {
+	switch s.shapeType {
+	case SphereShape:
+		return s.sphere.Radius
+	case CapsuleShape:
+		return s.capsule.Radius
+	default:
+		return 0
+	}
+}
+
+// rollingRadius is how round the shape is for the rolling resistance.
+func (s *shape) rollingRadius() float32 {
+	if s.shapeType == HullShape {
+		return float32(0.25 * s.hull.innerRadius)
+	}
+	return s.radius()
 }
 
 func (s *shape) computeAABB(transform Transform) AABB {

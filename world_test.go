@@ -231,6 +231,132 @@ func traceWorldSteps(a *traceArgs) []float32 {
 	return append(out, flatLinks(worldId)...)
 }
 
+func tracePairSet(a *traceArgs) []float32 {
+	set := newPairSet(1)
+	var out []float32
+	for len(a.in) > 0 {
+		change := set.add
+		if a.f() >= 5 {
+			change = set.remove
+		}
+		out = append(out, flat(change(shapePairKey(int(a.f()), int(a.f()))))...)
+	}
+	out = append(out, float32(set.count))
+	for _, item := range set.items {
+		out = append(out, flat(item.key)...)
+	}
+	return out
+}
+
+// createContactShape adds a small shape with options that depend on pick.
+func createContactShape(body BodyId, kind, pick int) ShapeId {
+	def := DefaultShapeDef()
+	def.BaseMaterial.RollingResistance = 0.01 * float32(pick%4)
+	def.EnableContactEvents = pick%2 == 0
+	def.EnableHitEvents = pick%5 == 0
+	def.EnablePreSolveEvents = pick%6 == 0
+	def.EnableSpeculativeContact = pick%7 != 0
+	switch kind {
+	case 0:
+		return CreateSphereShape(body, &def, &Sphere{Radius: 0.5})
+	case 1:
+		return CreateCapsuleShape(body, &def, &Capsule{Center1: Vec3{X: -1}, Center2: Vec3{X: 1}, Radius: 0.25})
+	default:
+		return CreateHullShape(body, &def, MakeCubeHull(0.5))
+	}
+}
+
+func traceContactLinks(a *traceArgs) []float32 {
+	worldDef := DefaultWorldDef()
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	w := getWorldFromId(worldId)
+
+	var bodies []BodyId
+	for len(a.in) > 0 {
+		kind, pick := int(a.f()), int(a.f())
+		if kind < 4 || len(bodies) < 2 {
+			def := DefaultBodyDef()
+			def.Type = BodyType(pick % 3)
+			def.IsEnabled = pick%11 != 0
+			def.IsAwake = pick%5 > 1
+			def.EnableContactRecycling = pick%13 != 0
+			body := CreateBody(worldId, &def)
+			createContactShape(body, pick/7%3, pick)
+			bodies = append(bodies, body)
+			continue
+		}
+
+		target := pick % len(bodies)
+		switch {
+		case kind < 5:
+			createContactShape(bodies[target], pick/7%3, pick)
+		case kind < 14:
+			shapeA, shapeB := &w.shapes[pick%len(w.shapes)], &w.shapes[pick/100%len(w.shapes)]
+			if shapeA.id == nullIndex || shapeB.id == nullIndex || shapeA.bodyId == shapeB.bodyId {
+				continue
+			}
+			setA, setB := w.bodies[shapeA.bodyId].setIndex, w.bodies[shapeB.bodyId].setIndex
+			key := shapePairKey(shapeA.id, shapeB.id)
+			if setA == disabledSet || setB == disabledSet || setA == staticSet && setB == staticSet ||
+				w.pairs.items[w.pairs.findSlot(key, keyHash(key))].hash != 0 {
+				continue
+			}
+			w.createContact(shapeA, shapeB)
+			if c := &w.contacts[len(w.contacts)-1]; pick%3 != 0 && c.setIndex == awakeSet {
+				c.flags |= contactTouchingFlag
+			}
+		case kind < 16 && len(w.contacts) > 0:
+			if c := &w.contacts[pick%len(w.contacts)]; c.contactId != nullIndex {
+				w.destroyContact(c, pick%2 == 0)
+			}
+		case kind < 17:
+			w.wakeBody(w.bodyFromId(bodies[target]))
+		case kind < 18:
+			if shapes := bodies[target].GetShapes(); len(shapes) > 0 {
+				DestroyShape(shapes[pick/7%len(shapes)], true)
+			}
+		default:
+			DestroyBody(bodies[target])
+			bodies, _ = removeSwap(bodies, target)
+		}
+	}
+
+	out := flatLinks(worldId)
+	for i := range w.bodies {
+		out = append(out, flat(w.bodies[i].headContactKey, w.bodies[i].contactCount)...)
+	}
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		out = append(out, flat(int(c.generation), c.contactId)...)
+		if c.contactId == nullIndex {
+			continue
+		}
+		out = append(out, flat(
+			c.setIndex, c.localIndex, c.shapeIdA, c.shapeIdB, c.encodedBodySimA, c.encodedBodySimB,
+			uint64(c.flags), c.rollingResistance,
+		)...)
+		for _, edge := range c.edges {
+			out = append(out, flat(edge.bodyId, edge.prevKey, edge.nextKey)...)
+		}
+	}
+	for i := range w.solverSetCount() {
+		indices := w.solverSet(i).contactIndices
+		out = append(out, float32(len(indices)))
+		for _, contactId := range indices {
+			out = append(out, float32(contactId))
+		}
+	}
+	out = append(out, float32(w.pairs.count))
+	for _, event := range w.contactEndEvents[0] {
+		out = append(out, flat(
+			StoreShapeId(event.ShapeIdA), StoreShapeId(event.ShapeIdB),
+			int(event.ContactId.index1), int(event.ContactId.generation),
+		)...)
+	}
+	return out
+}
+
 // An old id must not reach the body, the shape or the world that takes its
 // slot.
 func TestOldIdsStopWorking(t *testing.T) {
@@ -253,6 +379,33 @@ func TestOldIdsStopWorking(t *testing.T) {
 	}
 	if newShape.GetBody() != newBody {
 		t.Error("the shape does not know its body")
+	}
+
+	w := getWorldFromId(worldId)
+	bodyDef.Type = DynamicBody
+	newContact := func() ContactId {
+		ball := CreateBody(worldId, &bodyDef)
+		CreateSphereShape(ball, &shapeDef, &Sphere{Radius: 1})
+		w.createContact(&w.shapes[0], &w.shapes[1])
+		return w.makeContactId(&w.contacts[0])
+	}
+	oldContact := newContact()
+	if data := oldContact.GetData(); data.ShapeIdA != newShape || len(data.Manifolds) != 0 {
+		t.Errorf("a new contact has the data %+v", data)
+	}
+	DestroyBody(oldContact.GetData().ShapeIdB.GetBody())
+	if oldContact.IsValid() || !newContact().IsValid() || oldContact.IsValid() || (ContactId{}).IsValid() {
+		t.Error("a contact id does not follow its contact")
+	}
+
+	// An event between two steps lasts until the end of the second next step.
+	w.contacts[0].flags |= contactTouchingFlag | contactEnableContactEvents
+	w.destroyContact(&w.contacts[0], false)
+	for _, want := range []int{1, 0} {
+		worldId.Step(1.0/60, 4)
+		if got := len(w.contactEndEvents[0]) + len(w.contactEndEvents[1]); got != want {
+			t.Errorf("the world holds %d end events, want %d", got, want)
+		}
 	}
 
 	def := DefaultWorldDef()

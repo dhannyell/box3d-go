@@ -30,6 +30,17 @@ type world struct {
 	// the boxes.
 	fatAABBs []AABB
 
+	contactIdPool idPool
+	contacts      []contact
+
+	// pairs holds the shapes that have a contact already.
+	pairs pairSet
+
+	// contactEndEvents has two buffers. A step empties one, so that the events
+	// between two steps stay until the end of the next step.
+	contactEndEvents [2][]ContactEndTouchEvent
+	endEventIndex    int
+
 	// bodyMoveEvents has one event for each body of the last step.
 	bodyMoveEvents []BodyMoveEvent
 
@@ -46,6 +57,7 @@ type world struct {
 
 	frictionCallback    FrictionCallback
 	restitutionCallback RestitutionCallback
+	preSolveCallback    PreSolveCallback
 
 	userData any
 
@@ -157,6 +169,7 @@ func CreateWorld(def *WorldDef) WorldId {
 	bodyCapacity := max(16, capacity.StaticBodyCount+capacity.DynamicBodyCount)
 	shapeCapacity := max(16, capacity.StaticShapeCount+capacity.DynamicShapeCount)
 	awakeCapacity := max(16, capacity.DynamicBodyCount)
+	contactCapacity := max(16, capacity.ContactCount)
 
 	w := &worlds[worldId]
 	*w = world{
@@ -168,6 +181,8 @@ func CreateWorld(def *WorldDef) WorldId {
 		sleepingSets: make([]solverSet, 0, 8),
 		shapes:       make([]shape, 0, shapeCapacity),
 		fatAABBs:     make([]AABB, 0, shapeCapacity),
+		contacts:     make([]contact, 0, contactCapacity),
+		pairs:        newPairSet(2 * contactCapacity),
 
 		gravity:                      def.Gravity,
 		hitEventThreshold:            def.HitEventThreshold,
@@ -193,6 +208,7 @@ func CreateWorld(def *WorldDef) WorldId {
 	w.fixedSets[staticSet].bodySims = make([]bodySim, 0, max(16, capacity.StaticBodyCount))
 	w.fixedSets[awakeSet].bodySims = make([]bodySim, 0, awakeCapacity)
 	w.fixedSets[awakeSet].bodyStates = make([]bodyState, 0, awakeCapacity)
+	w.fixedSets[awakeSet].contactIndices = make([]int, 0, contactCapacity)
 
 	if w.frictionCallback == nil {
 		w.frictionCallback = defaultFrictionCallback
@@ -245,6 +261,26 @@ func (id ShapeId) IsValid() bool {
 	}
 	s := &w.shapes[id.index1-1]
 	return s.id != nullIndex && s.generation == id.generation
+}
+
+// IsValid reports whether the contact exists.
+func (id ContactId) IsValid() bool {
+	if maxWorlds <= id.world0 || id.index1 < 1 {
+		return false
+	}
+	w := &worlds[id.world0]
+	if len(w.contacts) < int(id.index1) {
+		return false
+	}
+	c := &w.contacts[id.index1-1]
+	return c.contactId != nullIndex && c.generation == id.generation
+}
+
+// SetPreSolveCallback sets the function that can turn off a contact. A nil
+// callback keeps every contact. Only the shapes with
+// [ShapeDef].EnablePreSolveEvents call it.
+func (id WorldId) SetPreSolveCallback(callback PreSolveCallback) {
+	getWorldFromId(id).mustBeUnlocked().preSolveCallback = callback
 }
 
 // GetGravity returns the gravity, in meters per second squared.

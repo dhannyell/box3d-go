@@ -324,6 +324,63 @@ type LocalManifold struct {
 	PointCount int
 }
 
+// ManifoldPoint is a contact point between two bodies. The anchors have the
+// directions of the world.
+type ManifoldPoint struct {
+	// AnchorA is the point relative to the center of mass of body A.
+	AnchorA Vec3
+
+	// AnchorB is the point relative to the center of mass of body B.
+	AnchorB Vec3
+
+	// Separation is the distance between the surfaces. It is negative when the
+	// shapes overlap.
+	Separation float32
+
+	// NormalImpulse is the impulse along the normal in the last sub-step.
+	NormalImpulse float32
+
+	// TotalNormalImpulse is the sum over the whole step. It is zero when the
+	// shapes were close but did not push each other.
+	TotalNormalImpulse float32
+
+	// NormalVelocity is the speed along the normal before the step, negative
+	// when the shapes approach. Only a shape with hit events computes it.
+	NormalVelocity float32
+
+	// baseSeparation is the separation when the manifold was computed.
+	baseSeparation float32
+
+	// FeatureId identifies the point from one step to the next.
+	FeatureId uint32
+
+	// Persisted tells whether the point was there in the last step.
+	Persisted bool
+}
+
+// Manifold holds the contact points of two bodies that share one normal.
+// Shapes a little apart can have points too. See
+// [ManifoldPoint].TotalNormalImpulse.
+type Manifold struct {
+	// Points holds PointCount valid points.
+	Points [MaxManifoldPoints]ManifoldPoint
+
+	// Normal is a unit vector in world space that points from shape A to
+	// shape B.
+	Normal Vec3
+
+	// TwistImpulse is the angular friction impulse about the normal. This
+	// impulse and the next two are from the last sub-step.
+	TwistImpulse float32
+
+	FrictionImpulse Vec3
+
+	// RollingImpulse is the angular impulse of the rolling resistance.
+	RollingImpulse Vec3
+
+	PointCount int
+}
+
 // TriangleManifold holds the contact points of a triangle and another shape, in
 // the frame of the other shape.
 type TriangleManifold struct {
