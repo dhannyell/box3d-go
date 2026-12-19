@@ -2,8 +2,10 @@ package b3
 
 import (
 	"errors"
+	"hash"
 	"hash/fnv"
 	"math"
+	"math/bits"
 	"testing"
 )
 
@@ -358,6 +360,293 @@ func traceContactLinks(a *traceArgs) []float32 {
 	return out
 }
 
+// hashInts adds integers of 32 bits to a digest.
+func hashInts(digest hash.Hash64, values ...int) {
+	for _, value := range values {
+		hashValues(digest, int32(value))
+	}
+}
+
+// flatIslands hashes the links of the bodies, the contacts, the islands, the
+// solver sets and the graph colors, and the events.
+func flatIslands(worldId WorldId) []float32 {
+	w := getWorldFromId(worldId)
+	var digests [6]hash.Hash64
+	for i := range digests {
+		digests[i] = fnv.New64a()
+	}
+	bodies, contacts, islands, sets, colors, events := digests[0], digests[1], digests[2], digests[3], digests[4], digests[5]
+
+	for i := range w.bodies {
+		b := &w.bodies[i]
+		hashInts(bodies, b.id)
+		if b.id != nullIndex {
+			hashInts(bodies, b.setIndex, b.localIndex, b.islandId, b.islandIndex, b.bodyMoveIndex, b.headContactKey, b.contactCount)
+			hashValues(bodies, b.sleepTime)
+		}
+	}
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		hashInts(contacts, c.contactId)
+		if c.contactId == nullIndex {
+			continue
+		}
+		hashInts(contacts, c.setIndex, c.localIndex, c.colorIndex, c.islandId, c.islandIndex,
+			c.encodedBodySimA, c.encodedBodySimB, int(c.flags), len(c.manifolds))
+		for j := range c.manifolds {
+			m := &c.manifolds[j]
+			hashInts(contacts, m.PointCount)
+			for _, p := range m.Points[:m.PointCount] {
+				hashValues(contacts, p.Separation, p.baseSeparation, p.FeatureId)
+				persisted := 0
+				if p.Persisted {
+					persisted = 1
+				}
+				hashInts(contacts, persisted)
+			}
+		}
+	}
+	for i := range w.islands {
+		island := &w.islands[i]
+		hashInts(islands, island.setIndex)
+		if island.setIndex == nullIndex {
+			continue
+		}
+		hashInts(islands, island.localIndex, island.constraintRemoveCount, len(island.bodies), len(island.contacts))
+		hashInts(islands, island.bodies...)
+		for _, link := range island.contacts {
+			hashInts(islands, link.contactId, link.bodyIdA, link.bodyIdB)
+		}
+	}
+	hashInts(islands, w.splitIslandId)
+	for i := range w.solverSetCount() {
+		set := w.solverSet(i)
+		hashInts(sets, set.setIndex, len(set.bodySims), len(set.contactIndices), len(set.islandIds))
+		for j := range set.bodySims {
+			hashInts(sets, set.bodySims[j].bodyId)
+		}
+		hashInts(sets, set.contactIndices...)
+		hashInts(sets, set.islandIds...)
+	}
+	for i := range w.constraintGraph {
+		color := &w.constraintGraph[i]
+		hashInts(colors, len(color.contacts))
+		hashInts(colors, color.contacts...)
+		for j, word := range color.bodies.words {
+			if word != 0 {
+				hashInts(colors, j)
+				hashValues(colors, word)
+			}
+		}
+	}
+
+	contactEvents := worldId.GetContactEvents()
+	for _, e := range contactEvents.BeginEvents {
+		hashValues(events, e.ShapeIdA.index1, e.ShapeIdB.index1, e.ContactId.index1, e.ContactId.generation)
+	}
+	for _, e := range contactEvents.EndEvents {
+		hashValues(events, e.ShapeIdA.index1, e.ShapeIdB.index1, -e.ContactId.index1, e.ContactId.generation)
+	}
+	for _, e := range worldId.GetBodyEvents().MoveEvents {
+		fellAsleep := int32(0)
+		if e.FellAsleep {
+			fellAsleep = 1
+		}
+		hashValues(events, e.BodyId.index1, fellAsleep)
+	}
+
+	var out []float32
+	for _, digest := range digests {
+		out = append(out, flat(digest.Sum64())...)
+	}
+	return out
+}
+
+func createIslandShape(body BodyId, pick int, size float32) {
+	def := DefaultShapeDef()
+	def.Density = 0
+	def.EnableContactEvents = pick%3 != 0
+	def.EnableSpeculativeContact = pick%11 != 0
+	if pick%2 != 0 {
+		CreateSphereShape(body, &def, &Sphere{Radius: 0.5 * size})
+		return
+	}
+	CreateHullShape(body, &def, MakeBoxHull(0.4*size, 0.5*size, 0.6*size))
+}
+
+func pickPlace(pick int, spacing float32) Vec3 {
+	return Vec3{
+		X: float32(spacing * float32(pick%7-3)),
+		Y: float32(spacing * float32(pick/7%5-2)),
+		Z: float32(spacing * float32(pick/35%7-3)),
+	}
+}
+
+func pickVelocity(pick int) Vec3 {
+	if pick%3 != 0 {
+		return Vec3{}
+	}
+	return Vec3{X: float32(0.1 * float32(pick%13-6)), Y: float32(0.1 * float32(pick/13%9-4))}
+}
+
+// traceIslands steps bodies without a mass, which the solver of the reference
+// cannot move. They begin and stop to touch, sleep and wake.
+func traceIslands(a *traceArgs) []float32 {
+	worldKind := a.f()
+	crowded := worldKind != 0
+	worldDef := DefaultWorldDef()
+	worldDef.EnableContinuous = false
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	w := getWorldFromId(worldId)
+	spacing := float32(0.7)
+	if crowded {
+		spacing = 0.45
+	}
+
+	var out []float32
+	var bodies []BodyId
+	for len(a.in) > 1 {
+		kind, pick := int(a.f()), int(a.f())
+		if kind < 2 || len(bodies) == 0 {
+			def := DefaultBodyDef()
+			switch {
+			case len(bodies) == 0:
+				def.Type = DynamicBody
+			case worldKind == 2:
+			case pick%8 < 6:
+				def.Type = DynamicBody
+			case pick%8 == 7:
+				def.Type = KinematicBody
+			}
+			def.IsAwake = pick%9 != 0
+			def.EnableSleep = pick%31 != 0
+			def.EnableContactRecycling = pick%10 != 0
+			def.Position = pickPlace(pick/8, spacing)
+			def.LinearVelocity = pickVelocity(pick / 5)
+			def.AngularVelocity = Vec3{Y: def.LinearVelocity.X}
+			body := CreateBody(worldId, &def)
+			size := float32(1)
+			if crowded && len(bodies) == 0 {
+				size = 5
+			}
+			createIslandShape(body, pick/3, size)
+			bodies = append(bodies, body)
+			validateWorld(w)
+			continue
+		}
+
+		target := bodies[pick%len(bodies)]
+		switch {
+		case kind < 13:
+			timeStep := float32(0.1)
+			if pick%10 == 0 {
+				timeStep = 0
+			}
+			worldId.Step(timeStep, 1)
+			out = append(out, flatIslands(worldId)...)
+		case kind < 14:
+			target.SetTransform(pickPlace(pick/5, spacing), target.GetRotation())
+		case kind < 16:
+			target.SetLinearVelocity(pickVelocity(pick / 7))
+			target.SetAngularVelocity(Vec3{})
+		case kind < 17:
+			if shapes := target.GetShapes(); pick%3 != 0 || len(shapes) == 0 {
+				createIslandShape(target, pick/3, 1.2)
+			} else {
+				DestroyShape(shapes[pick/7%len(shapes)], true)
+			}
+		case kind < 18:
+			target.SetAwake(pick%3 == 0)
+		case kind < 19:
+			worldId.EnableSleeping(pick%4 != 0)
+		default:
+			DestroyBody(target)
+			bodies, _ = removeSwap(bodies, pick%len(bodies))
+		}
+		validateWorld(w)
+	}
+	return append(out, flatIslands(worldId)...)
+}
+
+// validateWorld panics when the bodies, the contacts, the islands, the solver
+// sets and the graph do not agree.
+func validateWorld(w *world) {
+	check := func(ok bool, what string) {
+		if !ok {
+			panic("invalid world: " + what)
+		}
+	}
+	bodyCount, contactCount, islandCount := 0, 0, 0
+	for i := range w.solverSetCount() {
+		set := w.solverSet(i)
+		check(set.setIndex == i || len(set.bodySims)+len(set.contactIndices)+len(set.islandIds) == 0, "free set")
+		check(i < firstSleepingSet || set.setIndex == nullIndex || len(set.bodySims) > 0, "sleeping set without a body")
+		for j := range set.bodySims {
+			b := &w.bodies[set.bodySims[j].bodyId]
+			check(b.setIndex == i && b.localIndex == j, "body")
+			check((b.islandId != nullIndex) == (i >= awakeSet), "island of a body")
+		}
+		for j, contactId := range set.contactIndices {
+			c := &w.contacts[contactId]
+			touching := c.flags&contactTouchingFlag != 0
+			check(c.setIndex == i && c.localIndex == j && c.colorIndex == nullIndex, "contact of a set")
+			check(touching == (i >= firstSleepingSet) && touching == (len(c.manifolds) > 0), "contact that touches")
+		}
+		for j, islandId := range set.islandIds {
+			check(w.islands[islandId].setIndex == i && w.islands[islandId].localIndex == j, "island of a set")
+		}
+		bodyCount += len(set.bodySims)
+		contactCount += len(set.contactIndices)
+		islandCount += len(set.islandIds)
+	}
+	check(bodyCount == w.bodyIdPool.nextIndex-len(w.bodyIdPool.freeIds), "body count")
+	check(islandCount == w.islandIdPool.nextIndex-len(w.islandIdPool.freeIds), "island count")
+
+	for i := range w.constraintGraph {
+		color := &w.constraintGraph[i]
+		bitCount := 0
+		for j, contactId := range color.contacts {
+			c := &w.contacts[contactId]
+			check(c.setIndex == awakeSet && c.colorIndex == i && c.localIndex == j && len(c.manifolds) > 0, "contact of a color")
+			for _, edge := range c.edges {
+				if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
+					check(color.bodies.get(edge.bodyId), "body of a color")
+					bitCount++
+				}
+			}
+		}
+		for _, word := range color.bodies.words {
+			bitCount -= bits.OnesCount64(word)
+		}
+		check(bitCount == 0, "bits of a color")
+		contactCount += len(color.contacts)
+	}
+	check(contactCount == w.pairs.count, "contact count")
+
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		if c.contactId == nullIndex {
+			continue
+		}
+		check((c.islandId != nullIndex) == (c.flags&contactTouchingFlag != 0), "island of a contact")
+		check(c.encodedBodySimA == w.bodies[c.edges[0].bodyId].encodeBodySimIndex() &&
+			c.encodedBodySimB == w.bodies[c.edges[1].bodyId].encodeBodySimIndex(), "sim of a contact")
+	}
+	for i := range w.islands {
+		island := &w.islands[i]
+		check(island.setIndex == nullIndex || len(island.bodies) > 0, "island without a body")
+		for j, bodyId := range island.bodies {
+			b := &w.bodies[bodyId]
+			check(b.islandId == i && b.islandIndex == j && b.setIndex == island.setIndex, "body of an island")
+		}
+		for j, link := range island.contacts {
+			c := &w.contacts[link.contactId]
+			check(c.islandId == i && c.islandIndex == j && c.setIndex == island.setIndex, "contact of an island")
+		}
+	}
+}
+
 // An old id must not reach the body, the shape or the world that takes its
 // slot.
 func createPairShape(body BodyId, pick int, fast bool) {
@@ -377,6 +666,7 @@ func createPairShape(body BodyId, pick int, fast bool) {
 		def.Filter.GroupIndex = -2
 	}
 	def.EnableCustomFiltering = pick%4 == 0
+	def.EnablePreSolveEvents = true
 	def.InvokeContactCreation = pick%5 != 0
 	if pick%2 != 0 {
 		CreateSphereShape(body, &def, &Sphere{Center: Vec3{X: 0.3 * float32(pick%7-3)}, Radius: 0.5})
@@ -432,6 +722,7 @@ func traceBroadPhase(a *traceArgs) []float32 {
 	worldId := CreateWorld(&worldDef)
 	defer DestroyWorld(worldId)
 	w := getWorldFromId(worldId)
+	worldId.SetPreSolveCallback(func(_, _ ShapeId, _ Pos, _ Vec3) bool { return false })
 	worldId.SetCustomFilterCallback(func(shapeIdA, shapeIdB ShapeId) bool {
 		return (7*shapeIdA.index1+2*shapeIdB.index1)%4 != 0
 	})
@@ -624,6 +915,39 @@ func TestStepDoesNotAllocate(t *testing.T) {
 
 	if n := testing.AllocsPerRun(10, func() { worldId.Step(1.0/60, 4) }); n != 0 {
 		t.Errorf("a step allocates %v times, want 0", n)
+	}
+}
+
+// A pile that sleeps and wakes again uses the memory of the last time.
+func TestSleepDoesNotAllocate(t *testing.T) {
+	worldDef := DefaultWorldDef()
+	worldDef.Gravity = Vec3{}
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	bodyDef.Type = DynamicBody
+	shapeDef.Density = 0
+	var bodies [3]BodyId
+	for i := range bodies {
+		bodyDef.Position = Vec3{X: 0.9 * float32(i)}
+		bodies[i] = CreateBody(worldId, &bodyDef)
+		CreateSphereShape(bodies[i], &shapeDef, &Sphere{Radius: 0.5})
+	}
+	if n := testing.AllocsPerRun(5, func() {
+		for range 31 {
+			worldId.Step(1.0/60, 4)
+		}
+		for _, body := range bodies {
+			if body.IsAwake() {
+				t.Fatal("a body at rest does not sleep")
+			}
+		}
+		bodies[0].SetAwake(true)
+		if worldId.GetAwakeBodyCount() != len(bodies) {
+			t.Fatal("a body wakes without the bodies that it touches")
+		}
+	}); n != 0 {
+		t.Errorf("sleep allocates %v times, want 0", n)
 	}
 }
 

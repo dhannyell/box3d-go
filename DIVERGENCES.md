@@ -188,3 +188,16 @@ divergence keeps its number and gains a `Resolved` line.
   appear. The custom filter sees them in another order, and takes no context.
   The split comes back with the executor.
 - Test: TestMathConformance in conformance_test.go
+
+### D-015 A split keeps the first body as the root
+
+- File: island.go, solver_set.go (upstream `b3SplitIsland` and
+  `b3DestroySolverSet`)
+- Tier: T2
+- Reason: the reference balances its union-find by rank, and counts the
+  contacts of each new island to reserve their memory. The port does not need
+  either: a slot of an island or of a sleeping set keeps its memory.
+- Behaviour: the same islands in the same order. Bodies that sleep and wake
+  again do not allocate.
+- Test: TestMathConformance in conformance_test.go and TestSleepDoesNotAllocate
+  in world_test.go

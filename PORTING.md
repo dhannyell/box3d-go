@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17, 20 to 27 and 33 to 35 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17, 20 to 27 and 30 to 35 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -250,8 +250,8 @@ Orders 3, 5 to 7, 9 to 17, 20 to 27 and 33 to 35 have landed, with these gaps:
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
-  their inertia and their boxes. Bodies do not collide yet: `solver.go` has no
-  contacts and no joints, and a fast body passes through everything. The sleep
+  their inertia and their boxes. Bodies do not push each other yet: `solver.go`
+  has no contacts and no joints, and a fast body passes through everything. The sleep
   time counts, but no body falls asleep until the islands land. `stepIndex`
   and the contact softness wait for their first reader.
 - Orders 18 and 19: the step needs no arena yet.
@@ -261,17 +261,19 @@ Orders 3, 5 to 7, 9 to 17, 20 to 27 and 33 to 35 have landed, with these gaps:
   `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
   normal to the triangle. They land there, on top of the methods that clip
   against the triangle. So do the triangle index and the flags of a point.
-- Order 26: a step creates a contact when two boxes come close, and destroys
-  it when they part. It does not look for the points yet: the rest of the
-  collide stage lands with the graph and the islands. These parts wait:
-  - the links to the island and to the graph color, at orders 30 and 31;
+- Order 26: the collide stage of `physics_world.c` is in `collide.go`. These
+  parts wait:
   - the compound, mesh and height field shapes, at `shapes2`, and with them the
     child index, the flip of a manifold and the limit of eight manifolds;
   - the counters of the separating axis test;
-  - the begin and hit events, and the function that returns the events.
+  - the hit events, at order 29, because they need the impulses;
+  - the functions that change the recycle distance, with the other settings of
+    the world.
 
-- Order 32: the first reader of `bitset.go` is the collide stage with several
-  workers, or the constraint graph. It lands with the graph.
+- Orders 30 and 31: the links of the joints wait for order 36, and the merge of
+  two sleeping sets too. A color has one list of contacts. The second list, for
+  the mesh contacts, lands at `shapes2`. The validation is a test helper.
+- Order 32: the union of two sets waits for the executor.
 - Order 33: the byte count, the files and the validation of a tree do not
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
   and the refit of a tree without order are for the tests of the reference. The
@@ -290,9 +292,9 @@ file has no other dependency. What is left of order 38 is the continuous stage
 of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
-The broad phase landed before the solver, because no step creates a contact
-without it. Order 28, the collide and solver stages, is next. It needs orders
-29 to 32.
+The broad phase, the islands and the graph landed before the solver, because no
+contact touches without them. The contact solver, order 29, is next, with the
+stages of order 28 that call it.
 
 ## The map
 

@@ -18,12 +18,17 @@ type stepContext struct {
 
 	// bullets holds the fast bullets, by their index in sims.
 	bullets []int
+
+	// The island that must split before it can sleep, and how long its body has
+	// been at rest. The longest rest wins.
+	splitIslandId int
+	splitTime     float32
 }
 
 // Step moves the world forward by timeStep seconds. Use the same time step for
 // every call, usually 1.0/60. Each step solves subStepCount smaller steps,
 // usually 4: more of them cost time and gain accuracy. A time step of zero
-// moves nothing, but still finds the shapes that are close to each other.
+// moves nothing, but still finds the shapes that touch.
 //
 // The order of the calls on a world is part of its state. Two worlds that get
 // the same calls in the same order stay equal, bit for bit.
@@ -37,17 +42,19 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w := getWorldFromId(id).mustBeUnlocked()
 
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
+	w.contactBeginEvents = w.contactBeginEvents[:0]
 	w.locked = true
 	w.updatePairs()
-	w.destroyDisjointContacts()
+	w.collide(timeStep > 0)
 	if timeStep > 0 {
 		w.solve(&stepContext{
-			world:        w,
-			dt:           timeStep,
-			invDt:        1 / timeStep,
-			h:            timeStep / float32(subStepCount),
-			subStepCount: subStepCount,
-			bullets:      w.bullets[:0],
+			world:         w,
+			dt:            timeStep,
+			invDt:         1 / timeStep,
+			h:             timeStep / float32(subStepCount),
+			subStepCount:  subStepCount,
+			bullets:       w.bullets[:0],
+			splitIslandId: nullIndex,
 		})
 	}
 	w.endEventIndex = 1 - w.endEventIndex

@@ -23,6 +23,15 @@ type world struct {
 	fixedSets       [firstSleepingSet]solverSet
 	sleepingSets    []solverSet
 
+	islandIdPool idPool
+	islands      []island
+
+	// splitIslandId is the island that the next step splits, so that its parts
+	// can sleep. It is nullIndex when there is none.
+	splitIslandId int
+
+	constraintGraph [graphColorCount]graphColor
+
 	shapeIdPool idPool
 	shapes      []shape
 
@@ -38,6 +47,8 @@ type world struct {
 	// pairs holds the shapes that have a contact already.
 	pairs pairSet
 
+	contactBeginEvents []ContactBeginTouchEvent
+
 	// contactEndEvents has two buffers. A step empties one, so that the events
 	// between two steps stay until the end of the next step.
 	contactEndEvents [2][]ContactEndTouchEvent
@@ -46,8 +57,12 @@ type world struct {
 	// bodyMoveEvents has one event for each body of the last step.
 	bodyMoveEvents []BodyMoveEvent
 
-	// bullets is the memory of stepContext.bullets.
-	bullets []int
+	// The memory that a step uses. It stays for the next one.
+	collideContacts []int
+	changedContacts bitSet
+	splitParents    []int
+	awakeIslands    bitSet
+	bullets         []int
 
 	gravity                      Vec3
 	hitEventThreshold            float32
@@ -189,6 +204,8 @@ func CreateWorld(def *WorldDef) WorldId {
 		fatAABBs:     make([]AABB, 0, shapeCapacity),
 		contacts:     make([]contact, 0, contactCapacity),
 		pairs:        newPairSet(2 * contactCapacity),
+
+		splitIslandId: nullIndex,
 
 		gravity:                      def.Gravity,
 		hitEventThreshold:            def.HitEventThreshold,

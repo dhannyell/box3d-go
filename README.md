@@ -7,8 +7,8 @@
 A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
-> **This port is at its start.** A world moves its bodies, but they do not
-> collide yet. The API can change until the first release.
+> **This port is at its start.** A world finds the bodies that touch, but they
+> do not push each other yet. The API can change until the first release.
 
 ## What works
 
@@ -20,7 +20,8 @@ to pure Go. It needs no cgo and has no dependencies.
 | Time step: gravity, forces, damping and rotation | Done |
 | Distance, shape casts and contact points between two shapes | Done |
 | Dynamic tree and broad phase | Done |
-| Contact solver, islands and sleep | Next |
+| Contact events, islands and sleep | Done |
+| Contact solver | Next |
 | Meshes, height fields and compound shapes | Planned |
 | Joints, sensors, events and world queries | Planned |
 

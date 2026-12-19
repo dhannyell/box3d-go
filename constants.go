@@ -37,6 +37,10 @@ const (
 	// contact points of the last step, in meters.
 	ContactRecycleDistance = 10 * LinearSlop
 
+	// contactRecycleAngularDistance is the same limit for the rotation, as the
+	// squared cosine of half the angle.
+	contactRecycleAngularDistance float32 = 0.99240388
+
 	// MaxAABBMargin is the largest padding of a bounding box in the dynamic
 	// tree, in meters. A shape that moves less than its padding does not
 	// change the tree.

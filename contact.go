@@ -21,6 +21,15 @@ const (
 	// simTouchingFlag is the result of the last updateContact.
 	simTouchingFlag contactFlags = 0x00010000
 
+	// simDisjoint marks a contact whose fat boxes do not overlap any more.
+	simDisjoint contactFlags = 0x00020000
+
+	simStartedTouching contactFlags = 0x00040000
+	simStoppedTouching contactFlags = 0x00080000
+
+	// simChanged needs an update of the graph and the islands.
+	simChanged = simDisjoint | simStartedTouching | simStoppedTouching
+
 	simEnableHitEvent       contactFlags = 0x00100000
 	simEnablePreSolveEvents contactFlags = 0x00200000
 
@@ -45,11 +54,18 @@ type contactEdge struct {
 // contact is two shapes with boxes that overlap. It exists before the shapes
 // touch, and keeps what the next step can use again.
 type contact struct {
-	// setIndex is the solver set, and localIndex the place in its
-	// contactIndices. Both are nullIndex in a free slot, and contactId too.
+	// setIndex is the solver set. An awake contact that touches has a color in
+	// the constraint graph, and any other one has nullIndex. localIndex is the
+	// place in the contacts of the color, or in the contactIndices of the set.
+	// All of them are nullIndex in a free slot, and contactId too.
 	setIndex   int
+	colorIndex int
 	localIndex int
 	contactId  int
+
+	// The island of a contact that touches, and the place in its contacts.
+	islandId    int
+	islandIndex int
 
 	edges    [2]contactEdge
 	shapeIdA int
@@ -68,6 +84,9 @@ type contact struct {
 	// The rotations of the bodies when the manifolds were computed.
 	cachedRotationA Quat
 	cachedRotationB Quat
+
+	// cachedRelativePose is the pose of B in the frame of A at that time.
+	cachedRelativePose Transform
 
 	friction          float32
 	restitution       float32
@@ -204,7 +223,6 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	if bodyA.setIndex == awakeSet || bodyB.setIndex == awakeSet {
 		setIndex = awakeSet
 	}
-	set := &w.fixedSets[setIndex]
 
 	contactId := w.contactIdPool.alloc()
 	if contactId == len(w.contacts) {
@@ -212,9 +230,10 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	}
 	c := &w.contacts[contactId]
 	*c = contact{
-		setIndex:        setIndex,
-		localIndex:      len(set.contactIndices),
+		colorIndex:      nullIndex,
 		contactId:       contactId,
+		islandId:        nullIndex,
+		islandIndex:     nullIndex,
 		shapeIdA:        shapeA.id,
 		shapeIdB:        shapeB.id,
 		encodedBodySimA: bodyA.encodeBodySimIndex(),
@@ -222,7 +241,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 		manifolds:       c.manifolds[:0],
 		generation:      c.generation + 1,
 	}
-	set.contactIndices = append(set.contactIndices, contactId)
+	w.addContactIndex(setIndex, c)
 
 	anyShape := shapeA.flags | shapeB.flags
 	if bodyA.bodyType == StaticBody || bodyB.bodyType == StaticBody {
@@ -258,18 +277,20 @@ func (w *world) destroyContact(c *contact, wakeBodies bool) {
 	w.pairs.remove(shapePairKey(c.shapeIdA, c.shapeIdB))
 
 	touching := c.flags&contactTouchingFlag != 0
-	if touching && c.flags&contactEnableContactEvents != 0 {
-		events := &w.contactEndEvents[w.endEventIndex]
-		*events = append(*events, ContactEndTouchEvent{
-			ShapeIdA:  w.makeShapeId(&w.shapes[c.shapeIdA]),
-			ShapeIdB:  w.makeShapeId(&w.shapes[c.shapeIdB]),
-			ContactId: w.makeContactId(c),
-		})
+	if touching {
+		w.reportEndTouch(c)
 	}
 
 	w.unlinkContact(c, 0)
 	w.unlinkContact(c, 1)
-	w.removeContactIndex(w.solverSet(c.setIndex), c.localIndex)
+	if c.islandId != nullIndex {
+		w.unlinkIsland(c)
+	}
+	if c.colorIndex != nullIndex {
+		w.removeContactFromGraph(c)
+	} else {
+		w.removeContactIndex(c)
+	}
 
 	w.contactIdPool.free(c.contactId)
 	c.contactId = nullIndex
@@ -279,26 +300,6 @@ func (w *world) destroyContact(c *contact, wakeBodies bool) {
 	if wakeBodies && touching {
 		w.wakeBody(&w.bodies[c.edges[0].bodyId])
 		w.wakeBody(&w.bodies[c.edges[1].bodyId])
-	}
-}
-
-// destroyDisjointContacts destroys the awake contacts whose fat boxes do not
-// overlap any more.
-func (w *world) destroyDisjointContacts() {
-	for i := range w.contacts {
-		c := &w.contacts[i]
-		if c.setIndex == awakeSet && !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
-			w.destroyContact(c, false)
-		}
-	}
-}
-
-// removeContactIndex takes a contact out of the list of a set.
-func (w *world) removeContactIndex(set *solverSet, localIndex int) {
-	var movedIndex int
-	set.contactIndices, movedIndex = removeSwap(set.contactIndices, localIndex)
-	if movedIndex != nullIndex {
-		w.contacts[set.contactIndices[localIndex]].localIndex = localIndex
 	}
 }
 

@@ -105,3 +105,33 @@ func ExampleDynamicTree() {
 	})
 	// Output: near the north door
 }
+
+// Read the events after each step, for example to play a sound when a ball
+// hits the ground. At least one of the two shapes must ask for them.
+func ExampleWorldId_GetContactEvents() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	shapeDef := b3.DefaultShapeDef()
+	groundDef := b3.DefaultBodyDef()
+	ground := b3.CreateBody(world, &groundDef)
+	b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(10, 1, 10))
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.Position = b3.Vec3{Y: 3}
+	ball := b3.CreateBody(world, &ballDef)
+	shapeDef.EnableContactEvents = true
+	ballShape := b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+		for _, event := range world.GetContactEvents().BeginEvents {
+			if event.ShapeIdA == ballShape || event.ShapeIdB == ballShape {
+				fmt.Println("the ball hit the ground")
+			}
+		}
+	}
+	// Output: the ball hit the ground
+}

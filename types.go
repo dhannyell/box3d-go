@@ -253,6 +253,10 @@ type BodyMoveEvent struct {
 
 	Transform WorldTransform
 	BodyId    BodyId
+
+	// FellAsleep tells that the body stopped, and that no more events come
+	// until it wakes.
+	FellAsleep bool
 }
 
 // BodyEvents holds the body events of the last step. The slice is valid until
@@ -261,12 +265,32 @@ type BodyEvents struct {
 	MoveEvents []BodyMoveEvent
 }
 
+// ContactBeginTouchEvent reports that two shapes started touching.
+type ContactBeginTouchEvent struct {
+	ShapeIdA ShapeId
+	ShapeIdB ShapeId
+
+	// ContactId gives the points, with [ContactId.GetData]. The contact can end
+	// when the world changes, so check it with IsValid.
+	ContactId ContactId
+}
+
 // ContactEndTouchEvent reports that two shapes stopped touching. A shape or
 // the contact can be gone, so check the ids with IsValid.
 type ContactEndTouchEvent struct {
 	ShapeIdA  ShapeId
 	ShapeIdB  ShapeId
 	ContactId ContactId
+}
+
+// ContactEvents holds the contact events of the last step. The slices are valid
+// until the next step.
+type ContactEvents struct {
+	BeginEvents []ContactBeginTouchEvent
+
+	// EndEvents also has the contacts that ended before the step, because a
+	// shape was destroyed.
+	EndEvents []ContactEndTouchEvent
 }
 
 // ContactData describes the contact between two shapes.

@@ -170,6 +170,7 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		state.deltaRotation = QuatIdentity()
 		sim.transform.P = sim.center.Add(Neg(RotateVector(sim.transform.Q, sim.localCenter)))
 
+		b.bodyMoveIndex = simIndex
 		world.bodyMoveEvents[simIndex] = BodyMoveEvent{
 			UserData:  b.userData,
 			Transform: sim.transform,
@@ -195,6 +196,7 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		}
 
 		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
+		context.checkIslandSleep(b)
 
 		if sim.flags&isFast != 0 {
 			// A bullet can also hit the bodies that move, so it waits until
@@ -209,6 +211,25 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		sim.center0 = sim.center
 		sim.rotation0 = sim.transform.Q
 		world.moveShapes(b, sim.transform)
+	}
+}
+
+// checkIslandSleep keeps the island of a body awake, until the body rested long
+// enough. Then it can choose the island for a split.
+func (context *stepContext) checkIslandSleep(b *body) {
+	w := context.world
+	island := &w.islands[b.islandId]
+	if b.sleepTime < TimeToSleep {
+		w.awakeIslands.set(island.localIndex)
+		return
+	}
+	if island.constraintRemoveCount == 0 {
+		return
+	}
+	// The id breaks a tie, so that the order of the bodies does not matter.
+	if b.sleepTime > context.splitTime || b.sleepTime == context.splitTime && b.islandId > context.splitIslandId {
+		context.splitIslandId = b.islandId
+		context.splitTime = b.sleepTime
 	}
 }
 
@@ -285,10 +306,22 @@ func (w *world) solve(context *stepContext) {
 	}
 	w.bodyMoveEvents = w.bodyMoveEvents[:count]
 
+	// The contact solver will do this when it loads the manifolds.
+	for i := range w.constraintGraph {
+		for _, contactId := range w.constraintGraph[i].contacts {
+			w.contacts[contactId].prepareRecycledContact(awake.bodySims, w.fixedSets[staticSet].bodySims)
+		}
+	}
+
 	for range context.subStepCount {
 		integrateVelocities(0, count, context)
 		integratePositions(0, count, context)
 	}
+	if w.splitIslandId != nullIndex {
+		w.splitIsland(w.splitIslandId)
+		w.splitIslandId = nullIndex
+	}
+	w.awakeIslands.reset(len(awake.islandIds))
 	finalizeBodies(0, count, context)
 
 	w.broadPhase.trees[KinematicBody].refit()
@@ -300,4 +333,14 @@ func (w *world) solve(context *stepContext) {
 		w.enlargeBulletProxies(&context.sims[simIndex])
 	}
 	w.bullets = context.bullets
+
+	if w.enableSleep {
+		w.splitIslandId = context.splitIslandId
+		// From the end, because an island that sleeps leaves the list.
+		for i := len(awake.islandIds) - 1; i >= 0; i-- {
+			if !w.awakeIslands.get(i) {
+				w.trySleepIsland(awake.islandIds[i])
+			}
+		}
+	}
 }
