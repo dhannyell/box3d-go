@@ -1,0 +1,75 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: amd64
+            runner: ubuntu-latest
+            goarch: amd64
+          # This level lets the compiler use AVX2 and fused operations.
+          - name: amd64-v3
+            runner: ubuntu-latest
+            goarch: amd64
+            goamd64: v3
+          # A real arm64 machine, because the compiler fuses by default there.
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            goarch: arm64
+          - name: "386"
+            runner: ubuntu-latest
+            goarch: "386"
+          - name: wasm
+            runner: ubuntu-latest
+            goos: js
+            goarch: wasm
+    runs-on: ${{ matrix.runner }}
+    env:
+      GOOS: ${{ matrix.goos || 'linux' }}
+      GOARCH: ${{ matrix.goarch }}
+      GOAMD64: ${{ matrix.goamd64 || 'v1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Configure the Wasm runner
+        if: matrix.goos == 'js'
+        run: echo "$(go env GOROOT)/lib/wasm" >> "$GITHUB_PATH"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Check that no operation is fused
+        if: matrix.goarch == 'arm64'
+        run: |
+          go build -gcflags=-S . 2> build.s
+          count="$(grep -cE 'F(N)?M(ADD|SUB)[SD]' build.s || true)"
+          if [ "$count" != "0" ]; then
+            echo "expected no fused multiply-add, got $count"
+            exit 1
+          fi
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check the format
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.12.2
