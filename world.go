@@ -333,6 +333,15 @@ func (id WorldId) SetPreSolveCallback(callback PreSolveCallback) {
 // GetGravity returns the gravity, in meters per second squared.
 func (id WorldId) GetGravity() Vec3 { return getWorldFromId(id).gravity }
 
+// EnableContinuous stops the fast bodies at the static ones, so that they do
+// not pass through. It is on by default.
+func (id WorldId) EnableContinuous(enable bool) {
+	getWorldFromId(id).mustBeUnlocked().enableContinuous = enable
+}
+
+// IsContinuousEnabled reports whether the world stops the fast bodies.
+func (id WorldId) IsContinuousEnabled() bool { return getWorldFromId(id).enableContinuous }
+
 // EnableWarmStarting lets the solver start from the impulses of the last step.
 // It is on by default. Off, a stack of boxes is less stable, so turn it off only
 // for a test.

@@ -672,8 +672,15 @@ func flatImpulses(worldId WorldId) []float32 {
 	return flat(Checksum(worldId), impulses.Sum64(), hits.Sum64())
 }
 
-func createSolverShape(body BodyId, pick int, size float32) {
+func createSolverShape(body BodyId, pick int, size float32, continuous bool) {
 	def := DefaultShapeDef()
+	if continuous {
+		def.EnableCustomFiltering = pick%5 == 0
+		def.EnablePreSolveEvents = pick%6 == 0
+		if pick%7 == 0 {
+			def.Filter.GroupIndex = -1
+		}
+	}
 	if pick%13 == 0 {
 		def.Density = 50
 	}
@@ -714,8 +721,13 @@ func traceContactSteps(a *traceArgs) []float32 {
 		}
 		return no
 	}
+	// The kinds from 3 are the same worlds with continuous collision, where the
+	// bodies are faster and the ground is thin.
+	continuous := worldKind >= 3
+	worldKind %= 3
+	speed := pickSetting(continuous, 90, 15)
 	worldDef := DefaultWorldDef()
-	worldDef.EnableContinuous = false
+	worldDef.EnableContinuous = continuous
 	if settings%3 == 0 {
 		worldDef.Gravity = Vec3{X: 3, Y: -9, Z: 1}
 	}
@@ -728,6 +740,14 @@ func traceContactSteps(a *traceArgs) []float32 {
 	worldId := CreateWorld(&worldDef)
 	defer DestroyWorld(worldId)
 	worldId.EnableWarmStarting(settings%6 != 5)
+	if continuous {
+		worldId.SetPreSolveCallback(func(shapeIdA, shapeIdB ShapeId, point Pos, normal Vec3) bool {
+			return (shapeIdA.index1+3*shapeIdB.index1)%5 != 0 || point.X+normal.Y > 0.5
+		})
+		worldId.SetCustomFilterCallback(func(shapeIdA, shapeIdB ShapeId) bool {
+			return (7*shapeIdA.index1+2*shapeIdB.index1)%4 != 0
+		})
+	}
 
 	var out []float32
 	var bodies []BodyId
@@ -737,7 +757,7 @@ func traceContactSteps(a *traceArgs) []float32 {
 			bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
 			if worldKind == 0 {
 				bodies = append(bodies, CreateBody(worldId, &bodyDef))
-				CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
+				CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, pickSetting(continuous, 0.05, 1), 8))
 				continue
 			}
 			bodyDef.Type = DynamicBody
@@ -769,24 +789,38 @@ func traceContactSteps(a *traceArgs) []float32 {
 			def.Rotation = NormalizeQuat(Quat{V: Vec3{
 				X: 0.3 * float32(pick%5), Y: 0.2 * float32(pick%3), Z: 0.1 * float32(pick%7),
 			}, S: 1})
-			def.LinearVelocity = pickVelocity(pick / 5).Mul(15)
+			def.LinearVelocity = pickVelocity(pick / 5).Mul(speed)
+			if continuous {
+				def.LinearVelocity = pickVelocity(3 * (pick / 5)).Mul(speed)
+				def.GravityScale = pickSetting(pick%3 == 0, 4, 1)
+				def.IsBullet = pick%5 < 2
+				def.SafetyFactor = pickSetting(pick%4 == 0, 0.1, def.SafetyFactor)
+			}
 			def.AngularVelocity = pickVelocity(pick / 7).Mul(10)
 			body := CreateBody(worldId, &def)
-			createSolverShape(body, pick/3, 1)
+			createSolverShape(body, pick/3, 1, continuous)
 			bodies = append(bodies, body)
 		case kind < 13:
 			timeStep := pickSetting(pick%40 < 4, 0, pickSetting(pick%40 < 10, 1.0/30, 1.0/60))
 			for range 1 + pick%4 {
 				worldId.Step(timeStep, subStepCount)
 			}
+			for _, event := range worldId.GetBodyEvents().MoveEvents {
+				if event.Transform != event.BodyId.GetTransform() {
+					panic("a move event does not have the last pose of its body")
+				}
+			}
 			out = append(out, flatImpulses(worldId)...)
 			out = append(out, flatIslands(worldId)...)
 		case kind < 15:
-			target.SetLinearVelocity(pickVelocity(3 * (pick / 7)).Mul(15))
+			target.SetLinearVelocity(pickVelocity(3 * (pick / 7)).Mul(speed))
 		case kind < 16:
 			target.SetTransform(pickPlace(pick/5, 1), target.GetRotation())
 		case kind < 17:
-			createSolverShape(target, pick/3, 1.2)
+			createSolverShape(target, pick/3, 1.2, continuous)
+		case kind < 18 && continuous:
+			target.SetBullet(pick%3 != 0)
+			worldId.EnableContinuous(pick%8 != 0)
 		case kind < 19:
 			// Only continuous collision sets this flag.
 			if pick%2 != 0 {

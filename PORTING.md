@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3 to 7, 9 to 17, 20 to 27 and 29 to 35 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -249,8 +249,7 @@ Orders 3 to 7, 9 to 17, 20 to 27 and 29 to 35 have landed, with these gaps:
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
-  their inertia and their boxes. A fast body passes through everything, until
-  the continuous stage of order 38. `stepIndex` waits for its first reader.
+  their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
 - Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
   cross.
@@ -278,8 +277,8 @@ Orders 3 to 7, 9 to 17, 20 to 27 and 29 to 35 have landed, with these gaps:
 - Order 33: the byte count, the files and the validation of a tree do not
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
   and the refit of a tree without order are for the tests of the reference. The
-  compound shapes need the tree view, at `shapes2`, and the callbacks of the
-  continuous stage need the relaxed queries. The marks are plain writes until
+  compound shapes need the tree view, at `shapes2`, and the relaxed
+  queries of the continuous stage wait for the executor. The marks are plain writes until
   the executor lands.
 - Order 34: the compound pairs wait for `shapes2`, the filter of the joints for
   order 36, and the split between workers for the executor; see D-014.
@@ -289,13 +288,12 @@ for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
 
 The whole of `distance.c` landed at order 22, with the shape cast and the time
 of impact of order 38. The contact manifolds need its simplex solver, and the
-file has no other dependency. What is left of order 38 is the continuous stage
-of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
-that sets it.
+file has no other dependency. The rest of order 38, the continuous stage, is in
+`continuous.go`. `usedFallback` of `b3TOIOutput` lands with the mesh shapes, the
+only ones that set it. The hits of a sensor land with the sensors.
 
 The broad phase, the islands and the graph landed before the solver, because no
-contact touches without them. The continuous stage of order 38 is next, so that
-a fast body stops at the first thing that it hits.
+contact touches without them. The joints, from order 36, are next.
 
 ## The map
 
@@ -341,7 +339,7 @@ for a stage that has no order yet.
 | `src/ctz.h` | `math/bits` | T2 | broadphase | 35 | The standard library replaces the compiler intrinsics. |
 | `src/joint.h`, `src/joint.c` | `joint.go` | T0/T2 | joints | 36 | Types, definitions, storage, creation, destruction, the island and graph hooks, the set transfers and the prepare, warm start and solve dispatch. |
 | `src/distance_joint.c`, `src/motion_lock_joint.c`, `src/motor_joint.c`, `src/mover_joint.c`, `src/parallel_joint.c`, `src/pogo_joint.c`, `src/prismatic_joint.c`, `src/revolute_joint.c`, `src/spherical_joint.c`, `src/tire_joint.c`, `src/weld_joint.c`, `src/wheel_joint.c` | one file each | T0/T2 | joints | 37 | Force and torque reports, prepare, warm start and solve of each type. The filter joint has no solver. Five of the twelve use a 3-by-3 solve or inverse; see finding 1. The mover, pogo and tire joints serve characters and vehicles, and land last. |
-| `src/solver.c` (continuous stage) | `solver.go` | T0/T2 | continuous | 38 | The sweep of a fast body against the trees, with the time of impact of order 22. |
+| `src/solver.c` (continuous stage) | `continuous.go` | T0/T2 | continuous | 38 | The sweep of a fast body against the trees, with the time of impact of order 22. |
 | `include/box3d/box3d.h` | public API | T0/T2 | surface | 39 | 2048 lines. Free functions that take an id become methods on that id type. Decides whether the pull form of the step crosses; see finding 9. |
 | `src/sensor.h`, `src/sensor.c` | `sensor.go` | T0/T2 | surface | 40 | Double-buffered overlap sets, begin and end touch events. |
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |

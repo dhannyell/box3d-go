@@ -197,22 +197,21 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 			b.sleepTime += context.dt
 		}
 
-		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
-		context.checkIslandSleep(b)
-
-		if sim.flags&isFast != 0 {
+		switch {
+		case sim.flags&isFast == 0:
+			sim.center0 = sim.center
+			sim.rotation0 = sim.transform.Q
+			world.moveShapes(b, sim.transform)
+		case sim.flags&isBullet != 0:
 			// A bullet can also hit the bodies that move, so it waits until
 			// they are in place.
-			if sim.flags&isBullet != 0 {
-				context.bullets = append(context.bullets, simIndex)
-			} else {
-				world.solveContinuous(sim)
-			}
-			continue
+			context.bullets = append(context.bullets, simIndex)
+		default:
+			context.solveContinuous(simIndex)
 		}
-		sim.center0 = sim.center
-		sim.rotation0 = sim.transform.Q
-		world.moveShapes(b, sim.transform)
+
+		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
+		context.checkIslandSleep(b)
 	}
 }
 
@@ -256,30 +255,6 @@ func (w *world) enlargeFatAABB(s *shape) bool {
 	}
 	w.fatAABBs[s.id] = AABBInflate(s.aabb, s.aabbMargin)
 	return true
-}
-
-// solveContinuous advances a fast body. It does not look for an impact yet, so
-// the body always reaches the end of its path.
-func (w *world) solveContinuous(sim *bodySim) {
-	// The path starts at the origin, to keep the precision of a far position.
-	base := sim.center0
-	end := Transform{
-		P: sim.center.Sub(base).Sub(RotateVector(sim.transform.Q, sim.localCenter)),
-		Q: sim.transform.Q,
-	}
-
-	sim.rotation0 = sim.transform.Q
-	sim.center0 = sim.center
-
-	// The box of a fast shape has no speculative margin.
-	for shapeId := w.bodies[sim.bodyId].headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
-		s := &w.shapes[shapeId]
-		s.aabb = OffsetAABB(s.computeAABB(end), base)
-		if w.enlargeFatAABB(s) && sim.flags&isBullet == 0 {
-			tree, proxyId := w.broadPhase.shapeProxy(s)
-			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
-		}
-	}
 }
 
 // enlargeBulletProxies gives the new boxes of a bullet to the tree. It runs
@@ -504,7 +479,7 @@ func (w *world) solve(context *stepContext) {
 	w.broadPhase.trees[KinematicBody].refit()
 	w.broadPhase.trees[DynamicBody].refit()
 	for _, simIndex := range context.bullets {
-		w.solveContinuous(&context.sims[simIndex])
+		context.solveContinuous(simIndex)
 	}
 	for _, simIndex := range context.bullets {
 		w.enlargeBulletProxies(&context.sims[simIndex])

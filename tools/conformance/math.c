@@ -2243,9 +2243,12 @@ static int putImpulses( float* out, b3World* world )
 	return n + putBits( out + n, hits );
 }
 
-static void createSolverShape( b3BodyId bodyId, int pick, float size )
+static void createSolverShape( b3BodyId bodyId, int pick, float size, bool continuous )
 {
 	b3ShapeDef def = b3DefaultShapeDef();
+	def.enableCustomFiltering = continuous && pick % 5 == 0;
+	def.enablePreSolveEvents = continuous && pick % 6 == 0;
+	def.filter.groupIndex = continuous && pick % 7 == 0 ? -1 : 0;
 	def.density = pick % 13 == 0 ? 50.0f : 1000.0f;
 	def.enableContactEvents = true;
 	def.enableHitEvents = pick % 4 == 0;
@@ -2276,11 +2279,21 @@ static void createSolverShape( b3BodyId bodyId, int pick, float size )
 // bounce. A crowded world puts them around a large sphere or box, so that
 // some contacts get the overflow color. In the third kind of world, the others are
 // static.
+static bool pickHit( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)context;
+	return ( shapeIdA.index1 + 3 * shapeIdB.index1 ) % 5 != 0 || point.x + normal.y > 0.5f;
+}
+
 static int contactSteps( float* out, const float* f, int count )
 {
-	int worldKind = (int)f[0], settings = (int)f[1], subStepCount = (int)f[2];
+	// The kinds from 3 are the same worlds with continuous collision, where the
+	// bodies are faster and the ground is thin.
+	int worldKind = (int)f[0] % 3, settings = (int)f[1], subStepCount = (int)f[2];
 	b3WorldDef worldDef = b3DefaultWorldDef();
-	worldDef.enableContinuous = false;
+	bool continuous = f[0] >= 3.0f;
+	float speed = continuous ? 90.0f : 15.0f;
+	worldDef.enableContinuous = continuous;
 	worldDef.gravity = settings % 3 ? (b3Vec3){ 0.0f, -10.0f, 0.0f } : (b3Vec3){ 3.0f, -9.0f, 1.0f };
 	worldDef.restitutionIterations = settings % 4;
 	worldDef.enableRestitutionPropagation = settings % 5 == 0;
@@ -2291,6 +2304,11 @@ static int contactSteps( float* out, const float* f, int count )
 	b3WorldId worldId = b3CreateWorld( &worldDef );
 	b3World* world = b3GetWorldFromId( worldId );
 	b3World_EnableWarmStarting( worldId, settings % 6 != 5 );
+	if ( continuous )
+	{
+		b3World_SetPreSolveCallback( worldId, pickHit, NULL );
+		b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
+	}
 
 	b3BodyId bodies[128];
 	int bodyCount = 0, n = 0;
@@ -2308,7 +2326,7 @@ static int contactSteps( float* out, const float* f, int count )
 				b3ShapeDef shapeDef = b3DefaultShapeDef();
 				if ( worldKind == 0 )
 				{
-					b3BoxHull box = b3MakeBoxHull( 8.0f, 1.0f, 8.0f );
+					b3BoxHull box = b3MakeBoxHull( 8.0f, continuous ? 0.05f : 1.0f, 8.0f );
 					b3CreateHullShape( bodies[0], &shapeDef, &box.base );
 				}
 				else
@@ -2332,10 +2350,13 @@ static int contactSteps( float* out, const float* f, int count )
 			def.position = pickPlace( pick / 16, worldKind ? 0.8f : 1.0f );
 			def.position.y += worldKind ? 0.0f : 3.5f;
 			def.rotation = b3NormalizeQuat( (b3Quat){ { 0.3f * ( pick % 5 ), 0.2f * ( pick % 3 ), 0.1f * ( pick % 7 ) }, 1.0f } );
-			def.linearVelocity = b3MulSV( 15.0f, pickVelocity( pick / 5 ) );
+			def.gravityScale = continuous && pick % 3 == 0 ? 4.0f : 1.0f;
+			def.isBullet = continuous && pick % 5 < 2;
+			def.safetyFactor = continuous && pick % 4 == 0 ? 0.1f : def.safetyFactor;
+			def.linearVelocity = b3MulSV( speed, pickVelocity( continuous ? 3 * ( pick / 5 ) : pick / 5 ) );
 			def.angularVelocity = b3MulSV( 10.0f, pickVelocity( pick / 7 ) );
 			bodies[bodyCount] = b3CreateBody( worldId, &def );
-			createSolverShape( bodies[bodyCount++], pick / 3, 1.0f );
+			createSolverShape( bodies[bodyCount++], pick / 3, 1.0f, continuous );
 			continue;
 		}
 		b3BodyId target = bodies[pick % bodyCount];
@@ -2350,7 +2371,7 @@ static int contactSteps( float* out, const float* f, int count )
 		}
 		else if ( kind < 15 )
 		{
-			b3Body_SetLinearVelocity( target, b3MulSV( 15.0f, pickVelocity( 3 * ( pick / 7 ) ) ) );
+			b3Body_SetLinearVelocity( target, b3MulSV( speed, pickVelocity( 3 * ( pick / 7 ) ) ) );
 		}
 		else if ( kind < 16 )
 		{
@@ -2358,7 +2379,12 @@ static int contactSteps( float* out, const float* f, int count )
 		}
 		else if ( kind < 17 )
 		{
-			createSolverShape( target, pick / 3, 1.2f );
+			createSolverShape( target, pick / 3, 1.2f, continuous );
+		}
+		else if ( kind < 18 && continuous )
+		{
+			b3Body_SetBullet( target, pick % 3 != 0 );
+			b3World_EnableContinuous( worldId, pick % 8 != 0 );
 		}
 		else if ( kind < 19 )
 		{
@@ -3393,6 +3419,18 @@ int main( void )
 		for ( int i = 3; i < inCount; i += 2 )
 		{
 			in[i] = (float)( i < ( in[0] != 0.0f ? 100 : 50 ) ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		}
+		outCount = contactSteps( out, in, inCount );
+	} );
+	CASES( "continuousSteps", 64, "", {
+		inCount = 181;
+		in[0] = (float)( c % 4 == 2 ? 4 : c % 8 == 3 ? 5 : 3 );
+		in[1] = (float)( c % 4 ? ( randomBits() >> 8 ) % 1000000 : 1 + 60 * c );
+		in[2] = (float)( 1 + c % 5 );
+		for ( int i = 3; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < ( in[0] != 3.0f ? 100 : 50 ) ? 0 : ( randomBits() >> 8 ) % 20 );
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
 		}
 		outCount = contactSteps( out, in, inCount );

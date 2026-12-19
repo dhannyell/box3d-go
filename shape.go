@@ -331,6 +331,21 @@ func (s *shape) centroid() Vec3 {
 	}
 }
 
+// proxy returns the shape for the distance functions. A sphere and a capsule
+// keep their points in the buffer.
+func (s *shape) proxy(buffer *[2]Vec3) ShapeProxy {
+	switch s.shapeType {
+	case CapsuleShape:
+		buffer[0], buffer[1] = s.capsule.Center1, s.capsule.Center2
+		return ShapeProxy{Points: buffer[:], Radius: s.capsule.Radius}
+	case SphereShape:
+		buffer[0] = s.sphere.Center
+		return ShapeProxy{Points: buffer[:1], Radius: s.sphere.Radius}
+	default:
+		return ShapeProxy{Points: s.hull.points}
+	}
+}
+
 func (s *shape) computeMass() MassData {
 	switch s.shapeType {
 	case CapsuleShape:

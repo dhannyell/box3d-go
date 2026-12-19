@@ -7,8 +7,8 @@
 A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
-> **This port is at its start.** Bodies collide, stack and sleep, but a very
-> fast body can still pass through a thin one. The API can change until the first release.
+> **This port is at its start.** Convex bodies collide, stack and
+> sleep. Joints, meshes, queries and sensors are not here yet. The API can change until the first release.
 
 ## What works
 
@@ -22,7 +22,7 @@ to pure Go. It needs no cgo and has no dependencies.
 | Dynamic tree and broad phase | Done |
 | Contact events, islands and sleep | Done |
 | Contact solver: friction, restitution, rolling resistance and stacks | Done |
-| Continuous collision | Next |
+| Continuous collision of fast bodies and bullets | Done |
 | Meshes, height fields and compound shapes | Planned |
 | Joints, sensors, events and world queries | Planned |
 

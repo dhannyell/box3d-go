@@ -612,6 +612,23 @@ func (id BodyId) SetAngularVelocity(angularVelocity Vec3) {
 	}
 }
 
+// SetBullet turns the continuous collision against the bodies that move on or
+// off. See [BodyDef].IsBullet.
+func (id BodyId) SetBullet(flag bool) {
+	w, b := changeBody(id, false)
+	b.flags &^= isBullet
+	if flag {
+		b.flags |= isBullet
+	}
+	w.syncBodyFlags(b)
+}
+
+// IsBullet reports whether the body is a bullet.
+func (id BodyId) IsBullet() bool {
+	_, b, _ := readBody(id)
+	return b.flags&isBullet != 0
+}
+
 // ApplyForce pushes the body at a world point during the next step, in
 // newtons. A point away from the center of mass also turns the body. A
 // sleeping body ignores the force unless wake is true.

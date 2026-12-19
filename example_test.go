@@ -71,6 +71,38 @@ func ExampleWorldId_Step() {
 	// after 2 s: height 0.5 m, awake false
 }
 
+// Stop a fast ball at a wall that is 2 centimeters thick. The ball moves more
+// than 3 meters in one step, so without continuous collision it would pass
+// through. Set IsBullet when the ball must also stop at the bodies that move.
+func ExampleWorldId_EnableContinuous() {
+	for _, enable := range []bool{false, true} {
+		worldDef := b3.DefaultWorldDef()
+		worldDef.EnableContinuous = enable
+		world := b3.CreateWorld(&worldDef)
+		shapeDef := b3.DefaultShapeDef()
+
+		wallDef := b3.DefaultBodyDef()
+		wallDef.Position = b3.Pos{X: 5}
+		wall := b3.CreateBody(world, &wallDef)
+		b3.CreateHullShape(wall, &shapeDef, b3.MakeBoxHull(0.01, 2, 2))
+
+		ballDef := b3.DefaultBodyDef()
+		ballDef.Type = b3.DynamicBody
+		ballDef.LinearVelocity = b3.Vec3{X: 200}
+		ball := b3.CreateBody(world, &ballDef)
+		b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.1})
+
+		for range 10 {
+			world.Step(1.0/60, 4)
+		}
+		fmt.Printf("continuous %t: the ball passed the wall: %t\n", enable, ball.GetPosition().X > 5)
+		b3.DestroyWorld(world)
+	}
+	// Output:
+	// continuous false: the ball passed the wall: true
+	// continuous true: the ball passed the wall: false
+}
+
 // Put a crate on another one. The pose of the top crate is relative to the
 // bottom one, and they overlap by 1 cm.
 func ExampleCollideHulls() {

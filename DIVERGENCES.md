@@ -214,3 +214,14 @@ divergence keeps its number and gains a `Resolved` line.
   shape asks for them.
 - Behaviour: the same impulses and velocities, bit for bit.
 - Test: TestMathConformance in conformance_test.go
+
+### D-017 The continuous stage has its own file
+
+- File: continuous.go (upstream `b3SolveContinuous`)
+- Tier: T2
+- Reason: the reference marks a bullet with `b3_enlargeBulletBounds` and gives
+  its new boxes to the tree later. The port tests the boxes of every fast
+  bullet, so it needs no flag. The reference also counts the iterations for its
+  profile, which the port does not have yet.
+- Behaviour: the same poses, velocities and trees, bit for bit.
+- Test: TestMathConformance in conformance_test.go
