@@ -388,6 +388,8 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"worldSteps":    traceWorldSteps,
 	"pairSet":       tracePairSet,
 	"contactLinks":  traceContactLinks,
+	"dynamicTree":   traceDynamicTree,
+	"broadPhase":    traceBroadPhase,
 	"updateContact": traceUpdateContact,
 }
 

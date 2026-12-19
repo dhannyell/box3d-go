@@ -12,6 +12,11 @@ func shapePairKey(shapeId1, shapeId2 int) uint64 {
 	return uint64(low)<<(64-shapePower) | uint64(high)<<(64-2*shapePower)
 }
 
+// shapePairIds returns the two shape ids of a key, the lower one first.
+func shapePairIds(key uint64) (shapeIdA, shapeIdB int) {
+	return int(key >> (64 - shapePower)), int(key >> (64 - 2*shapePower) & (maxShapes - 1))
+}
+
 type pairItem struct {
 	key uint64
 
@@ -51,6 +56,10 @@ func (s *pairSet) findSlot(key uint64, hash uint32) int {
 		i = (i + 1) & mask
 	}
 	return i
+}
+
+func (s *pairSet) contains(key uint64) bool {
+	return s.items[s.findSlot(key, keyHash(key))].hash != 0
 }
 
 func (s *pairSet) grow() {

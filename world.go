@@ -30,6 +30,8 @@ type world struct {
 	// the boxes.
 	fatAABBs []AABB
 
+	broadPhase broadPhase
+
 	contactIdPool idPool
 	contacts      []contact
 
@@ -44,6 +46,9 @@ type world struct {
 	// bodyMoveEvents has one event for each body of the last step.
 	bodyMoveEvents []BodyMoveEvent
 
+	// bullets is the memory of stepContext.bullets.
+	bullets []int
+
 	gravity                      Vec3
 	hitEventThreshold            float32
 	restitutionThreshold         float32
@@ -55,9 +60,10 @@ type world struct {
 	contactHertz                 float32
 	contactDampingRatio          float32
 
-	frictionCallback    FrictionCallback
-	restitutionCallback RestitutionCallback
-	preSolveCallback    PreSolveCallback
+	frictionCallback     FrictionCallback
+	restitutionCallback  RestitutionCallback
+	customFilterCallback CustomFilterCallback
+	preSolveCallback     PreSolveCallback
 
 	userData any
 
@@ -205,6 +211,11 @@ func CreateWorld(def *WorldDef) WorldId {
 	for i := range w.fixedSets {
 		w.fixedSets[i].setIndex = w.solverSetIdPool.alloc()
 	}
+	w.broadPhase.trees = [BodyTypeCount]DynamicTree{
+		StaticBody:    makeDynamicTree(capacity.StaticShapeCount),
+		KinematicBody: makeDynamicTree(0),
+		DynamicBody:   makeDynamicTree(capacity.DynamicShapeCount),
+	}
 	w.fixedSets[staticSet].bodySims = make([]bodySim, 0, max(16, capacity.StaticBodyCount))
 	w.fixedSets[awakeSet].bodySims = make([]bodySim, 0, awakeCapacity)
 	w.fixedSets[awakeSet].bodyStates = make([]bodyState, 0, awakeCapacity)
@@ -274,6 +285,13 @@ func (id ContactId) IsValid() bool {
 	}
 	c := &w.contacts[id.index1-1]
 	return c.contactId != nullIndex && c.generation == id.generation
+}
+
+// SetCustomFilterCallback sets the function that can keep two shapes apart. A
+// nil callback keeps every pair. Only the shapes with
+// [ShapeDef].EnableCustomFiltering call it.
+func (id WorldId) SetCustomFilterCallback(callback CustomFilterCallback) {
+	getWorldFromId(id).mustBeUnlocked().customFilterCallback = callback
 }
 
 // SetPreSolveCallback sets the function that can turn off a contact. A nil

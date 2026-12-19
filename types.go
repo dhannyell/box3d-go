@@ -283,6 +283,11 @@ type ContactData struct {
 	Manifolds []Manifold
 }
 
+// CustomFilterCallback decides whether two shapes can collide. The shape with
+// the lower id is first. The world calls it when the shapes come close, and not
+// again while they stay close. It must not change the world.
+type CustomFilterCallback func(shapeIdA, shapeIdB ShapeId) bool
+
 // Filter selects which shapes collide. Two shapes collide when the mask of
 // each one has a category of the other.
 type Filter struct {

@@ -2,6 +2,7 @@ package b3
 
 import (
 	"errors"
+	"hash/fnv"
 	"math"
 	"testing"
 )
@@ -299,7 +300,7 @@ func traceContactLinks(a *traceArgs) []float32 {
 			setA, setB := w.bodies[shapeA.bodyId].setIndex, w.bodies[shapeB.bodyId].setIndex
 			key := shapePairKey(shapeA.id, shapeB.id)
 			if setA == disabledSet || setB == disabledSet || setA == staticSet && setB == staticSet ||
-				w.pairs.items[w.pairs.findSlot(key, keyHash(key))].hash != 0 {
+				w.pairs.contains(key) {
 				continue
 			}
 			w.createContact(shapeA, shapeB)
@@ -359,6 +360,140 @@ func traceContactLinks(a *traceArgs) []float32 {
 
 // An old id must not reach the body, the shape or the world that takes its
 // slot.
+func createPairShape(body BodyId, pick int, fast bool) {
+	def := DefaultShapeDef()
+	def.Filter.CategoryBits = 1 << (pick % 3)
+	switch {
+	case fast:
+		def.Filter.MaskBits = 0
+	case pick%6 == 0:
+		def.Filter.MaskBits = 3
+	}
+	switch {
+	case fast:
+	case pick%11 == 0:
+		def.Filter.GroupIndex = 1
+	case pick%13 == 0:
+		def.Filter.GroupIndex = -2
+	}
+	def.EnableCustomFiltering = pick%4 == 0
+	def.InvokeContactCreation = pick%5 != 0
+	if pick%2 != 0 {
+		CreateSphereShape(body, &def, &Sphere{Center: Vec3{X: 0.3 * float32(pick%7-3)}, Radius: 0.5})
+		return
+	}
+	CreateHullShape(body, &def, MakeBoxHull(0.3, 0.6, 0.9))
+}
+
+func createPairBody(worldId WorldId, pick int, fast bool) BodyId {
+	def := DefaultBodyDef()
+	def.Type = [5]BodyType{DynamicBody, DynamicBody, DynamicBody, StaticBody, KinematicBody}[pick%5]
+	def.IsEnabled = pick%19 != 0
+	def.IsAwake = pick%7 > 1
+	def.IsBullet = pick%3 == 0
+	def.Position = Vec3{X: 0.6 * float32(pick/5%9-4), Y: 0.6 * float32(pick/45%5-2), Z: 0.6 * float32(pick/225%9-4)}
+	speed := float32(2)
+	if fast {
+		speed = 30
+	}
+	def.LinearVelocity = Vec3{X: speed * float32(pick/2025%7-3), Y: speed * float32(pick/14175%7-3), Z: speed}
+	def.AngularVelocity = Vec3{X: 1, Y: 2, Z: 3}
+	body := CreateBody(worldId, &def)
+	createPairShape(body, pick/7, fast)
+	return body
+}
+
+// flatPairs hashes the fields that link the contacts.
+func flatPairs(w *world) []float32 {
+	digest := fnv.New64a()
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		words := [14]int32{int32(c.generation), int32(c.contactId)}
+		if c.contactId != nullIndex {
+			for j, link := range []int{
+				c.setIndex, c.localIndex, c.shapeIdA, c.shapeIdB, c.encodedBodySimA, c.encodedBodySimB,
+				c.edges[0].bodyId, c.edges[0].prevKey, c.edges[0].nextKey,
+				c.edges[1].bodyId, c.edges[1].prevKey, c.edges[1].nextKey,
+			} {
+				words[2+j] = int32(link)
+			}
+		}
+		hashValues(digest, words)
+	}
+	return flat(digest.Sum64(), w.pairs.count)
+}
+
+// traceBroadPhase steps bodies whose boxes overlap. The reference keeps the
+// shapes from touching, so that only its broad phase acts.
+func traceBroadPhase(a *traceArgs) []float32 {
+	fast := a.f() != 0
+	worldDef := DefaultWorldDef()
+	worldDef.EnableContinuous = fast
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	w := getWorldFromId(worldId)
+	worldId.SetCustomFilterCallback(func(shapeIdA, shapeIdB ShapeId) bool {
+		return (7*shapeIdA.index1+2*shapeIdB.index1)%4 != 0
+	})
+
+	var out []float32
+	var bodies []BodyId
+	stepCount := 0
+	for len(a.in) > 1 {
+		kind, pick := int(a.f()), int(a.f())
+		if kind < 4 || len(bodies) == 0 {
+			bodies = append(bodies, createPairBody(worldId, pick, fast))
+			continue
+		}
+		target := bodies[pick%len(bodies)]
+		switch {
+		case kind < 13:
+			// The bodies would fall asleep after half a second.
+			if stepCount == 28 {
+				continue
+			}
+			stepCount++
+			timeStep := float32(1.0 / 60)
+			if pick%6 == 0 {
+				timeStep = 0
+			}
+			worldId.Step(timeStep, 2)
+			for i := range w.broadPhase.trees {
+				tree := &w.broadPhase.trees[i]
+				validateTree(tree)
+				proxyEnd := 0
+				for j := range tree.proxies {
+					if tree.proxies[j].node != nullIndex {
+						proxyEnd = j + 1
+					}
+				}
+				out = append(out, flatTree(tree, proxyEnd)...)
+			}
+			out = append(out, flatPairs(w)...)
+		case kind < 15:
+			if pick%4 == 0 {
+				// The fat box still holds the shape.
+				target.SetTransform(target.GetPosition().Add(Vec3{X: 0.001}), target.GetRotation())
+				continue
+			}
+			p := Vec3{X: 0.6 * float32(pick%9-4), Y: 0.6 * float32(pick/9%5-2), Z: 0.6 * float32(pick/45%9-4)}
+			target.SetTransform(p, MakeQuatFromAxisAngle(Vec3{Y: 1}, 0.1*float32(pick%30)))
+		case kind < 16:
+			createPairShape(target, pick/3, fast)
+		case kind < 17:
+			if shapes := target.GetShapes(); len(shapes) > 0 {
+				DestroyShape(shapes[pick/7%len(shapes)], true)
+			}
+		case kind < 18:
+			target.SetLinearVelocity(Vec3{X: float32(pick%9 - 4), Y: 1})
+		default:
+			DestroyBody(target)
+			bodies, _ = removeSwap(bodies, pick%len(bodies))
+		}
+	}
+	return append(out, flatLinks(worldId)...)
+}
+
 func TestOldIdsStopWorking(t *testing.T) {
 	worldId := createTestWorld(t)
 	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
@@ -456,6 +591,12 @@ func TestInvalidCallsPanic(t *testing.T) {
 	mustPanic("a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
 	mustPanic("a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
 
+	tree := NewDynamicTree(0)
+	tree.DestroyProxy(tree.CreateProxy(AABB{}, 1, 0))
+	mustPanic("an inverted box", func() { tree.CreateProxy(AABB{LowerBound: Vec3{X: 1}}, 1, 0) })
+	mustPanic("a proxy id of another tree", func() { tree.MoveProxy(5, AABB{}) })
+	mustPanic("a destroyed proxy", func() { tree.DestroyProxy(0) })
+
 	w := getWorldFromId(worldId)
 	w.locked = true
 	mustPanic("a step in a locked world", func() { worldId.Step(1.0/60, 4) })
@@ -474,7 +615,13 @@ func TestStepDoesNotAllocate(t *testing.T) {
 	worldId := createTestWorld(t)
 	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
 	bodyDef.Type = DynamicBody
-	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
+	for range 3 {
+		CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
+	}
+	bodyDef.IsBullet = true
+	bodyDef.LinearVelocity = Vec3{X: 200}
+	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 0.1})
+
 	if n := testing.AllocsPerRun(10, func() { worldId.Step(1.0/60, 4) }); n != 0 {
 		t.Errorf("a step allocates %v times, want 0", n)
 	}

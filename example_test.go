@@ -83,3 +83,25 @@ func ExampleCollideHulls() {
 	// -0.5 m, -0.5 m: depth 0.01 m
 	// -0.5 m, 0.5 m: depth 0.01 m
 }
+
+// Find the triggers of a game around a player. The category bits select the
+// kind of trigger, and the user data says which one it is.
+func ExampleDynamicTree() {
+	const doors, traps = 1 << 0, 1 << 1
+	names := []string{"north door", "south door", "spikes"}
+	centers := []b3.Vec3{{X: 2}, {X: 40}, {X: -1}}
+	categories := []uint64{doors, doors, traps}
+
+	tree := b3.NewDynamicTree(len(names))
+	for i, center := range centers {
+		box := b3.MakeAABB([]b3.Vec3{center}, 1)
+		tree.CreateProxy(box, categories[i], uint64(i))
+	}
+
+	player := b3.MakeAABB([]b3.Vec3{{}}, 3)
+	tree.Query(player, doors, false, func(proxyId int, userData uint64) bool {
+		fmt.Println("near the", names[userData])
+		return true // go on with the next box
+	})
+	// Output: near the north door
+}

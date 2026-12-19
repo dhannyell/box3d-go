@@ -26,6 +26,10 @@ type shape struct {
 	prevShapeId int
 	nextShapeId int
 
+	// proxyKey is the proxy in the broad phase. It is nullIndex while the body
+	// is disabled.
+	proxyKey int
+
 	shapeType      ShapeType
 	density        float32
 	explosionScale float32
@@ -133,6 +137,7 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 
 	s.id = shapeId
 	s.bodyId = b.id
+	s.proxyKey = nullIndex
 	s.density = def.Density
 	s.explosionScale = def.ExplosionScale
 	s.filter = def.Filter
@@ -164,7 +169,7 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	}
 
 	if b.setIndex != disabledSet {
-		w.updateShapeAABBs(s, w.bodySim(b).transform, b.bodyType)
+		w.createShapeProxy(s, b.bodyType, w.bodySim(b).transform, def.InvokeContactCreation)
 	}
 
 	// Link the shape at the head of the list of the body.
@@ -234,9 +239,10 @@ func CreateTransformedHullShape(bodyId BodyId, def *ShapeDef, hull *HullData, tr
 	return CreateHullShape(bodyId, def, baked), nil
 }
 
-// freeShape gives the slot back. The slot keeps its generation and drops the
-// references of the user.
+// freeShape removes the proxy and gives the slot back. The slot keeps its
+// generation and drops the references of the user.
 func (w *world) freeShape(s *shape) {
+	w.broadPhase.destroyShapeProxy(s)
 	w.shapeIdPool.free(s.id)
 	*s = shape{id: nullIndex, generation: s.generation}
 }

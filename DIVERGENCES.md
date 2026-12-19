@@ -163,3 +163,28 @@ divergence keeps its number and gains a `Resolved` line.
   the shape types replaces the table. The pre-solve callback takes no context.
   `ContactId.GetData` panics for a stale id, as in D-008.
 - Test: TestUpdateContactDoesNotAllocate in manifold_test.go
+
+### D-013 The tree callbacks are closures
+
+- File: dynamic_tree.go (upstream `b3DynamicTree_Query` and the others)
+- Tier: T2
+- Reason: a closure holds the context of the caller. The reference stops to
+  look when its stack of 512 nodes is full.
+- Behaviour: a callback receives its input by value, so that a cast does not
+  allocate. `QueryClosest` returns the distance, where the reference writes to
+  a pointer. The stack grows when a tree is deep, and a rebuild recurses. A box
+  that is not valid and a proxy id that is not in use panic, as in D-008.
+- Test: TestDynamicTreeDoesNotAllocate in dynamic_tree_test.go
+
+### D-014 One worker finds the pairs in one pass
+
+- File: broad_phase.go (upstream `b3GatherCrossSeeds`, `b3SelfPairsTask` and
+  `b3FlushCandidatePairs`)
+- Tier: T2
+- Reason: the reference splits the search into seeds and lists for its workers,
+  and tests the pairs in groups of 32 so that it can prefetch them. The port has
+  one worker yet, and Go has no prefetch.
+- Behaviour: the same pairs, because the keys are sorted before the contacts
+  appear. The custom filter sees them in another order, and takes no context.
+  The split comes back with the executor.
+- Test: TestMathConformance in conformance_test.go

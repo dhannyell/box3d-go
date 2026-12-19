@@ -197,7 +197,13 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
 
 		if sim.flags&isFast != 0 {
-			world.solveContinuous(sim)
+			// A bullet can also hit the bodies that move, so it waits until
+			// they are in place.
+			if sim.flags&isBullet != 0 {
+				context.bullets = append(context.bullets, simIndex)
+			} else {
+				world.solveContinuous(sim)
+			}
 			continue
 		}
 		sim.center0 = sim.center
@@ -206,25 +212,31 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 	}
 }
 
-// moveShapes updates the boxes of the shapes of a body.
+// moveShapes updates the boxes of the shapes of a body. The trees need a refit
+// after it.
 func (w *world) moveShapes(b *body, transform WorldTransform) {
 	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
 		s := &w.shapes[shapeId]
 		s.aabb = s.computeFatAABB(transform, SpeculativeDistance)
-		w.enlargeFatAABB(shapeId)
+		if w.enlargeFatAABB(s) {
+			tree, proxyId := w.broadPhase.shapeProxy(s)
+			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
+		}
 	}
 }
 
 // enlargeFatAABB keeps the fat box of a shape while it still holds the shape.
-func (w *world) enlargeFatAABB(shapeId int) {
-	s := &w.shapes[shapeId]
-	if !AABBContains(w.fatAABBs[shapeId], s.aabb) {
-		w.fatAABBs[shapeId] = AABBInflate(s.aabb, s.aabbMargin)
+// It reports whether the box changed.
+func (w *world) enlargeFatAABB(s *shape) bool {
+	if AABBContains(w.fatAABBs[s.id], s.aabb) {
+		return false
 	}
+	w.fatAABBs[s.id] = AABBInflate(s.aabb, s.aabbMargin)
+	return true
 }
 
-// solveContinuous advances a fast body. There is nothing to hit before the
-// broad phase lands, so the body always reaches the end of its path.
+// solveContinuous advances a fast body. It does not look for an impact yet, so
+// the body always reaches the end of its path.
 func (w *world) solveContinuous(sim *bodySim) {
 	// The path starts at the origin, to keep the precision of a far position.
 	base := sim.center0
@@ -240,7 +252,21 @@ func (w *world) solveContinuous(sim *bodySim) {
 	for shapeId := w.bodies[sim.bodyId].headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
 		s := &w.shapes[shapeId]
 		s.aabb = OffsetAABB(s.computeAABB(end), base)
-		w.enlargeFatAABB(shapeId)
+		if w.enlargeFatAABB(s) && sim.flags&isBullet == 0 {
+			tree, proxyId := w.broadPhase.shapeProxy(s)
+			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
+		}
+	}
+}
+
+// enlargeBulletProxies gives the new boxes of a bullet to the tree. It runs
+// after the refit, and after every bullet searched the tree.
+func (w *world) enlargeBulletProxies(sim *bodySim) {
+	for shapeId := w.bodies[sim.bodyId].headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		tree, proxyId := w.broadPhase.shapeProxy(&w.shapes[shapeId])
+		if box := w.fatAABBs[shapeId]; !AABBContains(tree.GetAABB(proxyId), box) {
+			tree.EnlargeProxy(proxyId, box)
+		}
 	}
 }
 
@@ -264,4 +290,14 @@ func (w *world) solve(context *stepContext) {
 		integratePositions(0, count, context)
 	}
 	finalizeBodies(0, count, context)
+
+	w.broadPhase.trees[KinematicBody].refit()
+	w.broadPhase.trees[DynamicBody].refit()
+	for _, simIndex := range context.bullets {
+		w.solveContinuous(&context.sims[simIndex])
+	}
+	for _, simIndex := range context.bullets {
+		w.enlargeBulletProxies(&context.sims[simIndex])
+	}
+	w.bullets = context.bullets
 }

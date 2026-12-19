@@ -525,7 +525,14 @@ func (id BodyId) SetTransform(position Pos, rotation Quat) {
 	sim.rotation0 = rotation
 	sim.center0 = sim.center
 
-	w.moveShapes(b, sim.transform)
+	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		s := &w.shapes[shapeId]
+		s.aabb = s.computeFatAABB(sim.transform, SpeculativeDistance)
+		if w.enlargeFatAABB(s) && s.proxyKey != nullIndex {
+			tree, proxyId := w.broadPhase.shapeProxy(s)
+			tree.moveProxy(proxyId, w.fatAABBs[shapeId], true)
+		}
+	}
 }
 
 // GetLinearVelocity returns the velocity of the center of mass, in meters per

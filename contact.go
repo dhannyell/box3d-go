@@ -282,6 +282,17 @@ func (w *world) destroyContact(c *contact, wakeBodies bool) {
 	}
 }
 
+// destroyDisjointContacts destroys the awake contacts whose fat boxes do not
+// overlap any more.
+func (w *world) destroyDisjointContacts() {
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		if c.setIndex == awakeSet && !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
+			w.destroyContact(c, false)
+		}
+	}
+}
+
 // removeContactIndex takes a contact out of the list of a set.
 func (w *world) removeContactIndex(set *solverSet, localIndex int) {
 	var movedIndex int

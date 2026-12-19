@@ -42,5 +42,10 @@ and the identity rotation. The others come from a fixed random seed.
 world. They write the internal state of the bodies, the shapes and the solver
 sets after a list of calls.
 
+`pairSet`, `contactLinks` and `updateContact` compare the contacts.
+`dynamicTree` changes and queries one tree. `broadPhase` steps a world whose
+shapes come close and never touch: a pre-solve callback of the reference keeps
+them apart, so that its solver does nothing. Both write a hash of each tree.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.
