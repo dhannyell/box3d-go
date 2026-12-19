@@ -781,6 +781,197 @@ static int worldSteps( float* out, const float* f )
 	return n;
 }
 
+// A second copy of distance.c gives access to its static functions. The names
+// of its public functions change, because the library has them too.
+#define b3GetProxySupport copyGetProxySupport
+#define b3GetPointSupport copyGetPointSupport
+#define b3ShapeDistance copyShapeDistance
+#define b3ShapeCast copyShapeCast
+#define b3GetSweepTransform copyGetSweepTransform
+#define b3TimeOfImpact copyTimeOfImpact
+#include "distance.c"
+#undef b3GetProxySupport
+#undef b3GetPointSupport
+#undef b3ShapeDistance
+#undef b3ShapeCast
+#undef b3GetSweepTransform
+#undef b3TimeOfImpact
+
+// Solves a simplex. The four functions have regions that the distance
+// algorithm does not reach.
+static int solveSimplex( float* out, const float* f )
+{
+	b3Simplex simplex = { 0 };
+	simplex.count = (int)f[0];
+	for ( int i = 0; i < simplex.count; ++i )
+	{
+		simplex.vertices[i].indexA = i;
+		simplex.vertices[i].w = get3( f + 1 + 3 * i );
+	}
+	out[0] = b3GetMetric( &simplex );
+	bool solved = simplex.count == 2   ? b3SolveSimplex2( &simplex )
+				  : simplex.count == 3 ? b3SolveSimplex3( &simplex )
+									   : b3SolveSimplex4( &simplex );
+	out[1] = (float)solved;
+	int n = 2;
+	for ( int i = 0; solved && i < simplex.count; ++i )
+	{
+		out[n++] = (float)simplex.vertices[i].indexA;
+		out[n++] = simplex.vertices[i].a;
+	}
+	return n;
+}
+
+// Writes a point, a segment, a triangle, a box, a flat box or a cloud.
+static int putProxy( float* f, int kind )
+{
+	int counts[] = { 1, 2, 3, 8, 8, 12 };
+	int count = counts[kind % 6];
+	b3Vec3 half = { randomRange( 0.2f, 1.5f ), randomRange( 0.2f, 1.5f ), kind % 6 == 4 ? 0.01f : 0.7f };
+	f[0] = (float)count;
+	f[1] = kind % 6 < 2 || kind % 5 == 0 ? randomRange( 0.02f, 0.5f ) : 0.0f;
+	for ( int i = 0; i < count; ++i )
+	{
+		b3Vec3 p = kind % 4 == 1 ? gridPoint() : randomVector();
+		if ( count == 8 )
+		{
+			p = (b3Vec3){ i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z };
+		}
+		put3( f + 2 + 3 * i, p );
+	}
+	return 2 + 3 * count;
+}
+
+static b3ShapeProxy getProxy( const float* f, int* n )
+{
+	const float* g = f + *n;
+	int count = (int)g[0];
+	*n += 2 + 3 * count;
+	return (b3ShapeProxy){ (const b3Vec3*)( g + 2 ), count, g[1] };
+}
+
+// Returns a pose of proxy B with a chosen distance to proxy A.
+static b3Transform placeProxy( const float* f, float gap )
+{
+	int n = 0;
+	b3DistanceInput input = { 0 };
+	input.proxyA = getProxy( f, &n );
+	input.proxyB = getProxy( f, &n );
+	input.transform = (b3Transform){ b3MulSV( 4.0f, b3Normalize( randomVector() ) ), randomQuat() };
+	b3SimplexCache cache = { 0 };
+	b3DistanceOutput closest = b3ShapeDistance( &input, &cache, NULL, 0 );
+	input.transform.p = b3MulAdd( input.transform.p, gap - closest.distance, closest.normal );
+	return input.transform;
+}
+
+static int putDistance( float* out, b3DistanceOutput d )
+{
+	int n = put3( out, d.pointA );
+	n += put3( out + n, d.pointB );
+	n += put3( out + n, d.normal );
+	out[n++] = d.distance;
+	out[n++] = (float)d.iterations;
+	out[n++] = (float)d.simplexCount;
+	return n;
+}
+
+// Runs a query, and a second one from the cache after a small motion.
+static int shapeDistance( float* out, const float* f )
+{
+	int n = 0, k = 0;
+	b3DistanceInput input = { 0 };
+	input.proxyA = getProxy( f, &k );
+	input.proxyB = getProxy( f, &k );
+	input.transform = get7( f + k );
+	input.useRadii = f[k + 7] != 0.0f;
+	b3SimplexCache cache = { 0 };
+	for ( int i = 0; i < 2; ++i )
+	{
+		b3Simplex simplexes[5];
+		b3DistanceOutput output = b3ShapeDistance( &input, &cache, simplexes, 5 );
+		n += putDistance( out + n, output );
+		for ( int j = 0; j < output.simplexCount; ++j )
+		{
+			out[n++] = (float)simplexes[j].count;
+			for ( int v = 0; v < simplexes[j].count; ++v )
+			{
+				b3SimplexVertex* vertex = simplexes[j].vertices + v;
+				out[n++] = (float)vertex->indexA;
+				out[n++] = (float)vertex->indexB;
+				out[n++] = vertex->a;
+				n += put3( out + n, vertex->w );
+			}
+		}
+		out[n++] = cache.metric;
+		out[n++] = (float)cache.count;
+		input.transform = get7( f + k + 8 );
+	}
+	return n;
+}
+
+static b3Sweep getSweep( const float* f )
+{
+	return (b3Sweep){ get3( f ), get3( f + 3 ), get3( f + 6 ), get4( f + 9 ), get4( f + 13 ) };
+}
+
+// Chooses the axis from given indices, and measures along it.
+static int separation( float* out, const float* f )
+{
+	int k = 0;
+	b3ShapeProxy proxyA = getProxy( f, &k );
+	b3ShapeProxy proxyB = getProxy( f, &k );
+	b3Sweep sweepA = getSweep( f + k );
+	b3Sweep sweepB = getSweep( f + k + 17 );
+	k += 34;
+	b3SimplexCache cache = { 0 };
+	cache.count = (uint16_t)f[k];
+	for ( int i = 0; i < 3; ++i )
+	{
+		cache.indexA[i] = (uint8_t)f[k + 1 + i];
+		cache.indexB[i] = (uint8_t)f[k + 4 + i];
+	}
+	float t = f[k + 10];
+	b3SeparationFunction fcn =
+		b3MakeSeparationFunction( cache, &proxyA, &sweepA, &proxyB, &sweepB, get3( f + k + 7 ), t );
+	int n = 0;
+	for ( int i = 0; i < 2; ++i )
+	{
+		int indexA = 0, indexB = 0;
+		out[n++] = (float)( fcn.type - b3_separationVertices );
+		n += put3( out + n, fcn.witness1 );
+		out[n++] = b3FindMinSeparation( &fcn, &indexA, &indexB, t );
+		out[n++] = (float)b3MaxInt( indexA, 0 );
+		out[n++] = (float)b3MaxInt( indexB, 0 );
+		out[n++] = b3EvaluateSeparation( &fcn, indexA, indexB, 0.7f );
+		if ( fcn.type == b3_separationEdges )
+		{
+			b3ForceFixedAxis( &fcn, 0.4f );
+		}
+	}
+	return n;
+}
+
+static int putCastSteps( float* out, b3CastOutput c )
+{
+	int n = putCast( out, c );
+	out[n] = (float)c.iterations;
+	out[n + 1] = (float)c.triangleIndex;
+	return n + 2;
+}
+
+// Writes a sweep that starts at a transform.
+static int putSweep( float* f, b3Transform start, b3Vec3 localCenter, b3Vec3 translation, float angle )
+{
+	b3Quat turn = b3MakeQuatFromAxisAngle( b3Normalize( randomVector() ), angle );
+	b3Vec3 c1 = b3TransformPoint( start, localCenter );
+	int n = put3( f, localCenter );
+	n += put3( f + n, c1 );
+	n += put3( f + n, b3Add( c1, translation ) );
+	n += put4( f + n, start.q );
+	n += put4( f + n, b3MulQuat( turn, start.q ) );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -1300,5 +1491,156 @@ int main( void )
 		}
 		outCount = worldSteps( out, in );
 	} );
+
+	CASES( "shapeDistance", 400, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		if ( c % 20 == 7 )
+		{
+			// A segment that goes exactly through a point.
+			float cross[] = { 2, 0, -1, 0, 0, 1, 0, 0, 1, 0.1f, 0, 0, 0 };
+			memcpy( in, cross, sizeof( cross ) );
+			inCount = 13;
+		}
+		float gap = c % 7 == 0 ? randomRange( -0.5f, 0.0f ) : c % 7 == 1 ? 0.001f : randomRange( 0.0f, 3.0f );
+		b3Transform xf = c % 11 == 3 || c % 20 == 7 ? b3Transform_identity : placeProxy( in, gap );
+		inCount += put7( in + inCount, xf );
+		in[inCount++] = (float)( c % 2 );
+		xf.p = b3MulAdd( xf.p, c % 5 == 0 ? 1.0f : 0.02f, randomVector() );
+		xf.q = b3IntegrateRotation( xf.q, b3MulSV( c % 5 == 1 ? 0.5f : c % 5 == 2 ? 5.0f : 0.02f, randomVector() ) );
+		inCount += put7( in + inCount, xf );
+		outCount = shapeDistance( out, in );
+	} );
+	CASES( "shapeCast", 400, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		int n = 0;
+		b3ShapeCastPairInput input = { 0 };
+		input.proxyA = getProxy( in, &n );
+		input.proxyB = getProxy( in, &n );
+		float radii = input.proxyA.radius + input.proxyB.radius;
+		float gap = c % 4 == 0 ? randomRange( 0.0f, 0.02f ) : c % 4 == 1 ? radii + randomRange( -0.02f, 0.02f ) : radii + 2.0f;
+		input.transform = placeProxy( in, gap );
+		input.translationB = b3Add( b3MulSV( c % 9 == 4 ? 0.3f : -1.5f, input.transform.p ), randomVector() );
+		if ( c % 8 == 0 )
+		{
+			input.translationB = b3MulSV( 0.005f, input.translationB );
+		}
+		input.maxFraction = c % 3 == 2 ? randomRange( 0.0f, 1.0f ) : 1.0f;
+		input.canEncroach = c % 5 < 3;
+		inCount += put7( in + inCount, input.transform );
+		inCount += put3( in + inCount, input.translationB );
+		in[inCount++] = input.maxFraction;
+		in[inCount++] = (float)input.canEncroach;
+		outCount = putCastSteps( out, b3ShapeCast( &input ) );
+	} );
+	CASES( "timeOfImpact", 600, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		float gap = c % 10 == 0 ? randomRange( -0.3f, 0.01f ) : c % 10 == 1 ? randomRange( 0.0f, 0.6f ) : randomRange( 0.5f, 3.0f );
+		b3Transform xf = placeProxy( in, gap );
+		b3Transform world = { b3MulSV( c % 3 ? 10.0f : 1000.0f, randomVector() ), randomQuat() };
+		float angle = c % 4 == 0 ? 0.0f : c % 4 == 1 ? randomRange( -3.0f, 3.0f ) : randomRange( -0.7f, 0.7f );
+		b3Vec3 d = b3RotateVector( world.q, b3MulSV( randomRange( -0.5f, -2.0f ), xf.p ) );
+		d = b3Add( d, b3MulSV( 0.3f, randomVector() ) );
+		b3Vec3 center = c % 2 ? b3MulSV( 0.3f, randomVector() ) : b3Vec3_zero;
+		inCount += putSweep( in + inCount, world, center, b3MulSV( c % 5 ? 0.0f : 1.0f, randomVector() ), c % 3 ? 0.0f : angle );
+		inCount += putSweep( in + inCount, b3MulTransforms( world, xf ), center, d, angle );
+		in[inCount++] = c % 6 == 5 ? randomRange( 0.1f, 1.0f ) : 1.0f;
+
+		int n = 0;
+		b3TOIInput input = { 0 };
+		input.proxyA = getProxy( in, &n );
+		input.proxyB = getProxy( in, &n );
+		input.sweepA = getSweep( in + n );
+		input.sweepB = getSweep( in + n + 17 );
+		input.maxFraction = in[n + 34];
+		b3TOIOutput r = b3TimeOfImpact( &input );
+		out[0] = (float)r.state;
+		put3( out + 1, r.point );
+		put3( out + 4, r.normal );
+		out[7] = r.fraction;
+		out[8] = r.distance;
+		out[9] = (float)r.distanceIterations;
+		out[10] = (float)r.pushBackIterations;
+		out[11] = (float)r.rootIterations;
+		outCount = 12 + put7( out + 12, b3GetSweepTransform( &input.sweepB, 0.3f ) );
+	} );
+	CASES( "shapeQueries", 120, "", {
+		b3Capsule capsule = { randomVector(), randomVector(), randomRange( 0.05f, 0.5f ) };
+		b3Vec3 half = { randomRange( 0.2f, 1.0f ), randomRange( 0.2f, 1.0f ), randomRange( 0.2f, 1.0f ) };
+		b3Sphere sphere = { capsule.center1, capsule.radius };
+		b3BoxHull box = b3MakeBoxHull( half.x, half.y, half.z );
+		inCount = putProxy( in, c );
+		inCount += put7( in + inCount, ( b3Transform ){ b3MulSV( c % 2 ? 0.5f : 1.0f, randomVector() ), randomQuat() } );
+		inCount += put3( in + inCount, capsule.center1 );
+		inCount += put3( in + inCount, capsule.center2 );
+		in[inCount++] = capsule.radius;
+		inCount += put3( in + inCount, half );
+		inCount += put3( in + inCount, b3MulSV( -3.0f, randomVector() ) );
+
+		int n = 0;
+		b3ShapeProxy proxy = getProxy( in, &n );
+		b3Transform xf = get7( in + n );
+		b3ShapeCastInput input = { proxy, get3( in + n + 17 ), 1.0f, c % 3 == 0 };
+		in[inCount++] = (float)input.canEncroach;
+		out[0] = (float)b3OverlapSphere( &sphere, xf, &proxy );
+		out[1] = (float)b3OverlapCapsule( &capsule, xf, &proxy );
+		out[2] = (float)b3OverlapHull( &box.base, xf, &proxy );
+		outCount = 3 + putCastSteps( out + 3, b3ShapeCastSphere( &sphere, &input ) );
+		outCount += putCastSteps( out + outCount, b3ShapeCastCapsule( &capsule, &input ) );
+		outCount += putCastSteps( out + outCount, b3ShapeCastHull( &box.base, &input ) );
+		b3PlaneResult plane = { 0 };
+		int planeCount = b3CollideMoverAndHull( &plane, &box.base, &capsule );
+		outCount += putPlaneResult( out + outCount, planeCount, plane );
+	} );
+	CASES( "closestPointOnTriangle", 200, c % 2 ? "gggg" : "vvvv", {
+		b3TrianglePoint r = b3ClosestPointOnTriangle( get3( in ), get3( in + 3 ), get3( in + 6 ), get3( in + 9 ) );
+		outCount = put3( out, r.point );
+		out[outCount++] = (float)r.feature;
+	} );
+
+	CASES( "solveSimplex", 300, "", {
+		in[0] = (float)( 2 + c % 3 );
+		inCount = 1;
+		b3Vec3 center = b3MulSV( 0.5f, randomVector() );
+		for ( int i = 0; i < (int)in[0]; ++i )
+		{
+			b3Vec3 w = c % 4 == 0 ? gridPoint() : b3Add( center, randomVector() );
+			w.z = c % 8 == 0 ? 0.0f : w.z;
+			inCount += put3( in + inCount, w );
+		}
+		outCount = solveSimplex( out, in );
+	} );
+	CASES( "separation", 240, "", {
+		// A box against a box, or against a cloud, with any three vertices.
+		inCount = putProxy( in, 3 );
+		inCount += putProxy( in + inCount, c % 2 ? 3 : 5 );
+		b3Transform xf = { b3MulSV( 3.0f, randomVector() ), c % 8 == 5 ? b3Quat_identity : randomQuat() };
+		float angle = c % 8 == 5 ? 0.0f : c % 3 ? 0.2f : 2.5f;
+		inCount += putSweep( in + inCount, b3Transform_identity, b3Vec3_zero, randomVector(), angle );
+		inCount += putSweep( in + inCount, xf, b3Vec3_zero, randomVector(), angle );
+		int count = 1 + c % 5 / 2;
+		in[inCount] = (float)count;
+		for ( int side = 0; side < 2; ++side )
+		{
+			// The edges or the faces of a box, then the same vertex twice.
+			int sets[6][3] = { { 0, 1, 2 }, { 4, 6, 5 }, { 1, 1, 3 }, { 2, 6, 2 }, { 7, 3, 3 }, { 5, 4, 1 } };
+			int set = ( c / 5 + 5 * side ) % 6;
+			if ( count == 3 && side == 1 && set < 2 && c % 4 == 0 )
+			{
+				set = 4;
+			}
+			for ( int i = 0; i < 3; ++i )
+			{
+				in[inCount + 1 + 3 * side + i] = (float)sets[set][i];
+			}
+		}
+		inCount += 7;
+		inCount += put3( in + inCount, randomUnit() );
+		in[inCount++] = randomRange( 0.0f, 1.0f );
+		outCount = separation( out, in );
+	} );
+
 	return 0;
 }

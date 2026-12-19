@@ -175,3 +175,18 @@ func moverPlane(shapePoint, moverPoint Vec3, totalRadius float32, mover *Capsule
 	plane := Plane{Normal: normal, Offset: totalRadius - distance}
 	return PlaneResult{Plane: plane, Point: shapePoint}, true
 }
+
+func (s *Sphere) proxy() ShapeProxy {
+	return ShapeProxy{Points: []Vec3{s.Center}, Radius: s.Radius}
+}
+
+// OverlapSphere reports whether a moved sphere overlaps a proxy.
+func OverlapSphere(shape *Sphere, shapeTransform Transform, proxy *ShapeProxy) bool {
+	return shape.proxy().overlaps(shapeTransform, proxy)
+}
+
+// ShapeCastSphere casts a shape against a sphere. A cast that starts inside hits
+// at a fraction of zero, with a zero normal.
+func ShapeCastSphere(shape *Sphere, input *ShapeCastInput) CastOutput {
+	return shape.proxy().cast(input)
+}

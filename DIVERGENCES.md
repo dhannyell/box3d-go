@@ -32,7 +32,8 @@ divergence keeps its number and gains a `Resolved` line.
 
 ### D-003 An assertion of the public math becomes a panic, or goes
 
-- File: math.go, sphere.go, capsule.go, hull.go (upstream `B3_ASSERT` and `B3_VALIDATE`)
+- File: math.go, sphere.go, capsule.go, hull.go, distance.go (upstream
+  `B3_ASSERT` and `B3_VALIDATE`)
 - Tier: T2
 - Reason: a release build of the reference compiles its assertions out and
   returns a wrong result. Go has no such switch.
@@ -41,10 +42,13 @@ divergence keeps its number and gains a `Resolved` line.
   swing angles run inside the solver and check nothing, as in a release build
   of the reference.
   The ray casts panic on a ray that is not valid, and the hull constructors on
-  a size, a side count or a transform that is not valid.
+  a size, a side count or a transform that is not valid. The distance functions
+  panic on a proxy without points, with more than `MaxHullVertices` points, or
+  with a negative radius.
 - Test: TestRotationConstructorsRejectLongVectors and
   TestRayCastsRejectInvalidRays in math_test.go,
-  TestHullConstructorsRejectInvalidArguments in hull_test.go
+  TestHullConstructorsRejectInvalidArguments in hull_test.go,
+  TestShapeDistanceRejectsAnInvalidProxy in distance_test.go
 
 ### D-004 The world position has one precision
 

@@ -1636,3 +1636,31 @@ func MakeScaledBoxHull(halfWidths Vec3, transform Transform, postScale Vec3) *Hu
 	h, xf := ScaleBox(halfWidths, transform, postScale, 4*LinearSlop)
 	return MakeTransformedBoxHull(h.X, h.Y, h.Z, xf)
 }
+
+func (h *HullData) proxy() ShapeProxy {
+	return ShapeProxy{Points: h.points}
+}
+
+// OverlapHull reports whether a moved hull overlaps a proxy.
+func OverlapHull(shape *HullData, shapeTransform Transform, proxy *ShapeProxy) bool {
+	return shape.proxy().overlaps(shapeTransform, proxy)
+}
+
+// ShapeCastHull casts a shape against a hull. A cast that starts inside hits
+// at a fraction of zero, with a zero normal.
+func ShapeCastHull(shape *HullData, input *ShapeCastInput) CastOutput {
+	return shape.proxy().cast(input)
+}
+
+// collideMoverAndHull returns the plane that keeps a mover out of a hull, or
+// false when the two are apart. It also returns false when the axis of the
+// mover is inside the hull.
+func collideMoverAndHull(shape *HullData, mover *Capsule) (PlaneResult, bool) {
+	input := DistanceInput{ProxyA: shape.proxy(), ProxyB: mover.proxy(), Transform: TransformIdentity()}
+	closest := ShapeDistance(&input, nil, nil)
+	if closest.Distance == 0 || closest.Distance > mover.Radius {
+		return PlaneResult{}, false
+	}
+	plane := Plane{Normal: closest.Normal, Offset: mover.Radius - closest.Distance}
+	return PlaneResult{Plane: plane, Point: closest.PointA}, true
+}

@@ -38,5 +38,9 @@ quaternion, a matrix is its three columns, and a box is its two corners.
 The first case of each function is degenerate: zero vectors, singular matrices
 and the identity rotation. The others come from a fixed random seed.
 
-`bodyLifetime`, `worldLinks`, `bodySteps` and `worldSteps` compare a whole world. They write the internal
-state of the bodies, the shapes and the solver sets after a list of calls.
+`bodyLifetime`, `worldLinks`, `bodySteps` and `worldSteps` compare a whole
+world. They write the internal state of the bodies, the shapes and the solver
+sets after a list of calls.
+
+`solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
+includes a second copy of that file to reach them.

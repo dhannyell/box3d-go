@@ -246,3 +246,18 @@ func collideMoverAndCapsule(shape, mover *Capsule) (PlaneResult, bool) {
 	approach := SegmentDistance(shape.Center1, shape.Center2, mover.Center1, mover.Center2)
 	return moverPlane(approach.Point1, approach.Point2, mover.Radius+shape.Radius, mover)
 }
+
+func (c *Capsule) proxy() ShapeProxy {
+	return ShapeProxy{Points: []Vec3{c.Center1, c.Center2}, Radius: c.Radius}
+}
+
+// OverlapCapsule reports whether a moved capsule overlaps a proxy.
+func OverlapCapsule(shape *Capsule, shapeTransform Transform, proxy *ShapeProxy) bool {
+	return shape.proxy().overlaps(shapeTransform, proxy)
+}
+
+// ShapeCastCapsule casts a shape against a capsule. A cast that starts inside hits
+// at a fraction of zero, with a zero normal.
+func ShapeCastCapsule(shape *Capsule, input *ShapeCastInput) CastOutput {
+	return shape.proxy().cast(input)
+}

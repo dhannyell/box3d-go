@@ -90,3 +90,188 @@ func IsValidRay(input *RayCastInput) bool {
 	return IsValidVec3(input.Origin) && IsValidVec3(input.Translation) &&
 		IsValidFloat(input.MaxFraction) && 0 <= input.MaxFraction && input.MaxFraction < Huge
 }
+
+// ShapeProxy is a convex shape for the distance functions: the hull of a point
+// cloud, grown by a radius. A sphere is one point with a radius, a capsule is
+// two points with a radius, and a box is eight points.
+type ShapeProxy struct {
+	// Points has 1 to [MaxHullVertices] points.
+	Points []Vec3
+
+	// Radius is zero for a shape with sharp edges.
+	Radius float32
+}
+
+// ShapeCastInput is the input of a shape cast against one shape.
+type ShapeCastInput struct {
+	// Proxy is the shape that moves.
+	Proxy       ShapeProxy
+	Translation Vec3
+
+	// MaxFraction is the largest fraction of the translation to consider,
+	// typically 1.
+	MaxFraction float32
+
+	// CanEncroach lets shapes that already touch move a little closer. It
+	// needs a radius.
+	CanEncroach bool
+}
+
+// SimplexCache starts a distance query from the result of an earlier one,
+// which saves time when the shapes moved little. Start with the zero value.
+type SimplexCache struct {
+	// Metric is the length, the area or the volume of the simplex.
+	Metric float32
+
+	// Count is the number of valid indices.
+	Count uint16
+
+	IndexA [4]uint8
+	IndexB [4]uint8
+}
+
+// DistanceInput is the input of [ShapeDistance].
+type DistanceInput struct {
+	ProxyA ShapeProxy
+	ProxyB ShapeProxy
+
+	// Transform is the pose of shape B in the frame of shape A, which is
+	// InvMulTransforms(worldA, worldB).
+	Transform Transform
+
+	// UseRadii applies the radii to the distance and to the points.
+	UseRadii bool
+}
+
+// DistanceOutput is the result of [ShapeDistance], in the frame of shape A.
+type DistanceOutput struct {
+	// PointA is the closest point on shape A.
+	PointA Vec3
+
+	// PointB is the closest point on shape B.
+	PointB Vec3
+
+	// Normal points from A to B. It is zero when the shapes overlap.
+	Normal Vec3
+
+	// Distance is zero when the shapes overlap.
+	Distance float32
+
+	Iterations int
+
+	// SimplexCount is the number of simplexes written for debugging.
+	SimplexCount int
+}
+
+// SimplexVertex is one vertex of a [Simplex].
+type SimplexVertex struct {
+	// WA is the support point of proxy A.
+	WA Vec3
+
+	// WB is the support point of proxy B.
+	WB Vec3
+
+	// W is WB - WA.
+	W Vec3
+
+	// A is the barycentric coordinate.
+	A float32
+
+	// IndexA is the index of WA.
+	IndexA int
+
+	// IndexB is the index of WB.
+	IndexB int
+}
+
+// Simplex is a step of the distance algorithm, for debugging.
+type Simplex struct {
+	Vertices [4]SimplexVertex
+	Count    int
+}
+
+// ShapeCastPairInput is the input of [ShapeCast].
+type ShapeCastPairInput struct {
+	ProxyA ShapeProxy
+	ProxyB ShapeProxy
+
+	// Transform is the pose of shape B in the frame of shape A.
+	Transform Transform
+
+	// TranslationB is the motion of shape B, in the frame of shape A.
+	TranslationB Vec3
+
+	// MaxFraction is the largest fraction of the translation to consider,
+	// typically 1.
+	MaxFraction float32
+
+	// CanEncroach lets shapes that already touch move a little closer. It
+	// needs a radius.
+	CanEncroach bool
+}
+
+// Sweep is the motion of a body during a step. It moves the center of mass and
+// not the body origin, because a free body turns about its center of mass.
+type Sweep struct {
+	// LocalCenter is the center of mass in the frame of the body.
+	LocalCenter Vec3
+
+	// C1 and C2 are the first and the last center of mass, in the world.
+	C1, C2 Vec3
+
+	// Q1 and Q2 are the first and the last rotation.
+	Q1, Q2 Quat
+}
+
+// TOIInput is the input of [TimeOfImpact].
+type TOIInput struct {
+	ProxyA ShapeProxy
+	ProxyB ShapeProxy
+	SweepA Sweep
+	SweepB Sweep
+
+	// MaxFraction is the end of the interval of the sweep, typically 1.
+	MaxFraction float32
+}
+
+// TOIState is the kind of result of [TimeOfImpact].
+type TOIState int
+
+const (
+	// TOIStateUnknown is the zero value. TimeOfImpact does not return it.
+	TOIStateUnknown TOIState = iota
+
+	// TOIStateFailed means that the search stopped before an answer. The
+	// shapes are apart at the fraction.
+	TOIStateFailed
+
+	// TOIStateOverlapped means that the shapes overlap at the start.
+	TOIStateOverlapped
+
+	// TOIStateHit means that the shapes touch at the fraction.
+	TOIStateHit
+
+	// TOIStateSeparated means that the shapes stay apart.
+	TOIStateSeparated
+)
+
+// TOIOutput is the result of [TimeOfImpact].
+type TOIOutput struct {
+	State TOIState
+
+	// Point is the hit point, in the world.
+	Point Vec3
+
+	// Normal points from A to B. It is zero when the shapes overlap.
+	Normal Vec3
+
+	// Fraction is the time of the hit in the sweep.
+	Fraction float32
+
+	// Distance is the last distance between the shapes, without the radii.
+	Distance float32
+
+	DistanceIterations int
+	PushBackIterations int
+	RootIterations     int
+}
