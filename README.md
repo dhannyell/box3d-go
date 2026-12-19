@@ -1,0 +1,91 @@
+# box3d-go
+
+[![CI](https://github.com/dhannyell/box3d-go/actions/workflows/test.yml/badge.svg)](https://github.com/dhannyell/box3d-go/actions/workflows/test.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/dhannyell/box3d-go.svg)](https://pkg.go.dev/github.com/dhannyell/box3d-go)
+[![License](https://img.shields.io/github/license/dhannyell/box3d-go)](LICENSE)
+
+A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
+to pure Go. It needs no cgo and has no dependencies.
+
+> **This port is at its start.** A world moves its bodies, but they do not
+> collide yet. The API can change until the first release.
+
+## What works
+
+| Part | State |
+| --- | --- |
+| Math, bounding boxes, spheres, capsules and convex hulls | Done |
+| Ray casts against one shape | Done |
+| Worlds, bodies and shapes, with mass and inertia | Done |
+| Time step: gravity, forces, damping and rotation | Done |
+| Distance, shape casts and contact points | Next |
+| Contact solver, islands and sleep | Planned |
+| Meshes, height fields and compound shapes | Planned |
+| Joints, sensors, events and world queries | Planned |
+
+[PORTING.md](PORTING.md) has the order of the work and the state of each file.
+
+## Why another port
+
+- **The same bits as the C code.** The tests run the port on inputs that the
+  reference recorded, and compare every bit of the results.
+- **The same bits on every machine.** The tests run on amd64, arm64, 386 and
+  WebAssembly. A replay or a network game can send the inputs only.
+- **Written by hand in Go style.** Types have methods, errors are Go errors,
+  and a wrong call panics with a message.
+
+## Install
+
+Requires Go 1.26.8 or newer.
+
+```sh
+go get github.com/dhannyell/box3d-go
+```
+
+## First world
+
+The package is named `b3`, so a call reads like the reference:
+`b3Body_GetPosition(bodyId)` becomes `bodyId.GetPosition()`.
+
+```go
+package main
+
+import (
+	"fmt"
+
+	b3 "github.com/dhannyell/box3d-go"
+)
+
+func main() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef := b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position = b3.Pos{Y: 10}
+	ball := b3.CreateBody(world, &bodyDef)
+
+	// The ball gets its mass from its shape.
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	// One second, in steps of the same length.
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("height %.1f m\n", ball.GetPosition().Y) // height 5.0 m
+}
+```
+
+A length is in meters, a mass is in kilograms and a time is in seconds.
+
+## Differences from Box3D
+
+The port follows one pinned commit of Box3D. [DIVERGENCES.md](DIVERGENCES.md)
+lists each place where the port does something else, and why.
+
+## License
+
+MIT. This is a derivative work of Box3D, which is also MIT. See
+[LICENSE](LICENSE).

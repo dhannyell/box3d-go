@@ -1,0 +1,49 @@
+package b3_test
+
+import (
+	"fmt"
+
+	b3 "github.com/dhannyell/box3d-go"
+)
+
+// A body gets its mass from the density and the volume of its shapes.
+func Example() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef := b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position = b3.Pos{Y: 4}
+	crate := b3.CreateBody(world, &bodyDef)
+
+	// The box is 1 meter wide, because the arguments are half widths.
+	shapeDef := b3.DefaultShapeDef()
+	shapeDef.Density = 200
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeBoxHull(0.5, 0.5, 0.5))
+
+	fmt.Printf("%.0f kg at %v\n", crate.GetMassData().Mass, crate.GetPosition())
+	// Output: 200 kg at {0 4 0}
+}
+
+// Step the world with the same time step every time, then read the bodies.
+func ExampleWorldId_Step() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef := b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position = b3.Pos{Y: 10}
+	ball := b3.CreateBody(world, &bodyDef)
+
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+
+	fmt.Printf("after 1 second: height %.1f m, speed %.1f m/s\n", ball.GetPosition().Y, ball.GetLinearVelocity().Y)
+	// Output: after 1 second: height 5.0 m, speed -10.0 m/s
+}

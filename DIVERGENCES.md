@@ -1,0 +1,131 @@
+# Known differences from Box3D
+
+`box3d-go` follows the formulation of Box3D at commit `804557eb`. This ledger
+lists the places where the Go language or deterministic execution requires a
+different implementation. If the Go code differs from the reference and there
+is no entry here, treat it as a bug.
+
+An entry is required for every line marked T2 in [PORTING.md](PORTING.md).
+Entries are append-only. Numbering is sequential and never reused. A resolved
+divergence keeps its number and gains a `Resolved` line.
+
+## Entries
+
+### D-001 A tolerance is a typed constant
+
+- File: constants.go (upstream include/box3d/constants.h)
+- Tier: T2
+- Reason: the reference spells a tolerance as a macro over a run-time scale.
+- Behaviour: each tolerance is a `float32` constant, rounded at each step as in
+  C.
+- Test: TestConstantsMatchTheReference in math_test.go
+
+### D-002 A length is a meter
+
+- File: constants.go (upstream `b3SetLengthUnitsPerMeter`)
+- Tier: T2
+- Reason: the setter rescales every tolerance from a mutable global. Two peers
+  that set it differently compute different worlds from the same input, and
+  nothing reports the mismatch.
+- Behaviour: the setter and the getter do not cross. A length is a meter.
+- Test: TestConstantsMatchTheReference in math_test.go
+
+### D-003 An assertion of the public math becomes a panic, or goes
+
+- File: math.go, sphere.go, capsule.go, hull.go (upstream `B3_ASSERT` and `B3_VALIDATE`)
+- Tier: T2
+- Reason: a release build of the reference compiles its assertions out and
+  returns a wrong result. Go has no such switch.
+- Behaviour: `MakeQuatFromAxisAngle` and `ComputeQuatBetweenUnitVectors` panic
+  on a vector that is not a unit vector. The interpolations and the twist and
+  swing angles run inside the solver and check nothing, as in a release build
+  of the reference.
+  The ray casts panic on a ray that is not valid, and the hull constructors on
+  a size, a side count or a transform that is not valid.
+- Test: TestRotationConstructorsRejectLongVectors and
+  TestRayCastsRejectInvalidRays in math_test.go,
+  TestHullConstructorsRejectInvalidArguments in hull_test.go
+
+### D-004 The world position has one precision
+
+- File: math.go (upstream `b3Pos` and `b3WorldTransform`)
+- Tier: T2
+- Reason: the large world mode of the reference does not cross.
+- Behaviour: `Pos` and `WorldTransform` are aliases of `Vec3` and `Transform`.
+  The functions that cross between the two precisions, such as `b3SubPos` and
+  `b3InvMulWorldTransforms`, do not cross. Without the large world mode they
+  compute the same bits as `Sub` and `InvMulTransforms`, which take their
+  place.
+- Test: none. The aliases are checked by the compiler.
+
+### D-005 A hull keeps its arrays in slices
+
+- File: hull.go (upstream `b3HullData` and `b3BoxHull`)
+- Tier: T2
+- Reason: the reference keeps a hull in one block of bytes and finds each array
+  with an offset. In Go that takes `unsafe` at every access, and a measurement
+  of the support query and of an edge walk found no gain.
+- Behaviour: `HullData` holds one slice for each array, and a box is a
+  `HullData` too. A hull does not change after its creation, so
+  `b3CloneHull` and `b3DestroyHull` do not cross: share the pointer instead.
+  The version, the hash, the edge cosines and the copies of the vertices and
+  the normals by component land with their first readers.
+- Test: TestMathConformance in conformance_test.go
+
+### D-006 CreateHull says why it fails
+
+- File: hull.go (upstream `b3CreateHull`)
+- Tier: T2
+- Reason: the reference returns NULL, and writes to a log when the hull has too
+  many faces or edges.
+- Behaviour: `CreateHull` returns `ErrDegenerateHull` or `ErrHullTooComplex`. A
+  coordinate that is not finite is an error. So is a cone face whose neighbors
+  have no area, where the reference asserts.
+- Test: TestCreateHullExplainsItsFailures in hull_test.go
+
+### D-007 The definitions leave out the callbacks of a host
+
+- File: types.go (upstream `b3WorldDef`)
+- Tier: T2
+- Reason: the port owns its workers, and a callback that a Go closure can carry
+  needs no context pointer.
+- Behaviour: `WorldDef` has no task callbacks. A callback takes no context. The
+  worker count lands with the executor, and the debug shapes with debug draw.
+  The padding of `b3SurfaceMaterial` does not cross.
+- Test: TestMathConformance in conformance_test.go
+
+### D-008 An invalid call on a world panics
+
+- File: world.go, body.go, shape.go (upstream `B3_CHECK_INPUT_RETURN`)
+- Tier: T2
+- Reason: the reference asserts in a debug build. In a release build it returns
+  a null id, or reads the memory of an object that is gone.
+- Behaviour: a definition that does not come from its Default function, a value
+  that is not valid, a stale id and a change during a step panic, and the world
+  does not change. `Step` also panics when a velocity overflows, or when a body
+  still waits for `ApplyMassFromShapes`. That world cannot be used again. `CreateTransformedHullShape` returns an error instead of a
+  null id. `CreateWorld` returns a null id when the registry is full, as in the
+  reference. `WorldId.IsValid` is false for a slot that never held a world.
+- Test: TestInvalidCallsPanic, TestOldIdsStopWorking and
+  TestFlatHullShapeLeavesTheBody in world_test.go
+
+### D-009 A shape shares its hull and keeps its name
+
+- File: shape.go, body.go (upstream `b3AddHullToDatabase` and `b3AddName`)
+- Tier: T2
+- Reason: the reference copies each hull into a counted map of the world, so
+  that the caller can free it, and each name into a cache that recording uses.
+  In Go the garbage collector frees both, and a hull does not change.
+- Behaviour: a shape holds the pointer of the caller. Two equal hulls stay two
+  hulls. A body and a shape hold their name as a string.
+- Test: TestMathConformance in conformance_test.go
+
+### D-010 The state hash is public
+
+- File: checksum.go (upstream `b3HashWorldState`)
+- Tier: T1
+- Reason: the reference keeps the hash for its recordings. A replay or a network
+  game needs it to find the step where two worlds differ.
+- Behaviour: `Checksum` returns the same value as the reference. It covers the
+  pose and the velocity of each body, not the shapes.
+- Test: TestMathConformance in conformance_test.go

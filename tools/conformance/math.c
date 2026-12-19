@@ -1,0 +1,1304 @@
+// SPDX-License-Identifier: MIT
+// Writes the trace of the math and geometry functions of the Box3D reference to stdout.
+// See README.md for the build and the format.
+#include "aabb.h"
+#include "body.h"
+#include "hull.h"
+#include "math_internal.h"
+#include "physics_world.h"
+#include "recording.h"
+#include "shape.h"
+#include "solver_set.h"
+
+#include "box3d/box3d.h"
+#include "box3d/collision.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+#if defined( _WIN32 )
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+static uint32_t s_random = 12345;
+
+// The first case of each function is degenerate: zero vectors and scalars, a
+// singular matrix and the identity rotation.
+static bool s_degenerate;
+
+static uint32_t randomBits( void )
+{
+	s_random ^= s_random << 13;
+	s_random ^= s_random >> 17;
+	s_random ^= s_random << 5;
+	return s_random;
+}
+
+static float randomRange( float lower, float upper )
+{
+	return lower + ( upper - lower ) * ( (float)( randomBits() >> 8 ) / 16777216.0f );
+}
+
+// One vector in eight holds zeros of both signs, which select the branches
+// that a random vector never reaches.
+static b3Vec3 randomVector( void )
+{
+	if ( s_degenerate )
+	{
+		return b3Vec3_zero;
+	}
+
+	static const float scales[] = { 0.001f, 1.0f, 1.0f, 100.0f };
+	float s = scales[randomBits() >> 30];
+	b3Vec3 v = { randomRange( -s, s ), randomRange( -s, s ), randomRange( -s, s ) };
+	uint32_t pick = randomBits() >> 24;
+	if ( pick < 32 )
+	{
+		v.x = ( pick & 1 ) ? ( ( pick & 8 ) ? -0.0f : 0.0f ) : v.x;
+		v.y = ( pick & 2 ) ? ( ( pick & 8 ) ? -0.0f : 0.0f ) : v.y;
+		v.z = ( pick & 4 ) ? ( ( pick & 16 ) ? -0.0f : 0.0f ) : v.z;
+	}
+	return v;
+}
+
+static b3Vec3 randomUnit( void )
+{
+	if ( s_degenerate )
+	{
+		return b3Vec3_axisX;
+	}
+
+	for ( ;; )
+	{
+		b3Vec3 u = b3Normalize( randomVector() );
+		if ( b3IsNormalized( u ) )
+		{
+			return u;
+		}
+	}
+}
+
+static b3Quat randomQuat( void )
+{
+	if ( s_degenerate )
+	{
+		return b3Quat_identity;
+	}
+
+	b3Quat q = { { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) }, randomRange( -1, 1 ) };
+	return b3NormalizeQuat( q );
+}
+
+static int put3( float* out, b3Vec3 v )
+{
+	out[0] = v.x;
+	out[1] = v.y;
+	out[2] = v.z;
+	return 3;
+}
+
+static int put2( float* out, b3Vec2 v )
+{
+	out[0] = v.x;
+	out[1] = v.y;
+	return 2;
+}
+
+static int put4( float* out, b3Quat q )
+{
+	put3( out, q.v );
+	out[3] = q.s;
+	return 4;
+}
+
+static int put7( float* out, b3Transform t )
+{
+	put3( out, t.p );
+	put4( out + 3, t.q );
+	return 7;
+}
+
+static int put9( float* out, b3Matrix3 m )
+{
+	put3( out, m.cx );
+	put3( out + 3, m.cy );
+	put3( out + 6, m.cz );
+	return 9;
+}
+
+static int putPlane( float* out, b3Plane p )
+{
+	put3( out, p.normal );
+	out[3] = p.offset;
+	return 4;
+}
+
+static int putSegment( float* out, b3SegmentDistanceResult r )
+{
+	put3( out, r.point1 );
+	out[3] = r.fraction1;
+	put3( out + 4, r.point2 );
+	out[7] = r.fraction2;
+	return 8;
+}
+
+static int put6( float* out, b3AABB a )
+{
+	put3( out, a.lowerBound );
+	put3( out + 3, a.upperBound );
+	return 6;
+}
+
+static b3Vec2 get2( const float* f )
+{
+	return (b3Vec2){ f[0], f[1] };
+}
+
+static b3Vec3 get3( const float* f )
+{
+	return (b3Vec3){ f[0], f[1], f[2] };
+}
+
+static b3Quat get4( const float* f )
+{
+	return (b3Quat){ get3( f ), f[3] };
+}
+
+static b3Transform get7( const float* f )
+{
+	return (b3Transform){ get3( f ), get4( f + 3 ) };
+}
+
+static b3Matrix3 get9( const float* f )
+{
+	return (b3Matrix3){ get3( f ), get3( f + 3 ), get3( f + 6 ) };
+}
+
+static b3AABB get6( const float* f )
+{
+	return (b3AABB){ get3( f ), get3( f + 3 ) };
+}
+
+static b3Plane getPlane( const float* f )
+{
+	return (b3Plane){ get3( f ), f[3] };
+}
+
+// Boxes and points on a grid often share a face, which is where the
+// comparisons of a box differ.
+static b3Vec3 gridPoint( void )
+{
+	b3Vec3 p;
+	p.x = (float)( (int)( randomBits() >> 8 ) % 7 - 3 );
+	p.y = (float)( (int)( randomBits() >> 8 ) % 7 - 3 );
+	p.z = (float)( (int)( randomBits() >> 8 ) % 7 - 3 );
+	return p;
+}
+
+static b3AABB makeBox( b3Vec3 a, b3Vec3 b )
+{
+	return (b3AABB){ b3Min( a, b ), b3Max( a, b ) };
+}
+
+static int putMass( float* out, b3MassData m )
+{
+	out[0] = m.mass;
+	put3( out + 1, m.center );
+	return 4 + put9( out + 4, m.inertia );
+}
+
+static int putCast( float* out, b3CastOutput c )
+{
+	put3( out, c.normal );
+	put3( out + 3, c.point );
+	out[6] = c.fraction;
+	out[7] = (float)c.hit;
+	return 8;
+}
+
+static int putPlaneResult( float* out, int count, b3PlaneResult r )
+{
+	put3( out, r.plane.normal );
+	out[3] = r.plane.offset;
+	put3( out + 4, r.point );
+	out[7] = (float)count;
+	return 8;
+}
+
+static b3RayCastInput getRay( const float* f )
+{
+	return (b3RayCastInput){ get3( f ), get3( f + 3 ), f[6] };
+}
+
+static b3Sphere getSphere( const float* f )
+{
+	return (b3Sphere){ get3( f ), f[3] };
+}
+
+static b3Capsule getCapsule( const float* f )
+{
+	return (b3Capsule){ get3( f ), get3( f + 3 ), f[6] };
+}
+
+// Aims a ray from a grid point near the point target. The cases cycle through
+// zero rays, short rays, rays that stop early and rays that point away.
+static int putRay( float* f, int c, b3Vec3 target )
+{
+	b3Vec3 origin = gridPoint();
+	b3Vec3 miss = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+	b3Vec3 d = b3Sub( b3MulAdd( target, c % 3 ? 1.0f : 0.0f, miss ), origin );
+	float scale = c % 16 == 5 ? 0.0f : c % 16 == 6 ? -1.0f : randomRange( 0.5f, 3.0f );
+	put3( f, origin );
+	put3( f + 3, b3MulSV( scale, d ) );
+	f[6] = c % 4 == 3 ? randomRange( 0.0f, 1.0f ) : 1.0f;
+	return 7;
+}
+
+// Writes 64 bits as four exact floats.
+static int putBits( float* out, uint64_t bits )
+{
+	for ( int i = 0; i < 4; ++i )
+	{
+		out[i] = (float)( bits >> ( 16 * i ) & 0xffff );
+	}
+	return 4;
+}
+
+static int putFilter( float* out, uint64_t categoryBits, uint64_t maskBits, int last )
+{
+	putBits( out, categoryBits );
+	putBits( out + 4, maskBits );
+	out[8] = (float)last;
+	return 9;
+}
+
+static uint64_t digestWords( uint64_t digest, const void* data, int byteCount )
+{
+	const uint8_t* bytes = data;
+	for ( int i = 0; i < byteCount; ++i )
+	{
+		digest = ( digest ^ bytes[i] ) * 1099511628211ull;
+	}
+	return digest;
+}
+
+// Writes the numbers of a hull and a digest of its arrays.
+static int putHull( float* out, const b3HullData* h )
+{
+	if ( h == NULL )
+	{
+		return 1;
+	}
+
+	int n = 0;
+	out[n++] = (float)h->vertexCount;
+	out[n++] = (float)h->edgeCount;
+	out[n++] = (float)h->faceCount;
+	n += put6( out + n, h->aabb );
+	out[n++] = h->surfaceArea;
+	out[n++] = h->volume;
+	out[n++] = h->innerRadius;
+	n += put3( out + n, h->center );
+	n += put9( out + n, h->centralInertia );
+
+	uint64_t digest = 14695981039346656037ull;
+	digest = digestWords( digest, b3GetHullPoints( h ), h->vertexCount * (int)sizeof( b3Vec3 ) );
+	digest = digestWords( digest, b3GetHullPlanes( h ), h->faceCount * (int)sizeof( b3Plane ) );
+	digest = digestWords( digest, b3GetHullVertices( h ), h->vertexCount * (int)sizeof( b3HullVertex ) );
+	digest = digestWords( digest, b3GetHullEdges( h ), h->edgeCount * (int)sizeof( b3HullHalfEdge ) );
+	digest = digestWords( digest, b3GetHullFaces( h ), h->faceCount * (int)sizeof( b3HullFace ) );
+	return n + putBits( out + n, digest );
+}
+
+// Writes a vertex limit and a cloud of 4 to 50 points. The kinds of cloud
+// cover merged faces, duplicates, thin hulls and clouds without a volume.
+static int putCloud( float* f, int c )
+{
+	int count = 4 + (int)( randomBits() >> 8 ) % ( c % 4 ? 22 : 47 );
+	f[0] = c % 5 ? (float)B3_MAX_HULL_VERTICES : (float)( 3 + c % 13 );
+
+	for ( int i = 0; i < count; ++i )
+	{
+		b3Vec3 p = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+		switch ( c % 9 )
+		{
+			case 0: p = b3MulSV( 3.0f, p ); break;
+			case 1: p = b3Normalize( p ); break;
+			case 2: p = gridPoint(); break;
+			case 3: p = b3MulSV( 0.02f, b3Normalize( p ) ); break;
+			case 4: p = b3Add( p, (b3Vec3){ 100.0f, -200.0f, 50.0f } ); break;
+			case 5:
+				// On a face or on an edge of a cube.
+				p.x = p.x < 0.0f ? -1.0f : 1.0f;
+				p.y = i % 2 ? p.y : p.y < 0.0f ? -1.0f : 1.0f;
+				break;
+			case 6: p.y *= c % 2 ? 0.01f : 0.002f; break;
+			case 7: p.z = c % 2 ? 0.5f : p.x + p.y + 1e-5f * p.z; break;
+			case 8:
+			{
+				// On a prism, with points that are almost coplanar.
+				b3CosSin cs = b3ComputeCosSin( 0.785398f * (float)( i % 8 ) );
+				p = (b3Vec3){ cs.cosine + 1e-5f * p.x, i % 16 < 8 ? 0.0f : 1.0f, cs.sine + 1e-5f * p.z };
+				break;
+			}
+		}
+		put3( f + 1 + 3 * i, p );
+	}
+	return 1 + 3 * count;
+}
+
+// The hulls leak. The tool ends at once.
+static b3HullData* createCloudHull( const float* f, int count )
+{
+	return b3CreateHull( (const b3Vec3*)( f + 1 ), ( count - 1 ) / 3, (int)f[0] );
+}
+
+// The limit failures of b3CreateHull log to the standard output.
+static void ignoreLog( const char* message )
+{
+	(void)message;
+}
+
+// Input kinds: s scalar, p positive scalar, a alpha in [0, 1], r angle,
+// 2 vector, v vector, u unit vector, o unit vector that is often opposite to
+// the one before it, q rotation, t transform, m matrix, i inertia tensor,
+// b box, B box on a grid, g point on a grid.
+static int fill( float* in, const char* kinds )
+{
+	int n = 0;
+	for ( const char* k = kinds; *k; ++k )
+	{
+		switch ( *k )
+		{
+			case 's': in[n++] = s_degenerate ? 0.0f : randomRange( -10, 10 ); break;
+			case 'p': in[n++] = randomRange( 0.01f, 10 ); break;
+			case 'a': in[n++] = randomRange( 0, 1 ); break;
+			case 'r': in[n++] = randomRange( -30, 30 ); break;
+			case '2': n += put2( in + n, s_degenerate ? (b3Vec2){ 0 } : (b3Vec2){ randomRange( -5, 5 ), randomRange( -5, 5 ) } ); break;
+			case 'v': n += put3( in + n, randomVector() ); break;
+			case 'u': n += put3( in + n, randomUnit() ); break;
+			case 'o': n += put3( in + n, randomBits() >> 30 ? randomUnit() : b3Neg( get3( in + n - 3 ) ) ); break;
+			case 'q': n += put4( in + n, randomQuat() ); break;
+			case 't': n += put7( in + n, (b3Transform){ randomVector(), randomQuat() } ); break;
+			case 'm': n += put9( in + n, (b3Matrix3){ randomVector(), randomVector(), randomVector() } ); break;
+			case 'b': n += put6( in + n, makeBox( randomVector(), randomVector() ) ); break;
+			case 'B': n += put6( in + n, makeBox( gridPoint(), gridPoint() ) ); break;
+			case 'g': n += put3( in + n, gridPoint() ); break;
+			case 'i':
+				n += put9( in + n, b3RotateInertia( randomQuat(), b3MakeDiagonalMatrix( randomRange( 0.01f, 5 ),
+																						randomRange( 0.01f, 5 ),
+																						randomRange( 0.01f, 5 ) ) ) );
+				break;
+		}
+	}
+	return n;
+}
+
+// Writes the whole state of a body and of its shapes.
+static int putBody( float* out, b3BodyId bodyId )
+{
+	b3World* world = b3GetWorld( bodyId.world0 );
+	b3Body* body = b3GetBodyFullId( world, bodyId );
+	b3BodySim* sim = b3GetBodySim( world, body );
+	b3BodyState* state = b3GetBodyState( world, body );
+	b3BodyState none = { 0 };
+	state = state == NULL ? &none : state;
+
+	int n = 0;
+	out[n++] = (float)sim->flags;
+	out[n++] = (float)body->flags;
+	out[n++] = (float)state->flags;
+	out[n++] = (float)body->shapeCount;
+	out[n++] = body->mass;
+	out[n++] = sim->invMass;
+	n += put7( out + n, sim->transform );
+	n += put3( out + n, sim->localCenter );
+	n += put3( out + n, sim->center );
+	n += put3( out + n, sim->center0 );
+	n += put4( out + n, sim->rotation0 );
+	n += put9( out + n, sim->inertia );
+	n += put9( out + n, sim->invInertiaLocal );
+	n += put9( out + n, sim->invInertiaWorld );
+	out[n++] = sim->minExtent;
+	n += put3( out + n, sim->maxExtent );
+	n += put3( out + n, state->linearVelocity );
+	n += put3( out + n, state->angularVelocity );
+	n += put3( out + n, state->deltaPosition );
+	n += put4( out + n, state->deltaRotation );
+	n += put6( out + n, b3Body_ComputeAABB( bodyId ) );
+
+	for ( int id = body->headShapeId; id != B3_NULL_INDEX; id = world->shapes.data[id].nextShapeId )
+	{
+		b3Shape* shape = world->shapes.data + id;
+		out[n++] = (float)shape->id;
+		out[n++] = (float)shape->type;
+		out[n++] = (float)shape->flags;
+		out[n++] = shape->aabbMargin;
+		n += put6( out + n, shape->aabb );
+		n += put6( out + n, world->fatAABBs.data[id] );
+		n += put3( out + n, shape->localCentroid );
+	}
+	return n;
+}
+
+// Writes the fields that link the bodies, the shapes and the solver sets.
+static int putLinks( float* out, b3World* world )
+{
+	int n = 0;
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		b3Body* body = world->bodies.data + i;
+		bool used = body->id != B3_NULL_INDEX;
+		out[n++] = (float)body->generation;
+		out[n++] = (float)body->setIndex;
+		out[n++] = (float)body->localIndex;
+		out[n++] = used ? (float)body->headShapeId : 0.0f;
+		out[n++] = used ? (float)body->shapeCount : 0.0f;
+	}
+	for ( int i = 0; i < world->shapes.count; ++i )
+	{
+		b3Shape* shape = world->shapes.data + i;
+		bool used = shape->id != B3_NULL_INDEX;
+		out[n++] = (float)shape->generation;
+		out[n++] = (float)shape->id;
+		out[n++] = used ? (float)shape->bodyId : 0.0f;
+		out[n++] = used ? (float)shape->prevShapeId : 0.0f;
+		out[n++] = used ? (float)shape->nextShapeId : 0.0f;
+	}
+	for ( int i = 0; i < b3GetSolverSetCount( world ); ++i )
+	{
+		b3SolverSet* set = b3GetSolverSet( world, i );
+		out[n++] = (float)set->setIndex;
+		out[n++] = (float)set->bodySims.count;
+	}
+	return n;
+}
+
+// Writes the inputs of bodyLifetime: a body, a sphere, a capsule, a hull, a
+// second pose and a second mass.
+static int putBodyLifetime( float* f, int c )
+{
+	int n = 0;
+	// With equal principal inertias, only the terms off the diagonal decide
+	// whether the body is isotropic.
+	bool offDiagonal = c % 6 == 2;
+	f[n++] = offDiagonal ? randomRange( 0.2f, 0.36f ) : randomRange( 0.0f, 0.2f );
+	f[n++] = (float)( c % 3 == 1 ? c / 3 % 3 : b3_dynamicBody );
+	f[n++] = (float)( c % 7 == 3 );	 // fixed rotation
+	f[n++] = (float)( c % 11 != 4 ); // enabled
+	f[n++] = (float)( c % 13 != 5 ); // awake
+	f[n++] = (float)( c % 5 != 2 );	 // mass from the shapes at once
+	n += put3( f + n, randomVector() );
+	n += put4( f + n, randomQuat() );
+	n += put3( f + n, randomVector() );
+	n += put3( f + n, randomVector() );
+
+	f[n++] = c % 8 == 6 ? 0.0f : randomRange( 1.0f, 2000.0f );
+	n += put3( f + n, gridPoint() );
+	f[n++] = randomRange( 0.0f, 1.0f );
+
+	b3Vec3 p = gridPoint();
+	n += put3( f + n, p );
+	n += put3( f + n, c % 4 == 1 ? p : gridPoint() );
+	f[n++] = randomRange( 0.01f, 1.0f );
+
+	n += put3( f + n, (b3Vec3){ randomRange( 0.1f, 2 ), randomRange( 0.1f, 2 ), randomRange( 0.1f, 2 ) } );
+	n += put3( f + n, gridPoint() );
+	n += put4( f + n, randomQuat() );
+	n += put3( f + n, (b3Vec3){ randomRange( -2, 2 ), randomRange( 0.5f, 2 ), 1.0f } );
+
+	n += put3( f + n, c % 2 ? randomVector() : b3MulAdd( get3( f + 6 ), 0.0001f, randomUnit() ) );
+	n += put4( f + n, randomQuat() );
+	f[n++] = c % 9 == 7 ? 0.0f : randomRange( 0.5f, 50.0f );
+	n += put3( f + n, gridPoint() );
+	b3Vec3 inertia = { randomRange( 1, 9 ), randomRange( 1, 9 ), randomRange( 1, 9 ) };
+	n += put3( f + n, offDiagonal ? b3Vec3_one : inertia );
+	return n;
+}
+
+static int bodyLifetime( float* out, const float* f )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.isotropicInertiaTolerance = f[0];
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+
+	b3BodyDef bodyDef = b3DefaultBodyDef();
+	bodyDef.type = (b3BodyType)(int)f[1];
+	bodyDef.fixedRotation = f[2] != 0.0f;
+	bodyDef.isEnabled = f[3] != 0.0f;
+	bodyDef.isAwake = f[4] != 0.0f;
+	bodyDef.position = get3( f + 6 );
+	bodyDef.rotation = get4( f + 9 );
+	bodyDef.linearVelocity = get3( f + 13 );
+	bodyDef.angularVelocity = get3( f + 16 );
+	b3BodyId bodyId = b3CreateBody( worldId, &bodyDef );
+
+	b3ShapeDef shapeDef = b3DefaultShapeDef();
+	shapeDef.updateBodyMass = f[5] != 0.0f;
+	shapeDef.density = f[19];
+	b3Sphere sphere = getSphere( f + 20 );
+	b3CreateSphereShape( bodyId, &shapeDef, &sphere );
+	shapeDef.density = 500.0f;
+	shapeDef.enableHitEvents = true;
+	b3Capsule capsule = getCapsule( f + 24 );
+	b3ShapeId capsuleId = b3CreateCapsuleShape( bodyId, &shapeDef, &capsule );
+	b3BoxHull box = b3MakeBoxHull( f[31], f[32], f[33] );
+	b3CreateTransformedHullShape( bodyId, &shapeDef, &box.base, get7( f + 34 ), get3( f + 41 ) );
+	int n = putBody( out, bodyId );
+
+	b3DestroyShape( capsuleId, f[5] != 0.0f );
+	b3Body_ApplyMassFromShapes( bodyId );
+	b3Body_SetTransform( bodyId, get3( f + 44 ), get4( f + 47 ) );
+	n += putBody( out + n, bodyId );
+
+	b3MassData massData = { f[51], get3( f + 52 ), { { f[55], 0.25f, 0.0f }, { 0.25f, f[56], 0.125f }, { 0.0f, 0.125f, f[57] } } };
+	b3Body_SetMassData( bodyId, massData );
+	n += putBody( out + n, bodyId );
+
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Creates and destroys bodies and shapes in a random order. Two inputs select
+// each operation and its target.
+static int worldLinks( float* out, const float* f, int count )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3BodyId bodies[128];
+	int bodyCount = 0;
+
+	for ( int i = 0; i < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 6 || bodyCount == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = (b3BodyType)( pick % 3 );
+			def.isEnabled = pick % 5 != 0;
+			def.isAwake = pick % 4 != 0;
+			bodies[bodyCount++] = b3CreateBody( worldId, &def );
+		}
+		else if ( kind < 11 )
+		{
+			b3ShapeDef def = b3DefaultShapeDef();
+			b3Sphere sphere = { { 0.0f, 0.0f, 0.0f }, 1.0f };
+			b3CreateSphereShape( bodies[pick % bodyCount], &def, &sphere );
+		}
+		else if ( kind < 13 )
+		{
+			b3ShapeId shapes[32];
+			int shapeCount = b3Body_GetShapes( bodies[pick % bodyCount], shapes, 32 );
+			if ( shapeCount > 0 )
+			{
+				b3DestroyShape( shapes[pick / 7 % shapeCount], true );
+			}
+		}
+		else
+		{
+			b3DestroyBody( bodies[pick % bodyCount] );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+
+	int n = putLinks( out, b3GetWorldFromId( worldId ) );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Writes the inputs of bodySteps. The total time stays below the time to
+// sleep.
+static int putBodySteps( float* f, int c )
+{
+	int n = 0;
+	f[n++] = 1.0f / ( c % 3 == 0 ? 60.0f : c % 3 == 1 ? 30.0f : randomRange( 50.0f, 240.0f ) );
+	f[n++] = (float)( 1 + c % 5 );
+	f[n++] = (float)( 1 + c % 13 );
+	n += put3( f + n, c % 4 == 1 ? b3Vec3_zero : (b3Vec3){ randomRange( -2, 2 ), randomRange( -20, 20 ), 0.5f } );
+	f[n++] = c % 6 == 3 ? 5.0f : 400.0f;	// speed limit
+	f[n++] = c % 9 == 2 ? 1.0f : 0.1f;		// isotropic tolerance
+	f[n++] = (float)( c % 11 != 5 );		// world sleep
+	f[n++] = (float)( c % 7 != 4 );			// world continuous
+	f[n++] = (float)( c % 8 == 5 || c % 16 == 6 ? b3_kinematicBody : b3_dynamicBody );
+	f[n++] = (float)( c % 12 == 7 );		// fixed rotation
+	f[n++] = (float)( c % 5 == 3 );			// bullet
+	f[n++] = (float)( c % 10 == 6 );		// fast rotation
+	f[n++] = (float)( c % 13 != 9 );		// body sleep
+	f[n++] = (float)( c % 6 != 4 );			// awake
+	f[n++] = randomRange( -1.0f, 2.0f );	// gravity scale
+	f[n++] = c % 2 ? randomRange( 0.0f, 3.0f ) : 0.0f;
+	f[n++] = c % 2 ? randomRange( 0.0f, 3.0f ) : 0.0f;
+	f[n++] = randomRange( 0.01f, 0.5f );	// sleep threshold
+	f[n++] = randomRange( 0.0f, 0.5f );		// safety factor
+	n += put3( f + n, randomVector() );
+	n += put4( f + n, randomQuat() );
+	float speed = c % 4 == 1 ? 0.02f : 12.0f;
+	n += put3( f + n, (b3Vec3){ randomRange( -speed, speed ), randomRange( -speed, speed ), randomRange( -speed, speed ) } );
+	speed = c % 4 == 1 ? 0.02f : c % 4 == 2 ? 60.0f : 6.0f;
+	n += put3( f + n, (b3Vec3){ randomRange( -speed, speed ), randomRange( -speed, speed ), randomRange( -speed, speed ) } );
+	n += put3( f + n, (b3Vec3){ randomRange( 0.1f, 2 ), randomRange( 0.1f, 2 ), randomRange( 0.1f, 2 ) } );
+	n += put3( f + n, gridPoint() );
+	f[n++] = randomRange( 0.1f, 1.0f );
+	float force = c % 4 == 1 ? 0.0f : 50000.0f;
+	for ( int i = 0; i < 4; ++i )
+	{
+		n += put3( f + n, (b3Vec3){ randomRange( -force, force ), randomRange( -force, force ), randomRange( -force, force ) } );
+	}
+
+	if ( c % 12 == 10 )
+	{
+		// A strong damping on a spin: the body turns more than its last
+		// velocity tells.
+		f[2] = (float)( 1 + c / 12 % 3 );
+		f[9] = 1.0f;
+		f[15] = 1.0f;
+		f[16] = 0.0f;
+		f[18] = 60.0f;
+		f[20] = 0.04f * ( 1 + c / 12 );
+		memset( f + 28, 0, 3 * sizeof( float ) );
+		memset( f + 41, 0, 12 * sizeof( float ) );
+		for ( int i = 31; i < 34; ++i )
+		{
+			f[i] *= 0.2f;
+		}
+	}
+	if ( c % 8 == 1 )
+	{
+		// A torque after the first step: the body rests, then moves.
+		f[4] = 0.0f;
+		f[3] = 0.0f;
+		f[5] = 0.0f;
+		f[51] = 4000.0f;
+	}
+	return n;
+}
+
+// Steps one body under forces. Writes its state after the first step and
+// after the last one.
+static int bodySteps( float* out, const float* f )
+{
+	float timeStep = f[0];
+	int subStepCount = (int)f[1], stepCount = (int)f[2];
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.gravity = get3( f + 3 );
+	worldDef.maximumLinearSpeed = f[6];
+	worldDef.isotropicInertiaTolerance = f[7];
+	worldDef.enableSleep = f[8] != 0.0f;
+	worldDef.enableContinuous = f[9] != 0.0f;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+
+	b3BodyDef bodyDef = b3DefaultBodyDef();
+	bodyDef.type = (b3BodyType)(int)f[10];
+	bodyDef.fixedRotation = f[11] != 0.0f;
+	bodyDef.isBullet = f[12] != 0.0f;
+	bodyDef.allowFastRotation = f[13] != 0.0f;
+	bodyDef.enableSleep = f[14] != 0.0f;
+	bodyDef.isAwake = f[15] != 0.0f;
+	bodyDef.gravityScale = f[16];
+	bodyDef.linearDamping = f[17];
+	bodyDef.angularDamping = f[18];
+	bodyDef.sleepThreshold = f[19];
+	bodyDef.safetyFactor = f[20];
+	bodyDef.position = get3( f + 21 );
+	bodyDef.rotation = get4( f + 24 );
+	bodyDef.linearVelocity = get3( f + 28 );
+	bodyDef.angularVelocity = get3( f + 31 );
+	b3BodyId bodyId = b3CreateBody( worldId, &bodyDef );
+
+	b3ShapeDef shapeDef = b3DefaultShapeDef();
+	b3BoxHull box = b3MakeBoxHull( f[34], f[35], f[36] );
+	b3CreateHullShape( bodyId, &shapeDef, &box.base );
+	b3Sphere sphere = getSphere( f + 37 );
+	b3CreateSphereShape( bodyId, &shapeDef, &sphere );
+
+	b3Body_ApplyForce( bodyId, get3( f + 41 ), get3( f + 21 ), true );
+	b3Body_ApplyForceToCenter( bodyId, get3( f + 44 ), false );
+	b3Body_ApplyTorque( bodyId, get3( f + 47 ), false );
+
+	int n = 0;
+	for ( int i = 0; i < stepCount; ++i )
+	{
+		b3World_Step( worldId, timeStep, subStepCount );
+		if ( i == 0 || i == stepCount - 1 )
+		{
+			n += putBody( out + n, bodyId );
+			out[n++] = b3GetWorldFromId( worldId )->bodies.data[0].sleepTime;
+			b3BodyEvents events = b3World_GetBodyEvents( worldId );
+			out[n++] = (float)events.moveCount;
+			n += events.moveCount > 0 ? put7( out + n, events.moveEvents[0].transform ) : 0;
+		}
+		b3Body_ApplyTorque( bodyId, get3( f + 50 ), false );
+	}
+	n += putBits( out + n, b3HashWorldState( b3GetWorldFromId( worldId ) ) );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Steps 20 bodies that never meet. One input in seven selects the kind of a
+// body. Between two steps it wakes a body, or destroys one. Writes the hash of
+// the world after each step.
+static int worldSteps( float* out, const float* f )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3BodyId bodies[20];
+	for ( int i = 0; i < 20; ++i )
+	{
+		const float* g = f + 7 * i;
+		int kind = (int)g[0];
+		b3BodyDef def = b3DefaultBodyDef();
+		def.type = (b3BodyType)( kind % 3 );
+		def.isAwake = kind % 4 != 0;
+		def.isEnabled = kind % 7 != 0;
+		def.fixedRotation = kind % 5 == 0;
+		def.position = (b3Vec3){ 100.0f * i, 0.0f, 0.0f };
+		def.linearVelocity = get3( g + 1 );
+		def.angularVelocity = get3( g + 4 );
+		bodies[i] = b3CreateBody( worldId, &def );
+		b3ShapeDef shapeDef = b3DefaultShapeDef();
+		b3BoxHull box = b3MakeBoxHull( 0.5f, 1.0f, 2.0f );
+		b3CreateHullShape( bodies[i], &shapeDef, &box.base );
+	}
+
+	int n = 0;
+	for ( int i = 0; i < 20; ++i )
+	{
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+		n += putBits( out + n, b3HashWorldState( b3GetWorldFromId( worldId ) ) );
+		switch ( i % 4 )
+		{
+			case 0: b3Body_SetLinearVelocity( bodies[i], get3( f + 7 * i + 4 ) ); break;
+			case 1: b3Body_SetAngularVelocity( bodies[i], get3( f + 7 * i + 1 ) ); break;
+			case 2: b3Body_ApplyForceToCenter( bodies[i], (b3Vec3){ 1e4f, 2e4f, 3e4f }, true ); break;
+			default: b3DestroyBody( bodies[i] ); break;
+		}
+	}
+	n += putLinks( out + n, b3GetWorldFromId( worldId ) );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+#define CASES( NAME, COUNT, KINDS, ... )                                                                               \
+	do                                                                                                                 \
+	{                                                                                                                  \
+		printf( "fn %s %d\n", NAME, COUNT );                                                                           \
+		for ( int c = 0; c < COUNT; ++c )                                                                              \
+		{                                                                                                              \
+			float in[256] = { 0 }, out[512] = { 0 };                                                                    \
+			s_degenerate = c == 0;                                                    \
+			int inCount = fill( in, KINDS );                                                                           \
+			int outCount = 1;                                                                                          \
+			__VA_ARGS__;                                                                                               \
+			writeCase( in, inCount, out, outCount );                                                                   \
+		}                                                                                                              \
+	}                                                                                                                  \
+	while ( 0 )
+
+static void writeFloats( const float* f, int count )
+{
+	for ( int i = 0; i < count; ++i )
+	{
+		uint32_t bits;
+		memcpy( &bits, f + i, sizeof( bits ) );
+		printf( "%s%08" PRIx32, i == 0 ? "" : " ", bits );
+	}
+}
+
+static void writeCase( const float* in, int inCount, const float* out, int outCount )
+{
+	writeFloats( in, inCount );
+	printf( " | " );
+	writeFloats( out, outCount );
+	printf( "\n" );
+}
+
+#define N 32
+#define F( NAME, KINDS, EXPR ) CASES( NAME, N, KINDS, out[0] = ( EXPR ) )
+#define V( NAME, KINDS, PUT, EXPR ) CASES( NAME, N, KINDS, outCount = PUT( out, EXPR ) )
+
+#define STALE_CONFLICT_POINTS \
+	{ \
+		{ 2.99999976f, 1.99999988f, -1.44542867e-07f }, \
+		{ 1.00000012f, 3.99999976f, 3.0f }, \
+		{ 1.99999988f, 1.0f, 4.0f }, \
+		{ 3.00000024f, 3.0f, 2.53285435e-07f }, \
+		{ 3.0f, 1.99999988f, 4.0f }, \
+		{ 1.00000012f, 2.0f, 2.00000024f }, \
+		{ 2.0f, 2.0f, 3.00000024f }, \
+		{ 1.00000024f, 1.19290064e-07f, 1.00000024f }, \
+		{ 4.0f, 4.00000048f, 2.00000024f }, \
+		{ 9.19419776e-08f, 1.00000024f, 2.99999976f }, \
+		{ 2.0f, 2.0f, 1.00000024f }, \
+		{ 4.0f, 4.0f, 3.0f }, \
+		{ 2.99999976f, 2.99999976f, 4.0f }, \
+		{ 1.00000024f, 4.0f, 8.49813944e-08f }, \
+		{ 3.99999976f, 2.99999976f, 1.34062816e-07f }, \
+		{ 2.99999976f, 3.00000024f, 4.0f }, \
+		{ 2.99999976f, 4.0f, 1.00000024f }, \
+		{ 5.21144656e-08f, 0.999999881f, 2.0f }, \
+		{ 3.99999976f, 2.99999976f, 4.0f }, \
+		{ 2.00000024f, 2.0f, 1.99999988f }, \
+	}
+
+int main( void )
+{
+#if defined( _WIN32 )
+	_setmode( _fileno( stdout ), _O_BINARY );
+#endif
+	printf( "# box3d-go conformance trace v1 name=math ref=804557e cc=gcc-%s\n", __VERSION__ );
+
+	b3SetLogFcn( ignoreLog );
+
+	CASES( "atan2", 512, "ss", out[0] = b3Atan2( in[0], in[1] ) );
+	CASES( "unwindAngle", 256, "r", out[0] = b3UnwindAngle( in[0] ) );
+	CASES( "computeCosSin", 512, "r", {
+		b3CosSin cs = b3ComputeCosSin( in[0] );
+		out[0] = cs.cosine;
+		out[1] = cs.sine;
+		outCount = 2;
+	} );
+
+	F( "lerpFloat", "ssa", b3LerpFloat( in[0], in[1], in[2] ) );
+	V( "add", "vv", put3, b3Add( get3( in ), get3( in + 3 ) ) );
+	V( "sub", "vv", put3, b3Sub( get3( in ), get3( in + 3 ) ) );
+	V( "mul", "vv", put3, b3Mul( get3( in ), get3( in + 3 ) ) );
+	V( "mulSV", "sv", put3, b3MulSV( in[0], get3( in + 1 ) ) );
+	V( "mulAdd", "vsv", put3, b3MulAdd( get3( in ), in[3], get3( in + 4 ) ) );
+	V( "mulSub", "vsv", put3, b3MulSub( get3( in ), in[3], get3( in + 4 ) ) );
+	V( "cross", "vv", put3, b3Cross( get3( in ), get3( in + 3 ) ) );
+	V( "modifiedCross", "vv", put3, b3ModifiedCross( get3( in ), get3( in + 3 ) ) );
+	F( "dot", "vv", b3Dot( get3( in ), get3( in + 3 ) ) );
+	F( "length", "v", b3Length( get3( in ) ) );
+	F( "distance", "vv", b3Distance( get3( in ), get3( in + 3 ) ) );
+	F( "distanceSquared", "vv", b3DistanceSquared( get3( in ), get3( in + 3 ) ) );
+	V( "normalize", "v", put3, b3Normalize( get3( in ) ) );
+	CASES( "getLengthAndNormalize", N, "v", outCount = 1 + put3( out + 1, b3GetLengthAndNormalize( out, get3( in ) ) ) );
+	V( "perp", "u", put3, b3Perp( get3( in ) ) );
+	V( "arbitraryPerp", "u", put3, b3ArbitraryPerp( get3( in ) ) );
+	V( "lerp", "vva", put3, b3Lerp( get3( in ), get3( in + 3 ), in[6] ) );
+	V( "blend2", "svsv", put3, b3Blend2( in[0], get3( in + 1 ), in[4], get3( in + 5 ) ) );
+	V( "blend3", "svsvsv", put3, b3Blend3( in[0], get3( in + 1 ), in[4], get3( in + 5 ), in[8], get3( in + 9 ) ) );
+	V( "abs", "v", put3, b3Abs( get3( in ) ) );
+	V( "sign", "v", put3, b3Sign( get3( in ) ) );
+	V( "min", "vv", put3, b3Min( get3( in ), get3( in + 3 ) ) );
+	V( "max", "vv", put3, b3Max( get3( in ), get3( in + 3 ) ) );
+	V( "clamp", "vvv", put3, b3Clamp( get3( in ), get3( in + 3 ), get3( in + 6 ) ) );
+	V( "safeScale", "v", put3, b3SafeScale( get3( in ) ) );
+	V( "clampLength", "vp", put3, b3ClampLength( get3( in ), in[3] ) );
+	F( "scalarTripleProduct", "vvv", b3ScalarTripleProduct( get3( in ), get3( in + 3 ), get3( in + 6 ) ) );
+	F( "majorAxis", "v", (float)b3MajorAxis( get3( in ) ) );
+	F( "minElement", "v", b3MinElement( get3( in ) ) );
+	F( "maxElement", "v", b3MaxElement( get3( in ) ) );
+	F( "signedVolume", "vvvv", b3SignedVolume( get3( in ), get3( in + 3 ), get3( in + 6 ), get3( in + 9 ) ) );
+
+	V( "rotateVector", "qv", put3, b3RotateVector( get4( in ), get3( in + 4 ) ) );
+	V( "invRotateVector", "qv", put3, b3InvRotateVector( get4( in ), get3( in + 4 ) ) );
+	F( "dotQuat", "qq", b3DotQuat( get4( in ), get4( in + 4 ) ) );
+	V( "mulQuat", "qq", put4, b3MulQuat( get4( in ), get4( in + 4 ) ) );
+	V( "invMulQuat", "qq", put4, b3InvMulQuat( get4( in ), get4( in + 4 ) ) );
+	V( "normalizeQuat", "vs", put4, b3NormalizeQuat( get4( in ) ) );
+	V( "makeQuatFromAxisAngle", "ur", put4, b3MakeQuatFromAxisAngle( get3( in ), in[3] ) );
+	CASES( "getAxisAngle", N, "q", outCount = 1 + put3( out + 1, b3GetAxisAngle( out, get4( in ) ) ) );
+	F( "getQuatAngle", "q", b3GetQuatAngle( get4( in ) ) );
+	CASES( "makeQuatFromMatrix", 64, "q", {
+		// The input is the quaternion of the matrix, so that every matrix is
+		// a rotation.
+		b3Matrix3 m = b3MakeMatrixFromQuat( get4( in ) );
+		outCount = put4( out, b3MakeQuatFromMatrix( &m ) );
+	} );
+	V( "computeQuatBetweenUnitVectors", "uo", put4, b3ComputeQuatBetweenUnitVectors( get3( in ), get3( in + 3 ) ) );
+	F( "getTwistAngle", "q", b3GetTwistAngle( get4( in ) ) );
+	F( "getSwingAngle", "q", b3GetSwingAngle( get4( in ) ) );
+	V( "nlerp", "qqa", put4, b3NLerp( get4( in ), get4( in + 4 ), in[8] ) );
+	V( "quatFromExponentialMap", "v", put4, b3QuatFromExponentialMap( get3( in ) ) );
+	V( "integrateRotation", "qv", put4, b3IntegrateRotation( get4( in ), get3( in + 4 ) ) );
+	V( "deltaQuatToRotation", "qq", put3, b3DeltaQuatToRotation( get4( in ), get4( in + 4 ) ) );
+
+	V( "mulTransforms", "tt", put7, b3MulTransforms( get7( in ), get7( in + 7 ) ) );
+	V( "invMulTransforms", "tt", put7, b3InvMulTransforms( get7( in ), get7( in + 7 ) ) );
+	V( "invertTransform", "t", put7, b3InvertTransform( get7( in ) ) );
+	V( "transformPoint", "tv", put3, b3TransformPoint( get7( in ), get3( in + 7 ) ) );
+	V( "invTransformPoint", "tv", put3, b3InvTransformPoint( get7( in ), get3( in + 7 ) ) );
+
+	F( "det", "m", b3Det( get9( in ) ) );
+	V( "mulMV", "mv", put3, b3MulMV( get9( in ), get3( in + 9 ) ) );
+	V( "addMM", "mm", put9, b3AddMM( get9( in ), get9( in + 9 ) ) );
+	V( "subMM", "mm", put9, b3SubMM( get9( in ), get9( in + 9 ) ) );
+	V( "mulSM", "sm", put9, b3MulSM( in[0], get9( in + 1 ) ) );
+	V( "mulMM", "mm", put9, b3MulMM( get9( in ), get9( in + 9 ) ) );
+	V( "invertMatrix", "m", put9, b3InvertMatrix( get9( in ) ) );
+	V( "invertT", "i", put9, b3InvertT( get9( in ) ) );
+	V( "solve3", "mv", put3, b3Solve3( get9( in ), get3( in + 9 ) ) );
+	V( "absMat3", "m", put9, b3AbsMatrix3( get9( in ) ) );
+	V( "makeMatrixFromQuat", "q", put9, b3MakeMatrixFromQuat( get4( in ) ) );
+	V( "steiner", "pv", put9, b3Steiner( in[0], get3( in + 1 ) ) );
+	V( "sphereInertia", "pp", put9, b3SphereInertia( in[0], in[1] ) );
+	V( "cylinderInertia", "ppp", put9, b3CylinderInertia( in[0], in[1], in[2] ) );
+	V( "boxInertia", "pvv", put9, b3BoxInertia( in[0], get3( in + 1 ), get3( in + 4 ) ) );
+	V( "transformInertia", "tip", put9, b3TransformInertia( get7( in ), get9( in + 7 ), in[16] ) );
+	F( "maxAbsRowSum", "m", b3MaxAbsRowSum( get9( in ) ) );
+
+	V( "normalizePlane", "us", putPlane, b3NormalizePlane( getPlane( in ) ) );
+	V( "makePlaneFromPoints", "vvv", putPlane, b3MakePlaneFromPoints( get3( in ), get3( in + 3 ), get3( in + 6 ) ) );
+	V( "transformPlane", "tus", putPlane, b3TransformPlane( get7( in ), getPlane( in + 7 ) ) );
+	F( "planeSeparation", "usv", b3PlaneSeparation( getPlane( in ), get3( in + 4 ) ) );
+
+	F( "springDamper", "ppssa", b3SpringDamper( in[0], in[1], in[2], in[3], in[4] ) );
+	V( "pointToSegmentDistance", "vvv", put3, b3PointToSegmentDistance( get3( in ), get3( in + 3 ), get3( in + 6 ) ) );
+	CASES( "lineDistance", 64, "vuvu", {
+		// Parallel lines have their own branch.
+		if ( c % 8 == 0 )
+		{
+			put3( in + 9, b3Neg( get3( in + 3 ) ) );
+		}
+		outCount = putSegment( out, b3LineDistance( get3( in ), get3( in + 3 ), get3( in + 6 ), get3( in + 9 ) ) );
+	} );
+	CASES( "segmentDistance", 256, "vvvv", {
+		// A segment can be a point, which has its own branch.
+		if ( c % 8 == 0 )
+		{
+			put3( in + 3, get3( in ) );
+		}
+		if ( c % 16 < 2 )
+		{
+			put3( in + 9, get3( in + 6 ) );
+		}
+		outCount = putSegment( out, b3SegmentDistance( get3( in ), get3( in + 3 ), get3( in + 6 ), get3( in + 9 ) ) );
+	} );
+
+	F( "length2", "2", b3Length2( get2( in ) ) );
+	F( "cross2", "22", b3Cross2( get2( in ), get2( in + 2 ) ) );
+	F( "distanceSquared2", "22", b3DistanceSquared2( get2( in ), get2( in + 2 ) ) );
+	V( "mulAdd2", "2s2", put2, b3MulAdd2( get2( in ), in[2], get2( in + 3 ) ) );
+	V( "mulSub2", "2s2", put2, b3MulSub2( get2( in ), in[2], get2( in + 3 ) ) );
+	V( "mulMV2", "222", put2, b3MulMV2( (b3Matrix2){ get2( in ), get2( in + 2 ) }, get2( in + 4 ) ) );
+	V( "solve2", "222", put2, b3Solve2( (b3Matrix2){ get2( in ), get2( in + 2 ) }, get2( in + 4 ) ) );
+	CASES( "invert2", N, "22", {
+		b3Matrix2 m = b3Invert2( (b3Matrix2){ get2( in ), get2( in + 2 ) } );
+		put2( out, m.cx );
+		outCount = 2 + put2( out + 2, m.cy );
+	} );
+
+	CASES( "makeAABB", N, "vvvp", {
+		b3Vec3 points[3] = { get3( in ), get3( in + 3 ), get3( in + 6 ) };
+		outCount = put6( out, b3MakeAABB( points, 3, in[9] ) );
+	} );
+	CASES( "aabbContains", 256, "BB", {
+		// Most pairs on the grid are not nested, so make the second box small.
+		if ( c % 2 == 0 )
+		{
+			put3( in + 9, get3( in + 6 ) );
+		}
+		out[0] = (float)b3AABB_Contains( get6( in ), get6( in + 6 ) );
+	} );
+	CASES( "aabbOverlaps", 256, "BB", out[0] = (float)b3AABB_Overlaps( get6( in ), get6( in + 6 ) ) );
+	F( "aabbArea", "b", b3AABB_Area( get6( in ) ) );
+	F( "perimeter", "b", b3Perimeter( get6( in ) ) );
+	V( "aabbCenter", "b", put3, b3AABB_Center( get6( in ) ) );
+	V( "aabbExtents", "b", put3, b3AABB_Extents( get6( in ) ) );
+	V( "aabbUnion", "bb", put6, b3AABB_Union( get6( in ), get6( in + 6 ) ) );
+	V( "aabbInflate", "bs", put6, b3AABB_Inflate( get6( in ), in[6] ) );
+	V( "aabbTransform", "tb", put6, b3AABB_Transform( get7( in ), get6( in + 7 ) ) );
+	V( "offsetAABB", "bv", put6, b3OffsetAABB( get6( in ), get3( in + 6 ) ) );
+	V( "closestPointToAABB", "vb", put3, b3ClosestPointToAABB( get3( in ), get6( in + 3 ) ) );
+	V( "farthestPointOnAABB", "Bg", put3, b3FarthestPointOnAABB( get6( in ), get3( in + 6 ) ) );
+	CASES( "enlargeAABB", 128, "BB", {
+		// An equal bound stays as it is, down to the sign of a zero.
+		b3AABB a = get6( in );
+		if ( c % 4 == 1 )
+		{
+			put6( in + 6, a );
+		}
+		else if ( c % 4 == 2 )
+		{
+			put3( in + 6, a.lowerBound );
+		}
+		for ( int i = 6; i < 12; ++i )
+		{
+			in[i] = in[i] == 0.0f ? -0.0f : in[i];
+		}
+		out[6] = (float)b3EnlargeAABB( &a, get6( in + 6 ) );
+		outCount = 1 + put6( out, a );
+	} );
+	CASES( "rayCastAABB", 128, "bvv", {
+		out[2] = (float)b3RayCastAABB( get6( in ), get3( in + 6 ), get3( in + 9 ), out, out + 1 );
+		outCount = 3;
+	} );
+	CASES( "rayCastAABBGrid", 512, "Bgg", {
+		out[2] = (float)b3RayCastAABB( get6( in ), get3( in + 6 ), get3( in + 9 ), out, out + 1 );
+		outCount = 3;
+	} );
+
+	CASES( "sphereMass", N, "vpp", outCount = putMass( out, b3ComputeSphereMass( &(b3Sphere){ get3( in ), in[3] }, in[4] ) ) );
+	CASES( "capsuleMass", N, "vvpp", {
+		b3Capsule capsule = getCapsule( in );
+		outCount = putMass( out, b3ComputeCapsuleMass( &capsule, in[7] ) );
+	} );
+	CASES( "sphereAABB", N, "tvp", {
+		b3Sphere sphere = getSphere( in + 7 );
+		outCount = put6( out, b3ComputeSphereAABB( &sphere, get7( in ) ) );
+	} );
+	CASES( "sweptSphereAABB", N, "ttvp", {
+		b3Sphere sphere = getSphere( in + 14 );
+		outCount = put6( out, b3ComputeSweptSphereAABB( &sphere, get7( in ), get7( in + 7 ) ) );
+	} );
+	CASES( "capsuleAABB", N, "tvvp", {
+		b3Capsule capsule = getCapsule( in + 7 );
+		outCount = put6( out, b3ComputeCapsuleAABB( &capsule, get7( in ) ) );
+	} );
+	CASES( "sweptCapsuleAABB", N, "ttvvp", {
+		b3Capsule capsule = getCapsule( in + 14 );
+		outCount = put6( out, b3ComputeSweptCapsuleAABB( &capsule, get7( in ), get7( in + 7 ) ) );
+	} );
+
+	CASES( "rayCastSphere", 512, "gp", {
+		in[3] = randomRange( 0.1f, 2.0f );
+		inCount += putRay( in + 4, c, get3( in ) );
+		b3Sphere sphere = getSphere( in );
+		b3RayCastInput ray = getRay( in + 4 );
+		outCount = putCast( out, b3RayCastSphere( &sphere, &ray ) );
+	} );
+	CASES( "rayCastHollowSphere", 256, "gp", {
+		in[3] = randomRange( 0.1f, 2.0f );
+		inCount += putRay( in + 4, c, get3( in ) );
+		// The maximum fraction of this function is a distance.
+		in[10] *= 6.0f;
+		b3Sphere sphere = getSphere( in );
+		b3RayCastInput ray = getRay( in + 4 );
+		outCount = putCast( out, b3RayCastHollowSphere( &sphere, &ray ) );
+	} );
+	CASES( "rayCastCapsule", 1024, "ggp", {
+		in[6] = randomRange( 0.1f, 2.0f );
+		b3Vec3 axis = b3Sub( get3( in + 3 ), get3( in ) );
+		inCount += putRay( in + 7, c, b3MulAdd( get3( in ), randomRange( -0.5f, 1.5f ), axis ) );
+		if ( c % 8 == 7 )
+		{
+			// A ray parallel to the axis, or almost.
+			b3Vec3 tilt = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+			put3( in + 10, b3MulAdd( b3MulSV( c % 16 == 7 ? 4.0f : -4.0f, axis ), c % 32 < 16 ? 0.0f : 2e-4f, tilt ) );
+		}
+		b3Capsule capsule = getCapsule( in );
+		b3RayCastInput ray = getRay( in + 7 );
+		outCount = putCast( out, b3RayCastCapsule( &capsule, &ray ) );
+	} );
+
+	// Grid points put many movers on the center of the shape.
+	CASES( "collideMoverAndSphere", 256, "gpggp", {
+		b3Sphere sphere = getSphere( in );
+		b3Capsule mover = getCapsule( in + 4 );
+		b3PlaneResult r = { 0 };
+		int count = b3CollideMoverAndSphere( &r, &sphere, &mover );
+		outCount = putPlaneResult( out, count, r );
+	} );
+	CASES( "collideMoverAndCapsule", 256, "ggpggp", {
+		b3Capsule capsule = getCapsule( in );
+		b3Capsule mover = getCapsule( in + 7 );
+		b3PlaneResult r = { 0 };
+		int count = b3CollideMoverAndCapsule( &r, &capsule, &mover );
+		outCount = putPlaneResult( out, count, r );
+	} );
+
+	// Rays that start on the surface: zero, away, along and parallel.
+	static const b3Vec3 surfaceRays[4] = { { 0, 0, 0 }, { 0, 3, 0 }, { 3, 0, 0 }, { -3, 0, 0 } };
+	CASES( "rayCastSphereSurface", 4, "", {
+		b3Sphere sphere = { { 0, 0, 0 }, 1 };
+		b3RayCastInput ray = { { 0, 1, 0 }, surfaceRays[c], 1 };
+		in[3] = 1.0f;
+		in[5] = 1.0f;
+		put3( in + 7, ray.translation );
+		in[10] = 1.0f;
+		inCount = 11;
+		outCount = putCast( out, b3RayCastSphere( &sphere, &ray ) );
+	} );
+	CASES( "rayCastCapsuleSurface", 4, "", {
+		b3Capsule capsule = { { -2, 0, 0 }, { 2, 0, 0 }, 1 };
+		b3RayCastInput ray = { { 0, 1, 0 }, surfaceRays[c], 1 };
+		in[0] = -2.0f;
+		in[3] = 2.0f;
+		in[6] = 1.0f;
+		in[8] = 1.0f;
+		put3( in + 10, ray.translation );
+		in[13] = 1.0f;
+		inCount = 14;
+		outCount = putCast( out, b3RayCastCapsule( &capsule, &ray ) );
+	} );
+
+	// A cloud can span no volume, and then the hull is NULL.
+	CASES( "createHull", 450, "", {
+		inCount = putCloud( in, c );
+		outCount = putHull( out, createCloudHull( in, inCount ) );
+	} );
+	CASES( "cloneAndTransformHull", 128, "tv", {
+		// Half of the scales mirror the hull, and some are below the minimum.
+		put3( in + 7, (b3Vec3){ randomRange( -2, 2 ), randomRange( -2, 2 ), c % 8 == 0 ? 0.0f : randomRange( -2, 2 ) } );
+		int count = putCloud( in + 10, c );
+		inCount += count;
+		b3HullData* hull = createCloudHull( in + 10, count );
+		outCount = putHull( out, b3CloneAndTransformHull( hull, get7( in ), get3( in + 7 ) ) );
+	} );
+	CASES( "hullQueries", 256, "ttg", {
+		// The direction is on a grid, so that vertices and faces tie.
+		b3Vec3 direction = get3( in + 14 );
+		inCount += putRay( in + 17, c, b3MulSV( 0.5f, gridPoint() ) );
+		int count = putCloud( in + 24, c );
+		b3RayCastInput ray = getRay( in + 17 );
+		b3HullData* hull = createCloudHull( in + 24, count );
+		inCount += count;
+		if ( hull != NULL )
+		{
+			int n = putCast( out, b3RayCastHull( hull, &ray ) );
+			out[n++] = (float)b3FindHullSupportVertex( hull, direction );
+			out[n++] = (float)b3FindHullSupportFace( hull, direction );
+			n += putMass( out + n, b3ComputeHullMass( hull, 2.5f ) );
+			n += put6( out + n, b3ComputeHullAABB( hull, get7( in ) ) );
+			n += put6( out + n, b3ComputeSweptHullAABB( hull, get7( in ), get7( in + 7 ) ) );
+			b3ShapeExtent extent = b3ComputeHullExtent( hull, direction );
+			out[n++] = extent.minExtent;
+			n += put3( out + n, extent.maxExtent );
+			out[n++] = b3ComputeHullProjectedArea( hull, direction );
+			outCount = n;
+		}
+	} );
+
+	CASES( "createCylinder", 64, "pps", {
+		in[3] = (float)( 3 + c % 30 );
+		inCount = 4;
+		outCount = putHull( out, b3CreateCylinder( in[0], in[1], in[2], (int)in[3] ) );
+	} );
+	CASES( "createCone", 64, "ppp", {
+		in[3] = (float)( 4 + c % 29 );
+		inCount = 4;
+		outCount = putHull( out, b3CreateCone( in[0], in[1], in[2], (int)in[3] ) );
+	} );
+	CASES( "createRock", 16, "p", outCount = putHull( out, b3CreateRock( in[0] ) ) );
+	CASES( "createComplexHull", 16, "p", outCount = putHull( out, b3CreateComplexHull( in[0] ) ) );
+
+	// The first case is a box below the smallest half width.
+	CASES( "makeTransformedBoxHull", N, "pppt", {
+		in[0] = c == 0 ? 0.0f : in[0];
+		b3BoxHull box = b3MakeTransformedBoxHull( in[0], in[1], in[2], get7( in + 3 ) );
+		outCount = putHull( out, &box.base );
+	} );
+	CASES( "makeScaledBoxHull", N, "pppt", {
+		inCount += put3( in + 10, (b3Vec3){ randomRange( -2, 2 ), randomRange( -2, 2 ), c % 2 ? 1.0f : randomRange( -2, 2 ) } );
+		b3BoxHull box = b3MakeScaledBoxHull( get3( in ), get7( in + 3 ), get3( in + 10 ) );
+		outCount = putHull( out, &box.base );
+	} );
+
+	// Noise near the tolerance makes the builder merge faces in its rare ways.
+	// The wide slabs pass the linear slop and fail the relative width.
+	CASES( "createNoisyHull", 300, "", {
+		static const float noises[4] = { 3e-7f, 3e-6f, 1e-4f, 1e-2f };
+		float noise = noises[randomBits() >> 30];
+		float scale = c % 2 ? 10.0f : 1.0f;
+		int count = 8 + (int)( randomBits() >> 8 ) % 28;
+		in[0] = (float)B3_MAX_HULL_VERTICES;
+		for ( int i = 0; i < count; ++i )
+		{
+			b3Vec3 p = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+			b3Vec3 n = { noise * randomRange( -1, 1 ), noise * randomRange( -1, 1 ), noise * randomRange( -1, 1 ) };
+			switch ( c % 5 )
+			{
+				case 0: p.y *= randomRange( 0.0f, 0.0014f ); break;
+				case 1: p = b3Add( gridPoint(), n ); break;
+				case 2: p = b3Add( b3Sign( p ), n ); break;
+				case 3: p = (b3Vec3){ ( p.x < 0.0f ? -1.0f : 1.0f ) + n.x, p.y, p.z }; break;
+				case 4:
+				{
+					b3CosSin cs = b3ComputeCosSin( 0.39269908f * (float)( i % 16 ) );
+					p = (b3Vec3){ cs.cosine + n.x, 0.5f * (float)( i % 3 ) + n.y, cs.sine + n.z };
+					break;
+				}
+			}
+			put3( in + 1 + 3 * i, b3MulSV( scale, p ) );
+		}
+		inCount = 1 + 3 * count;
+		outCount = putHull( out, createCloudHull( in, inCount ) );
+	} );
+
+	// In this cloud a neighbor loses a vertex in a merge, and its farthest
+	// conflict changes.
+	CASES( "createStaleConflictHull", 1, "", {
+		static const b3Vec3 points[] = STALE_CONFLICT_POINTS;
+		in[0] = (float)B3_MAX_HULL_VERTICES;
+		memcpy( in + 1, points, sizeof( points ) );
+		inCount = 1 + (int)( 3 * sizeof( points ) / sizeof( points[0] ) );
+		outCount = putHull( out, createCloudHull( in, inCount ) );
+	} );
+
+	// The definitions and the order of their enumerations.
+	CASES( "defaultDefinitions", 1, "", {
+		(void)in;
+		int n = 0;
+		b3WorldDef w = b3DefaultWorldDef();
+		n += put3( out + n, w.gravity );
+		float world[] = { w.restitutionThreshold, (float)w.restitutionIterations, w.enableRestitutionPropagation, w.hitEventThreshold,
+						  w.contactHertz, w.contactDampingRatio, w.contactSpeed, w.maximumLinearSpeed, w.isotropicInertiaTolerance,
+						  w.enableSleep, w.enableContinuous };
+		memcpy( out + n, world, sizeof( world ) );
+		n += 11;
+
+		b3BodyDef b = b3DefaultBodyDef();
+		out[n++] = (float)b.type;
+		n += put7( out + n, (b3Transform){ b.position, b.rotation } );
+		n += put3( out + n, b.linearVelocity );
+		n += put3( out + n, b.angularVelocity );
+		float body[] = { b.linearDamping, b.angularDamping, b.gravityScale, b.sleepThreshold, b.safetyFactor, b.fixedRotation,
+						 b.enableSleep, b.isAwake, b.isBullet, b.isEnabled, b.allowFastRotation, b.enableContactRecycling };
+		memcpy( out + n, body, sizeof( body ) );
+		n += 12;
+
+		b3ShapeDef s = b3DefaultShapeDef();
+		b3SurfaceMaterial m = s.baseMaterial;
+		float shape[] = { m.friction, m.restitution, m.rollingResistance, (float)m.userMaterialId, (float)m.customColor, s.density,
+						  s.explosionScale, s.enableCustomFiltering, s.isSensor, s.enableSensorEvents, s.enableContactEvents,
+						  s.enableHitEvents, s.enablePreSolveEvents, s.invokeContactCreation, s.updateBodyMass,
+						  s.enableSpeculativeContact };
+		memcpy( out + n, shape, sizeof( shape ) );
+		n += 16;
+		n += put3( out + n, m.tangentVelocity );
+
+		b3QueryFilter q = b3DefaultQueryFilter();
+		n += putFilter( out + n, s.filter.categoryBits, s.filter.maskBits, s.filter.groupIndex );
+		n += putFilter( out + n, q.categoryBits, q.maskBits, (int)q.id );
+
+		float types[] = { b3_staticBody, b3_kinematicBody, b3_dynamicBody, b3_bodyTypeCount, b3_capsuleShape, b3_compoundShape,
+						  b3_heightShape, b3_hullShape, b3_meshShape, b3_sphereShape, b3_shapeTypeCount };
+		memcpy( out + n, types, sizeof( types ) );
+		outCount = n + 11;
+	} );
+
+	// Each case creates a body with three shapes, removes one, moves the body
+	// and then replaces its mass.
+	CASES( "bodyLifetime", 132, "", {
+		inCount = putBodyLifetime( in, c );
+		outCount = bodyLifetime( out, in );
+	} );
+	CASES( "worldLinks", 64, "", {
+		inCount = 40 + 3 * c;
+		inCount &= ~1;
+		for ( int i = 0; i < inCount; i += 2 )
+		{
+			in[i] = (float)( ( randomBits() >> 8 ) % 16 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000 );
+		}
+		outCount = worldLinks( out, in, inCount );
+	} );
+
+	CASES( "bodySteps", 156, "", {
+		inCount = putBodySteps( in, c );
+		outCount = bodySteps( out, in );
+	} );
+	CASES( "worldSteps", 24, "", {
+		inCount = 140;
+		for ( int i = 0; i < inCount; ++i )
+		{
+			in[i] = i % 7 == 0 ? (float)( ( randomBits() >> 8 ) % 84 ) : randomRange( -8.0f, 8.0f );
+		}
+		outCount = worldSteps( out, in );
+	} );
+	return 0;
+}

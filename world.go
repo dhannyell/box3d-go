@@ -1,0 +1,254 @@
+package b3
+
+// maxWorlds is the size of the world registry.
+const maxWorlds = 128
+
+// The solver sets with a fixed index. Every later set holds sleeping bodies.
+const (
+	staticSet = iota
+	disabledSet
+	awakeSet
+	firstSleepingSet
+)
+
+// world owns the bodies and the shapes of one simulation.
+type world struct {
+	bodyIdPool idPool
+
+	// bodies is sparse: an id from the pool indexes it. The data that the
+	// solver reads lives in the solver sets.
+	bodies []body
+
+	solverSetIdPool idPool
+	fixedSets       [firstSleepingSet]solverSet
+	sleepingSets    []solverSet
+
+	shapeIdPool idPool
+	shapes      []shape
+
+	// fatAABBs follows shapes. It is apart because the narrow phase reads only
+	// the boxes.
+	fatAABBs []AABB
+
+	// bodyMoveEvents has one event for each body of the last step.
+	bodyMoveEvents []BodyMoveEvent
+
+	gravity                      Vec3
+	hitEventThreshold            float32
+	restitutionThreshold         float32
+	restitutionIterations        int
+	enableRestitutionPropagation bool
+	maxLinearSpeed               float32
+	isotropicInertiaTolerance    float32
+	contactSpeed                 float32
+	contactHertz                 float32
+	contactDampingRatio          float32
+
+	frictionCallback    FrictionCallback
+	restitutionCallback RestitutionCallback
+
+	userData any
+
+	// generation grows when the slot is freed, so that an old id stops
+	// working.
+	generation uint16
+	worldId    uint16
+
+	enableSleep      bool
+	enableContinuous bool
+	inUse            bool
+
+	// locked is true while the world steps. A callback must not change it.
+	locked bool
+}
+
+// maxRestitutionIterations caps WorldDef.RestitutionIterations.
+const maxRestitutionIterations = 63
+
+var worlds [maxWorlds]world
+
+func defaultFrictionCallback(frictionA float32, _ uint64, frictionB float32, _ uint64) float32 {
+	return sqrt(float32(frictionA * frictionB))
+}
+
+func defaultRestitutionCallback(restitutionA float32, _ uint64, restitutionB float32, _ uint64) float32 {
+	return MaxFloat(restitutionA, restitutionB)
+}
+
+func getWorldFromId(id WorldId) *world {
+	if !id.IsValid() {
+		panic("box3d: the WorldId is null or its world was destroyed")
+	}
+	return &worlds[id.index1-1]
+}
+
+// getWorld finds the world of a body or a shape id.
+func getWorld(index uint16) *world {
+	if index >= maxWorlds || !worlds[index].inUse {
+		panic("box3d: the world of the id was destroyed")
+	}
+	return &worlds[index]
+}
+
+func (w *world) mustBeUnlocked() *world {
+	if w.locked {
+		panic("box3d: a callback cannot change the world during a step")
+	}
+	return w
+}
+
+// solverSet returns a set. The pointer is valid until a new sleeping set
+// appears.
+func (w *world) solverSet(setIndex int) *solverSet {
+	if setIndex < firstSleepingSet {
+		return &w.fixedSets[setIndex]
+	}
+	return &w.sleepingSets[setIndex-firstSleepingSet]
+}
+
+func (w *world) solverSetCount() int { return firstSleepingSet + len(w.sleepingSets) }
+
+// CreateWorld creates an empty world. Start the definition from
+// [DefaultWorldDef]. At most 128 worlds can exist at once, and the id is null
+// when there is no room. Do not create or destroy worlds from two goroutines
+// at the same time.
+func CreateWorld(def *WorldDef) WorldId {
+	checkDef(def.internalValue)
+	if !IsValidVec3(def.Gravity) {
+		panic("box3d: WorldDef.Gravity is not valid")
+	}
+	if !IsValidFloat(def.RestitutionThreshold) {
+		panic("box3d: WorldDef.RestitutionThreshold is not valid")
+	}
+	if def.RestitutionIterations < 0 {
+		panic("box3d: WorldDef.RestitutionIterations is negative")
+	}
+	if !IsValidFloat(def.HitEventThreshold) {
+		panic("box3d: WorldDef.HitEventThreshold is not valid")
+	}
+	if !IsValidFloat(def.ContactHertz) {
+		panic("box3d: WorldDef.ContactHertz is not valid")
+	}
+	if !IsValidFloat(def.ContactDampingRatio) {
+		panic("box3d: WorldDef.ContactDampingRatio is not valid")
+	}
+	if !IsValidFloat(def.ContactSpeed) {
+		panic("box3d: WorldDef.ContactSpeed is not valid")
+	}
+	if !IsValidFloat(def.MaximumLinearSpeed) || def.MaximumLinearSpeed <= 0 {
+		panic("box3d: WorldDef.MaximumLinearSpeed must be positive")
+	}
+	if !IsValidFloat(def.IsotropicInertiaTolerance) {
+		panic("box3d: WorldDef.IsotropicInertiaTolerance is not valid")
+	}
+
+	worldId := nullIndex
+	for i := range worlds {
+		if !worlds[i].inUse {
+			worldId = i
+			break
+		}
+	}
+	if worldId == nullIndex {
+		return WorldId{}
+	}
+
+	capacity := def.Capacity
+	bodyCapacity := max(16, capacity.StaticBodyCount+capacity.DynamicBodyCount)
+	shapeCapacity := max(16, capacity.StaticShapeCount+capacity.DynamicShapeCount)
+	awakeCapacity := max(16, capacity.DynamicBodyCount)
+
+	w := &worlds[worldId]
+	*w = world{
+		worldId:    uint16(worldId),
+		generation: w.generation,
+		inUse:      true,
+
+		bodies:       make([]body, 0, bodyCapacity),
+		sleepingSets: make([]solverSet, 0, 8),
+		shapes:       make([]shape, 0, shapeCapacity),
+		fatAABBs:     make([]AABB, 0, shapeCapacity),
+
+		gravity:                      def.Gravity,
+		hitEventThreshold:            def.HitEventThreshold,
+		restitutionThreshold:         def.RestitutionThreshold,
+		restitutionIterations:        min(def.RestitutionIterations, maxRestitutionIterations),
+		enableRestitutionPropagation: def.EnableRestitutionPropagation,
+		maxLinearSpeed:               def.MaximumLinearSpeed,
+		isotropicInertiaTolerance:    ClampFloat(def.IsotropicInertiaTolerance, 0, 1),
+		contactSpeed:                 def.ContactSpeed,
+		contactHertz:                 def.ContactHertz,
+		contactDampingRatio:          def.ContactDampingRatio,
+		frictionCallback:             def.FrictionCallback,
+		restitutionCallback:          def.RestitutionCallback,
+		userData:                     def.UserData,
+		enableSleep:                  def.EnableSleep,
+		enableContinuous:             def.EnableContinuous,
+	}
+
+	// The pool starts at zero, so these are the fixed indices.
+	for i := range w.fixedSets {
+		w.fixedSets[i].setIndex = w.solverSetIdPool.alloc()
+	}
+	w.fixedSets[staticSet].bodySims = make([]bodySim, 0, max(16, capacity.StaticBodyCount))
+	w.fixedSets[awakeSet].bodySims = make([]bodySim, 0, awakeCapacity)
+	w.fixedSets[awakeSet].bodyStates = make([]bodyState, 0, awakeCapacity)
+
+	if w.frictionCallback == nil {
+		w.frictionCallback = defaultFrictionCallback
+	}
+	if w.restitutionCallback == nil {
+		w.restitutionCallback = defaultRestitutionCallback
+	}
+
+	// The index starts at one, so that the zero id is null.
+	return WorldId{index1: uint16(worldId) + 1, generation: w.generation}
+}
+
+// DestroyWorld destroys a world with its bodies and its shapes. Every id of
+// the world stops being valid.
+func DestroyWorld(worldId WorldId) {
+	w := getWorldFromId(worldId).mustBeUnlocked()
+	*w = world{generation: w.generation + 1}
+}
+
+// IsValid reports whether the world exists.
+func (id WorldId) IsValid() bool {
+	if id.index1 < 1 || maxWorlds < id.index1 {
+		return false
+	}
+	w := &worlds[id.index1-1]
+	return w.inUse && id.generation == w.generation
+}
+
+// IsValid reports whether the body exists.
+func (id BodyId) IsValid() bool {
+	if maxWorlds <= id.world0 || id.index1 < 1 {
+		return false
+	}
+	w := &worlds[id.world0]
+	if len(w.bodies) < int(id.index1) {
+		return false
+	}
+	b := &w.bodies[id.index1-1]
+	return b.setIndex != nullIndex && b.generation == id.generation
+}
+
+// IsValid reports whether the shape exists.
+func (id ShapeId) IsValid() bool {
+	if maxWorlds <= id.world0 || id.index1 < 1 {
+		return false
+	}
+	w := &worlds[id.world0]
+	if len(w.shapes) < int(id.index1) {
+		return false
+	}
+	s := &w.shapes[id.index1-1]
+	return s.id != nullIndex && s.generation == id.generation
+}
+
+// GetGravity returns the gravity, in meters per second squared.
+func (id WorldId) GetGravity() Vec3 { return getWorldFromId(id).gravity }
+
+// GetUserData returns the user data of the definition.
+func (id WorldId) GetUserData() any { return getWorldFromId(id).userData }
