@@ -1,0 +1,42 @@
+# Conformance traces
+
+`math.c` calls the math and geometry functions of the Box3D reference and
+writes each input and output. `TestMathConformance` runs the port on the same
+inputs and compares every bit.
+
+Regenerate the trace only when the reference or the list of functions changes.
+
+## Regenerate
+
+Export the pinned reference, then build and run the generator from the root of
+the repository:
+
+```sh
+mkdir -p build/box3d
+git archive reference/box3d-804557e src include | tar -x -C build/box3d
+gcc -O2 -DNDEBUG -std=gnu17 -ffp-contract=off -fno-fast-math \
+  -I build/box3d/include -I build/box3d/src \
+  tools/conformance/math.c build/box3d/src/*.c -lm -o build/math_trace
+./build/math_trace > testdata/conformance/math.txt
+```
+
+`-ffp-contract=off` matters. A fused multiply-add rounds once where the port
+rounds twice.
+
+## Format
+
+```text
+# box3d-go conformance trace v1 name=math ref=804557e cc=<compiler>
+fn <name> <count>
+<inputs> | <outputs>
+```
+
+A value is the bit pattern of a float32, as eight hexadecimal digits. A vector
+is `x y z`, a quaternion is `x y z s`, a transform is its position and its
+quaternion, a matrix is its three columns, and a box is its two corners.
+
+The first case of each function is degenerate: zero vectors, singular matrices
+and the identity rotation. The others come from a fixed random seed.
+
+`bodyLifetime`, `worldLinks`, `bodySteps` and `worldSteps` compare a whole world. They write the internal
+state of the bodies, the shapes and the solver sets after a list of calls.

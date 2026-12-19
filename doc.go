@@ -1,0 +1,21 @@
+// Package b3 is a deterministic 3D rigid body solver, ported from Box3D.
+//
+// A world holds bodies, and a body holds shapes. Start each definition from its
+// Default function, change what you need, and create the world, the bodies and
+// the shapes in that order. A body gets its mass from its shapes. Then call
+// WorldId.Step once for each frame.
+//
+// The port is at its start. A world moves its bodies, but they do not collide
+// yet. See PORTING.md for the order of the work.
+//
+// # Scalars
+//
+// Every quantity is a float32. The package rounds after each operation, so a
+// compiler cannot fuse a product with an addition, and the same inputs give
+// the same bits on every architecture.
+//
+// # Units
+//
+// A length is in meters, a mass is in kilograms, a time is in seconds and an
+// angle is in radians.
+package b3

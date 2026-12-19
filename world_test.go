@@ -1,0 +1,343 @@
+package b3
+
+import (
+	"errors"
+	"math"
+	"testing"
+)
+
+func createTestWorld(t *testing.T) WorldId {
+	t.Helper()
+	def := DefaultWorldDef()
+	id := CreateWorld(&def)
+	t.Cleanup(func() { DestroyWorld(id) })
+	return id
+}
+
+// flatBody lists the whole state of a body and of its shapes.
+func flatBody(id BodyId) []float32 {
+	w, b, sim := readBody(id)
+	state := w.bodyState(b)
+	if state == nil {
+		state = &bodyState{}
+	}
+	out := flat(
+		int(sim.flags), int(b.flags), int(state.flags), b.shapeCount, b.mass, sim.invMass,
+		sim.transform, sim.localCenter, sim.center, sim.center0, sim.rotation0,
+		sim.inertia, sim.invInertiaLocal, sim.invInertiaWorld, sim.minExtent, sim.maxExtent,
+		state.linearVelocity, state.angularVelocity, state.deltaPosition, state.deltaRotation, id.ComputeAABB(),
+	)
+	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		s := &w.shapes[shapeId]
+		out = append(out, flat(
+			s.id, int(s.shapeType), int(s.flags), s.aabbMargin, s.aabb, w.fatAABBs[shapeId], s.localCentroid,
+		)...)
+	}
+	return out
+}
+
+func traceBodyLifetime(a *traceArgs) []float32 {
+	worldDef := DefaultWorldDef()
+	worldDef.IsotropicInertiaTolerance = a.f()
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+
+	bodyDef := DefaultBodyDef()
+	bodyDef.Type = BodyType(a.f())
+	bodyDef.FixedRotation = a.f() != 0
+	bodyDef.IsEnabled = a.f() != 0
+	bodyDef.IsAwake = a.f() != 0
+	updateBodyMass := a.f() != 0
+	bodyDef.Position = a.v3()
+	bodyDef.Rotation = a.quat()
+	bodyDef.LinearVelocity = a.v3()
+	bodyDef.AngularVelocity = a.v3()
+	bodyId := CreateBody(worldId, &bodyDef)
+
+	shapeDef := DefaultShapeDef()
+	shapeDef.UpdateBodyMass = updateBodyMass
+	shapeDef.Density = a.f()
+	CreateSphereShape(bodyId, &shapeDef, a.sphere())
+	shapeDef.Density = 500
+	shapeDef.EnableHitEvents = true
+	capsuleId := CreateCapsuleShape(bodyId, &shapeDef, a.capsule())
+	box := MakeBoxHull(a.f(), a.f(), a.f())
+	_, _ = CreateTransformedHullShape(bodyId, &shapeDef, box, a.transform(), a.v3())
+	out := flatBody(bodyId)
+
+	DestroyShape(capsuleId, updateBodyMass)
+	bodyId.ApplyMassFromShapes()
+	bodyId.SetTransform(a.v3(), a.quat())
+	out = append(out, flatBody(bodyId)...)
+
+	massData := MassData{Mass: a.f(), Center: a.v3(), Inertia: Mat3{
+		Cx: Vec3{X: a.f(), Y: 0.25},
+		Cy: Vec3{X: 0.25, Y: a.f(), Z: 0.125},
+		Cz: Vec3{Y: 0.125, Z: a.f()},
+	}}
+	bodyId.SetMassData(massData)
+	return append(out, flatBody(bodyId)...)
+}
+
+func traceWorldLinks(a *traceArgs) []float32 {
+	worldDef := DefaultWorldDef()
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+
+	var bodies []BodyId
+	for len(a.in) > 0 {
+		kind, pick := int(a.f()), int(a.f())
+		if kind < 6 || len(bodies) == 0 {
+			def := DefaultBodyDef()
+			def.Type = BodyType(pick % 3)
+			def.IsEnabled = pick%5 != 0
+			def.IsAwake = pick%4 != 0
+			bodies = append(bodies, CreateBody(worldId, &def))
+			continue
+		}
+
+		target := pick % len(bodies)
+		switch {
+		case kind < 11:
+			def := DefaultShapeDef()
+			CreateSphereShape(bodies[target], &def, &Sphere{Radius: 1})
+		case kind < 13:
+			if shapes := bodies[target].GetShapes(); len(shapes) > 0 {
+				DestroyShape(shapes[pick/7%len(shapes)], true)
+			}
+		default:
+			DestroyBody(bodies[target])
+			bodies, _ = removeSwap(bodies, target)
+		}
+	}
+
+	return flatLinks(worldId)
+}
+
+// flatLinks lists the fields that link the bodies, the shapes and the solver
+// sets.
+func flatLinks(worldId WorldId) []float32 {
+	w := getWorldFromId(worldId)
+	var out []float32
+	for i := range w.bodies {
+		b := &w.bodies[i]
+		out = append(out, flat(int(b.generation), b.setIndex, b.localIndex, b.headShapeId, b.shapeCount)...)
+		if b.setIndex != nullIndex && w.bodySim(b).bodyId != i {
+			panic("the sim does not point back at its body")
+		}
+	}
+	for i := range w.shapes {
+		s := &w.shapes[i]
+		out = append(out, flat(int(s.generation), s.id, s.bodyId, s.prevShapeId, s.nextShapeId)...)
+	}
+	for i := range w.solverSetCount() {
+		set := w.solverSet(i)
+		out = append(out, flat(set.setIndex, len(set.bodySims))...)
+	}
+	return out
+}
+
+func traceBodySteps(a *traceArgs) []float32 {
+	timeStep, subStepCount, stepCount := a.f(), int(a.f()), int(a.f())
+	worldDef := DefaultWorldDef()
+	worldDef.Gravity = a.v3()
+	worldDef.MaximumLinearSpeed = a.f()
+	worldDef.IsotropicInertiaTolerance = a.f()
+	worldDef.EnableSleep = a.f() != 0
+	worldDef.EnableContinuous = a.f() != 0
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+
+	bodyDef := DefaultBodyDef()
+	bodyDef.Type = BodyType(a.f())
+	bodyDef.FixedRotation = a.f() != 0
+	bodyDef.IsBullet = a.f() != 0
+	bodyDef.AllowFastRotation = a.f() != 0
+	bodyDef.EnableSleep = a.f() != 0
+	bodyDef.IsAwake = a.f() != 0
+	bodyDef.GravityScale = a.f()
+	bodyDef.LinearDamping = a.f()
+	bodyDef.AngularDamping = a.f()
+	bodyDef.SleepThreshold = a.f()
+	bodyDef.SafetyFactor = a.f()
+	bodyDef.Position = a.v3()
+	bodyDef.Rotation = a.quat()
+	bodyDef.LinearVelocity = a.v3()
+	bodyDef.AngularVelocity = a.v3()
+	bodyId := CreateBody(worldId, &bodyDef)
+
+	shapeDef := DefaultShapeDef()
+	CreateHullShape(bodyId, &shapeDef, MakeBoxHull(a.f(), a.f(), a.f()))
+	CreateSphereShape(bodyId, &shapeDef, a.sphere())
+
+	bodyId.ApplyForce(a.v3(), bodyDef.Position, true)
+	bodyId.ApplyForceToCenter(a.v3(), false)
+	bodyId.ApplyTorque(a.v3(), false)
+	torque := a.v3()
+
+	var out []float32
+	for i := range stepCount {
+		worldId.Step(timeStep, subStepCount)
+		if i == 0 || i == stepCount-1 {
+			events := worldId.GetBodyEvents().MoveEvents
+			out = append(out, flatBody(bodyId)...)
+			out = append(out, flat(getWorldFromId(worldId).bodies[0].sleepTime, len(events))...)
+			if len(events) > 0 {
+				out = append(out, flat(events[0].Transform)...)
+			}
+		}
+		bodyId.ApplyTorque(torque, false)
+	}
+	return append(out, flat(Checksum(worldId))...)
+}
+
+func traceWorldSteps(a *traceArgs) []float32 {
+	worldDef := DefaultWorldDef()
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+
+	var bodies [20]BodyId
+	var defs [20]BodyDef
+	for i := range bodies {
+		kind := int(a.f())
+		def := DefaultBodyDef()
+		def.Type = BodyType(kind % 3)
+		def.IsAwake = kind%4 != 0
+		def.IsEnabled = kind%7 != 0
+		def.FixedRotation = kind%5 == 0
+		def.Position = Vec3{X: 100 * float32(i)}
+		def.LinearVelocity = a.v3()
+		def.AngularVelocity = a.v3()
+		defs[i], bodies[i] = def, CreateBody(worldId, &def)
+		shapeDef := DefaultShapeDef()
+		CreateHullShape(bodies[i], &shapeDef, MakeBoxHull(0.5, 1, 2))
+	}
+
+	var out []float32
+	for i, body := range bodies {
+		worldId.Step(1.0/60, 4)
+		out = append(out, flat(Checksum(worldId))...)
+		switch i % 4 {
+		case 0:
+			body.SetLinearVelocity(defs[i].AngularVelocity)
+		case 1:
+			body.SetAngularVelocity(defs[i].LinearVelocity)
+		case 2:
+			body.ApplyForceToCenter(Vec3{X: 1e4, Y: 2e4, Z: 3e4}, true)
+		default:
+			DestroyBody(body)
+		}
+	}
+	return append(out, flatLinks(worldId)...)
+}
+
+// An old id must not reach the body, the shape or the world that takes its
+// slot.
+func TestOldIdsStopWorking(t *testing.T) {
+	worldId := createTestWorld(t)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	oldBody := CreateBody(worldId, &bodyDef)
+	oldShape := CreateSphereShape(oldBody, &shapeDef, &Sphere{Radius: 1})
+	DestroyBody(oldBody)
+	if oldBody.IsValid() || oldShape.IsValid() {
+		t.Error("the ids of a destroyed body are still valid")
+	}
+
+	newBody := CreateBody(worldId, &bodyDef)
+	newShape := CreateSphereShape(newBody, &shapeDef, &Sphere{Radius: 1})
+	if newBody.index1 != oldBody.index1 || newShape.index1 != oldShape.index1 {
+		t.Fatal("the new body does not reuse the slot")
+	}
+	if oldBody.IsValid() || oldShape.IsValid() || !newBody.IsValid() || !newShape.IsValid() {
+		t.Error("a reused slot confuses the old id and the new one")
+	}
+	if newShape.GetBody() != newBody {
+		t.Error("the shape does not know its body")
+	}
+
+	def := DefaultWorldDef()
+	oldWorld := CreateWorld(&def)
+	body := CreateBody(oldWorld, &bodyDef)
+	DestroyWorld(oldWorld)
+	if oldWorld.IsValid() || body.IsValid() || (WorldId{}).IsValid() || (BodyId{}).IsValid() || (ShapeId{}).IsValid() {
+		t.Error("an id of a destroyed world or a null id is valid")
+	}
+	if LoadWorldId(StoreWorldId(WorldId{index1: maxWorlds})).IsValid() {
+		t.Error("an id of a slot that never held a world is valid")
+	}
+}
+
+func TestInvalidCallsPanic(t *testing.T) {
+	worldId := createTestWorld(t)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	body := CreateBody(worldId, &bodyDef)
+	sphere := &Sphere{Radius: 1}
+
+	mustPanic := func(name string, call func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s does not panic", name)
+			}
+		}()
+		call()
+	}
+	mustPanic("a zero WorldDef", func() { CreateWorld(&WorldDef{}) })
+	mustPanic("a zero BodyDef", func() { CreateBody(worldId, &BodyDef{}) })
+	mustPanic("a zero ShapeDef", func() { CreateSphereShape(body, &ShapeDef{}, sphere) })
+	mustPanic("a null world", func() { CreateBody(WorldId{}, &bodyDef) })
+	mustPanic("a null body", func() { CreateSphereShape(BodyId{}, &shapeDef, sphere) })
+	mustPanic("a zero hull", func() { CreateHullShape(body, &shapeDef, &HullData{}) })
+	mustPanic("a negative inertia", func() {
+		body.SetMassData(MassData{Mass: 1, Inertia: makeDiagonalMatrix(-1, 1, 1)})
+	})
+	mustPanic("a sensor", func() {
+		sensorDef := shapeDef
+		sensorDef.IsSensor = true
+		CreateSphereShape(body, &sensorDef, sphere)
+	})
+
+	nan := float32(math.NaN())
+	mustPanic("a negative time step", func() { worldId.Step(-1, 4) })
+	mustPanic("a step without sub-steps", func() { worldId.Step(1.0/60, 0) })
+	mustPanic("a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
+	mustPanic("a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
+
+	w := getWorldFromId(worldId)
+	w.locked = true
+	mustPanic("a step in a locked world", func() { worldId.Step(1.0/60, 4) })
+	mustPanic("a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
+	mustPanic("a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
+	w.locked = false
+
+	if len(w.bodies) != 1 || len(body.GetShapes()) != 0 {
+		t.Error("a call that panics changed the world")
+	}
+}
+
+// A game steps every frame, so a step must not leave work to the garbage
+// collector.
+func TestStepDoesNotAllocate(t *testing.T) {
+	worldId := createTestWorld(t)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	bodyDef.Type = DynamicBody
+	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
+	if n := testing.AllocsPerRun(10, func() { worldId.Step(1.0/60, 4) }); n != 0 {
+		t.Errorf("a step allocates %v times, want 0", n)
+	}
+}
+
+func TestFlatHullShapeLeavesTheBody(t *testing.T) {
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	body := CreateBody(createTestWorld(t), &bodyDef)
+
+	// So far from the origin, the points of a small hull round to one point.
+	far := Transform{P: Vec3{X: 9e4, Y: 9e4, Z: 9e4}, Q: QuatIdentity()}
+	id, err := CreateTransformedHullShape(body, &shapeDef, MakeCubeHull(LinearSlop), far, Vec3{X: 0.01, Y: 0.01, Z: 0.01})
+	if !errors.Is(err, ErrDegenerateHull) {
+		t.Errorf("got %v, want ErrDegenerateHull", err)
+	}
+	if !id.IsNull() || len(body.GetShapes()) != 0 {
+		t.Error("a hull without a volume changed the body")
+	}
+}
