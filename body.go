@@ -47,6 +47,10 @@ type body struct {
 	headShapeId int
 	shapeCount  int
 
+	// headContactKey starts the list of contacts. See contactEdge.
+	headContactKey int
+	contactCount   int
+
 	sleepThreshold float32
 
 	// sleepTime is how long the body has been slower than sleepThreshold.
@@ -132,6 +136,39 @@ func (w *world) bodyState(b *body) *bodyState {
 		return nil
 	}
 	return &w.fixedSets[awakeSet].bodyStates[b.localIndex]
+}
+
+// encodeBodySimIndex tells where the sim of a body is, so that a contact does
+// not read the body. An awake body gives its local index. A static body gives
+// a number below nullIndex. Any other body gives nullIndex.
+func (b *body) encodeBodySimIndex() int {
+	switch b.setIndex {
+	case awakeSet:
+		return b.localIndex
+	case staticSet:
+		return -b.localIndex - 2
+	}
+	return nullIndex
+}
+
+// refreshBodyContactIndices tells the contacts that the sim of a body moved.
+func (w *world) refreshBodyContactIndices(b *body) {
+	encoded := b.encodeBodySimIndex()
+	for key := b.headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		if key&1 == 0 {
+			c.encodedBodySimA = encoded
+		} else {
+			c.encodedBodySimB = encoded
+		}
+		key = c.edges[key&1].nextKey
+	}
+}
+
+func (w *world) wakeBody(b *body) {
+	if b.setIndex >= firstSleepingSet {
+		w.wakeSolverSet(b.setIndex)
+	}
 }
 
 // syncBodyFlags copies the flags of a body to its sim and its state.
@@ -253,6 +290,7 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 		setIndex:       setId,
 		localIndex:     len(set.bodySims) - 1,
 		headShapeId:    nullIndex,
+		headContactKey: nullIndex,
 		sleepThreshold: def.SleepThreshold,
 		safetyFactor:   def.SafetyFactor,
 		id:             bodyId,
@@ -268,11 +306,13 @@ func (w *world) makeBodyId(b *body) BodyId {
 	return BodyId{index1: int32(b.id) + 1, world0: w.worldId, generation: b.generation}
 }
 
-// DestroyBody destroys a body and its shapes.
+// DestroyBody destroys a body and its shapes. It wakes the bodies that touch
+// it.
 func DestroyBody(bodyId BodyId) {
 	w := getWorld(bodyId.world0).mustBeUnlocked()
 	b := w.bodyFromId(bodyId)
 
+	w.destroyBodyContacts(b)
 	for shapeId := b.headShapeId; shapeId != nullIndex; {
 		next := w.shapes[shapeId].nextShapeId
 		w.freeShape(&w.shapes[shapeId])
@@ -283,7 +323,9 @@ func DestroyBody(bodyId BodyId) {
 	var movedIndex int
 	set.bodySims, movedIndex = removeSwap(set.bodySims, b.localIndex)
 	if movedIndex != nullIndex {
-		w.bodies[set.bodySims[b.localIndex].bodyId].localIndex = b.localIndex
+		movedBody := &w.bodies[set.bodySims[b.localIndex].bodyId]
+		movedBody.localIndex = b.localIndex
+		w.refreshBodyContactIndices(movedBody)
 	}
 
 	if b.setIndex == awakeSet {
@@ -511,8 +553,8 @@ func (id BodyId) GetAngularVelocity() Vec3 {
 func changeBody(id BodyId, wake bool) (*world, *body) {
 	w := getWorld(id.world0).mustBeUnlocked()
 	b := w.bodyFromId(id)
-	if wake && b.setIndex >= firstSleepingSet {
-		w.wakeSolverSet(b.setIndex)
+	if wake {
+		w.wakeBody(b)
 	}
 	return w, b
 }

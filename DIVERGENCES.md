@@ -32,7 +32,8 @@ divergence keeps its number and gains a `Resolved` line.
 
 ### D-003 An assertion of the public math becomes a panic, or goes
 
-- File: math.go, sphere.go, capsule.go, hull.go (upstream `B3_ASSERT` and `B3_VALIDATE`)
+- File: math.go, sphere.go, capsule.go, hull.go, distance.go (upstream
+  `B3_ASSERT` and `B3_VALIDATE`)
 - Tier: T2
 - Reason: a release build of the reference compiles its assertions out and
   returns a wrong result. Go has no such switch.
@@ -41,10 +42,13 @@ divergence keeps its number and gains a `Resolved` line.
   swing angles run inside the solver and check nothing, as in a release build
   of the reference.
   The ray casts panic on a ray that is not valid, and the hull constructors on
-  a size, a side count or a transform that is not valid.
+  a size, a side count or a transform that is not valid. The distance functions
+  panic on a proxy without points, with more than `MaxHullVertices` points, or
+  with a negative radius.
 - Test: TestRotationConstructorsRejectLongVectors and
   TestRayCastsRejectInvalidRays in math_test.go,
-  TestHullConstructorsRejectInvalidArguments in hull_test.go
+  TestHullConstructorsRejectInvalidArguments in hull_test.go,
+  TestShapeDistanceRejectsAnInvalidProxy in distance_test.go
 
 ### D-004 The world position has one precision
 
@@ -68,8 +72,9 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: `HullData` holds one slice for each array, and a box is a
   `HullData` too. A hull does not change after its creation, so
   `b3CloneHull` and `b3DestroyHull` do not cross: share the pointer instead.
-  The version, the hash, the edge cosines and the copies of the vertices and
-  the normals by component land with their first readers.
+  The version and the hash land with their first readers. The copies of the
+  vertices and the normals by component do not cross: only a vector
+  implementation needs them.
 - Test: TestMathConformance in conformance_test.go
 
 ### D-006 CreateHull says why it fails
@@ -129,3 +134,32 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: `Checksum` returns the same value as the reference. It covers the
   pose and the velocity of each body, not the shapes.
 - Test: TestMathConformance in conformance_test.go
+
+### D-011 The collide functions return the manifold
+
+- File: convex_manifold.go, triangle_manifold.go (upstream `b3CollideSpheres`
+  and the others)
+- Tier: T2
+- Reason: the reference writes to a manifold and a point buffer of the caller,
+  and returns nothing when the capacity is too small. Two convex shapes never
+  have more than four points.
+- Behaviour: each function returns a `LocalManifold` with room for four points,
+  and does not allocate. The caches can be nil. A `SATCache` with a type that
+  is not for these shapes panics, where the reference asserts. A contact with
+  a triangle can have more points, so it is a `TriangleManifold` with a slice.
+  The caller can give the memory. A small buffer grows, where the reference
+  drops points. A manual axis does not count as a cache hit.
+- Test: TestCollideDoesNotAllocate and TestCollideHullsRejectsAnotherCache in
+  manifold_test.go
+
+### D-012 A contact owns its manifolds
+
+- File: contact.go (upstream `b3ResizeContactManifolds` and `b3AddType`)
+- Tier: T2
+- Reason: the reference takes manifolds from shared pools behind a lock. In Go
+  a slice does the same, and no worker waits. It also fills a table with the
+  pairs of shape types at the start.
+- Behaviour: a contact slot keeps its memory for its next contact. An order of
+  the shape types replaces the table. The pre-solve callback takes no context.
+  `ContactId.GetData` panics for a stale id, as in D-008.
+- Test: TestUpdateContactDoesNotAllocate in manifold_test.go

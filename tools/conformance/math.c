@@ -3,18 +3,22 @@
 // See README.md for the build and the format.
 #include "aabb.h"
 #include "body.h"
+#include "contact.h"
 #include "hull.h"
 #include "math_internal.h"
+#include "manifold.h"
 #include "physics_world.h"
 #include "recording.h"
 #include "shape.h"
 #include "solver_set.h"
+#include "table.h"
 
 #include "box3d/box3d.h"
 #include "box3d/collision.h"
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined( _WIN32 )
@@ -781,13 +785,848 @@ static int worldSteps( float* out, const float* f )
 	return n;
 }
 
+// A second copy of distance.c gives access to its static functions. The names
+// of its public functions change, because the library has them too.
+#define b3GetProxySupport copyGetProxySupport
+#define b3GetPointSupport copyGetPointSupport
+#define b3ShapeDistance copyShapeDistance
+#define b3ShapeCast copyShapeCast
+#define b3GetSweepTransform copyGetSweepTransform
+#define b3TimeOfImpact copyTimeOfImpact
+#include "distance.c"
+#undef b3GetProxySupport
+#undef b3GetPointSupport
+#undef b3ShapeDistance
+#undef b3ShapeCast
+#undef b3GetSweepTransform
+#undef b3TimeOfImpact
+
+// Solves a simplex. The four functions have regions that the distance
+// algorithm does not reach.
+static int solveSimplex( float* out, const float* f )
+{
+	b3Simplex simplex = { 0 };
+	simplex.count = (int)f[0];
+	for ( int i = 0; i < simplex.count; ++i )
+	{
+		simplex.vertices[i].indexA = i;
+		simplex.vertices[i].w = get3( f + 1 + 3 * i );
+	}
+	out[0] = b3GetMetric( &simplex );
+	bool solved = simplex.count == 2   ? b3SolveSimplex2( &simplex )
+				  : simplex.count == 3 ? b3SolveSimplex3( &simplex )
+									   : b3SolveSimplex4( &simplex );
+	out[1] = (float)solved;
+	int n = 2;
+	for ( int i = 0; solved && i < simplex.count; ++i )
+	{
+		out[n++] = (float)simplex.vertices[i].indexA;
+		out[n++] = simplex.vertices[i].a;
+	}
+	return n;
+}
+
+// Writes a point, a segment, a triangle, a box, a flat box or a cloud.
+static int putProxy( float* f, int kind )
+{
+	int counts[] = { 1, 2, 3, 8, 8, 12 };
+	int count = counts[kind % 6];
+	b3Vec3 half = { randomRange( 0.2f, 1.5f ), randomRange( 0.2f, 1.5f ), kind % 6 == 4 ? 0.01f : 0.7f };
+	f[0] = (float)count;
+	f[1] = kind % 6 < 2 || kind % 5 == 0 ? randomRange( 0.02f, 0.5f ) : 0.0f;
+	for ( int i = 0; i < count; ++i )
+	{
+		b3Vec3 p = kind % 4 == 1 ? gridPoint() : randomVector();
+		if ( count == 8 )
+		{
+			p = (b3Vec3){ i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z };
+		}
+		put3( f + 2 + 3 * i, p );
+	}
+	return 2 + 3 * count;
+}
+
+static b3ShapeProxy getProxy( const float* f, int* n )
+{
+	const float* g = f + *n;
+	int count = (int)g[0];
+	*n += 2 + 3 * count;
+	return (b3ShapeProxy){ (const b3Vec3*)( g + 2 ), count, g[1] };
+}
+
+// Returns a pose of proxy B with a chosen distance to proxy A.
+static b3Transform placeProxy( const float* f, float gap )
+{
+	int n = 0;
+	b3DistanceInput input = { 0 };
+	input.proxyA = getProxy( f, &n );
+	input.proxyB = getProxy( f, &n );
+	input.transform = (b3Transform){ b3MulSV( 4.0f, b3Normalize( randomVector() ) ), randomQuat() };
+	b3SimplexCache cache = { 0 };
+	b3DistanceOutput closest = b3ShapeDistance( &input, &cache, NULL, 0 );
+	input.transform.p = b3MulAdd( input.transform.p, gap - closest.distance, closest.normal );
+	return input.transform;
+}
+
+static int putDistance( float* out, b3DistanceOutput d )
+{
+	int n = put3( out, d.pointA );
+	n += put3( out + n, d.pointB );
+	n += put3( out + n, d.normal );
+	out[n++] = d.distance;
+	out[n++] = (float)d.iterations;
+	out[n++] = (float)d.simplexCount;
+	return n;
+}
+
+// Runs a query, and a second one from the cache after a small motion.
+static int shapeDistance( float* out, const float* f )
+{
+	int n = 0, k = 0;
+	b3DistanceInput input = { 0 };
+	input.proxyA = getProxy( f, &k );
+	input.proxyB = getProxy( f, &k );
+	input.transform = get7( f + k );
+	input.useRadii = f[k + 7] != 0.0f;
+	b3SimplexCache cache = { 0 };
+	for ( int i = 0; i < 2; ++i )
+	{
+		b3Simplex simplexes[5];
+		b3DistanceOutput output = b3ShapeDistance( &input, &cache, simplexes, 5 );
+		n += putDistance( out + n, output );
+		for ( int j = 0; j < output.simplexCount; ++j )
+		{
+			out[n++] = (float)simplexes[j].count;
+			for ( int v = 0; v < simplexes[j].count; ++v )
+			{
+				b3SimplexVertex* vertex = simplexes[j].vertices + v;
+				out[n++] = (float)vertex->indexA;
+				out[n++] = (float)vertex->indexB;
+				out[n++] = vertex->a;
+				n += put3( out + n, vertex->w );
+			}
+		}
+		out[n++] = cache.metric;
+		out[n++] = (float)cache.count;
+		input.transform = get7( f + k + 8 );
+	}
+	return n;
+}
+
+static b3Sweep getSweep( const float* f )
+{
+	return (b3Sweep){ get3( f ), get3( f + 3 ), get3( f + 6 ), get4( f + 9 ), get4( f + 13 ) };
+}
+
+// Chooses the axis from given indices, and measures along it.
+static int separation( float* out, const float* f )
+{
+	int k = 0;
+	b3ShapeProxy proxyA = getProxy( f, &k );
+	b3ShapeProxy proxyB = getProxy( f, &k );
+	b3Sweep sweepA = getSweep( f + k );
+	b3Sweep sweepB = getSweep( f + k + 17 );
+	k += 34;
+	b3SimplexCache cache = { 0 };
+	cache.count = (uint16_t)f[k];
+	for ( int i = 0; i < 3; ++i )
+	{
+		cache.indexA[i] = (uint8_t)f[k + 1 + i];
+		cache.indexB[i] = (uint8_t)f[k + 4 + i];
+	}
+	float t = f[k + 10];
+	b3SeparationFunction fcn =
+		b3MakeSeparationFunction( cache, &proxyA, &sweepA, &proxyB, &sweepB, get3( f + k + 7 ), t );
+	int n = 0;
+	for ( int i = 0; i < 2; ++i )
+	{
+		int indexA = 0, indexB = 0;
+		out[n++] = (float)( fcn.type - b3_separationVertices );
+		n += put3( out + n, fcn.witness1 );
+		out[n++] = b3FindMinSeparation( &fcn, &indexA, &indexB, t );
+		out[n++] = (float)b3MaxInt( indexA, 0 );
+		out[n++] = (float)b3MaxInt( indexB, 0 );
+		out[n++] = b3EvaluateSeparation( &fcn, indexA, indexB, 0.7f );
+		if ( fcn.type == b3_separationEdges )
+		{
+			b3ForceFixedAxis( &fcn, 0.4f );
+		}
+	}
+	return n;
+}
+
+static int putCastSteps( float* out, b3CastOutput c )
+{
+	int n = putCast( out, c );
+	out[n] = (float)c.iterations;
+	out[n + 1] = (float)c.triangleIndex;
+	return n + 2;
+}
+
+// Writes a sweep that starts at a transform.
+static int putSweep( float* f, b3Transform start, b3Vec3 localCenter, b3Vec3 translation, float angle )
+{
+	b3Quat turn = b3MakeQuatFromAxisAngle( b3Normalize( randomVector() ), angle );
+	b3Vec3 c1 = b3TransformPoint( start, localCenter );
+	int n = put3( f, localCenter );
+	n += put3( f + n, c1 );
+	n += put3( f + n, b3Add( c1, translation ) );
+	n += put4( f + n, start.q );
+	n += put4( f + n, b3MulQuat( turn, start.q ) );
+	return n;
+}
+
+// Clips a polygon with three planes. Writes each polygon.
+static int clipPolygon( float* out, const float* f )
+{
+	b3Plane refPlane = getPlane( f );
+	int count = (int)f[16];
+	b3ClipVertex buffers[2][32];
+	for ( int i = 0; i < count; ++i )
+	{
+		b3ClipVertex* v = buffers[0] + i;
+		v->position = get3( f + 17 + 3 * i );
+		v->separation = b3PlaneSeparation( refPlane, v->position );
+		v->pair = b3MakeFeaturePair( b3_featureShapeB, 2 * i, b3_featureShapeB, 2 * ( ( i + 1 ) % count ) );
+	}
+
+	int n = 0;
+	for ( int i = 0; i < 3 && count >= 3; ++i )
+	{
+		b3ClipVertex* polygon = buffers[( i + 1 ) % 2];
+		count = b3ClipPolygon( polygon, buffers[i % 2], count, getPlane( f + 4 + 4 * i ), 200 + i, refPlane );
+		out[n++] = (float)count;
+		for ( int j = 0; j < count; ++j )
+		{
+			n += put3( out + n, polygon[j].position );
+			out[n++] = polygon[j].separation;
+			uint64_t id = b3MakeFeatureId( polygon[j].pair );
+			n += putBits( out + n, id << 32 | b3MakeFeatureId( b3FlipPair( polygon[j].pair ) ) );
+		}
+	}
+	return n;
+}
+
+// Writes a convex hull: the half widths and the transform of a box, or a
+// cloud of up to 24 points. A count of zero means a box.
+static int putConvex( float* f, int kind )
+{
+	if ( kind % 6 < 3 )
+	{
+		b3Vec3 half = { randomRange( 0.2f, 1.5f ), kind % 6 == 2 ? 0.02f : randomRange( 0.2f, 1.5f ), randomRange( 0.2f, 1.5f ) };
+		f[0] = 0.0f;
+		put3( f + 1, half );
+		put7( f + 4, kind % 6 == 1 ? ( b3Transform ){ b3MulSV( 0.05f, randomVector() ), randomQuat() } : b3Transform_identity );
+		return 11;
+	}
+
+	int count;
+	do
+	{
+		int sides = 5 + (int)( randomBits() >> 29 );
+		// A very small prism has contact points that are too close to keep.
+		float size = randomBits() >> 30 == 0 ? 0.012f : 1.0f;
+		count = kind % 6 == 3 ? 8 + (int)( randomBits() >> 28 ) % 13 : kind % 6 == 4 ? 2 * sides : 24;
+		for ( int i = 0; i < count; ++i )
+		{
+			b3Vec3 p = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+			if ( kind % 6 == 4 )
+			{
+				b3CosSin cs = b3ComputeCosSin( 6.2831853f * (float)( i / 2 ) / (float)sides );
+				p = b3MulSV( size, (b3Vec3){ cs.cosine, i % 2 ? 0.5f : -0.5f, cs.sine } );
+			}
+			put3( f + 1 + 3 * i, kind % 6 == 5 ? b3Normalize( p ) : p );
+		}
+	}
+	while ( b3CreateHull( (const b3Vec3*)( f + 1 ), count, B3_MAX_HULL_VERTICES ) == NULL );
+	f[0] = (float)count;
+	return 1 + 3 * count;
+}
+
+// The hulls leak. The tool ends at once.
+static b3HullData* getConvex( const float* f, int* n )
+{
+	const float* g = f + *n;
+	int count = (int)g[0];
+	if ( count == 0 )
+	{
+		b3BoxHull* box = malloc( sizeof( b3BoxHull ) );
+		*box = b3MakeTransformedBoxHull( g[1], g[2], g[3], get7( g + 4 ) );
+		*n += 11;
+		return &box->base;
+	}
+	*n += 1 + 3 * count;
+	return b3CreateHull( (const b3Vec3*)( g + 1 ), count, B3_MAX_HULL_VERTICES );
+}
+
+static int putCapsule( float* f, int c )
+{
+	b3Vec3 half = c % 3 ? (b3Vec3){ randomRange( 0.1f, 1.5f ), 0.0f, 0.0f } : randomVector();
+	half = c % 11 == 10 ? b3MulSV( 0.001f, half ) : half;
+	b3Vec3 center = c % 2 ? b3MulSV( 0.1f, randomVector() ) : b3Vec3_zero;
+	put3( f, b3Sub( center, half ) );
+	put3( f + 3, b3Add( center, half ) );
+	f[6] = randomRange( 0.05f, 0.5f );
+	return 7;
+}
+
+static int putSphere( float* f, int c )
+{
+	put3( f, c % 4 ? b3MulSV( 0.1f, randomVector() ) : b3Vec3_zero );
+	f[3] = randomRange( 0.05f, 1.0f );
+	return 4;
+}
+
+// Returns a pose of B where the points of B are at a chosen distance from the
+// points of A. Some poses align the axes, so that the features tie.
+static b3Transform placeConvex( const b3Vec3* a, int countA, const b3Vec3* b, int countB, float radius, int c )
+{
+	static const float gaps[8] = { -0.3f, -0.05f, -0.005f, 0.0f, 0.01f, 0.019f, 0.021f, 0.2f };
+	b3Vec3 up = { c % 8 < 4 ? 0.0f : randomRange( -0.1f, 0.1f ), 1.0f, 0.0f };
+	b3Vec3 direction = c % 3 ? up : b3Normalize( randomVector() );
+	b3Vec3 axes[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+	b3Quat q = randomQuat();
+	switch ( c % 4 )
+	{
+		case 0: q = b3Quat_identity; break;
+		case 1: q = b3MakeQuatFromAxisAngle( axes[c / 4 % 3], 0.7853981634f * (float)( 1 + c / 12 % 2 ) ); break;
+		case 2: q = b3MakeQuatFromAxisAngle( randomUnit(), c % 8 == 2 ? randomRange( -0.004f, 0.004f ) : randomRange( -0.06f, 0.06f ) ); break;
+	}
+
+	b3DistanceInput input = { 0 };
+	input.proxyA = (b3ShapeProxy){ a, countA, 0.0f };
+	input.proxyB = (b3ShapeProxy){ b, countB, 0.0f };
+	input.transform = (b3Transform){ b3MulSV( 8.0f, direction ), q };
+	b3SimplexCache cache = { 0 };
+	b3DistanceOutput closest = b3ShapeDistance( &input, &cache, NULL, 0 );
+	// One pose in eight has B deep inside A.
+	float gap = c % 16 == 7 ? -0.9f : radius + gaps[randomBits() >> 29];
+	b3Vec3 side = c % 5 ? b3Vec3_zero : (b3Vec3){ randomRange( -0.5f, 0.5f ), 0.0f, randomRange( -0.5f, 0.5f ) };
+	input.transform.p = b3Add( b3MulAdd( input.transform.p, gap - closest.distance, closest.normal ), side );
+	return input.transform;
+}
+
+// Writes a pose and the poses after small motions.
+static int putMotion( float* f, b3Transform t, int count )
+{
+	static const float speeds[4] = { 0.0f, 0.001f, 0.01f, 0.1f };
+	for ( int i = 0; i < count; ++i )
+	{
+		put7( f + 7 * i, t );
+		float speed = speeds[randomBits() >> 30];
+		t.p = b3MulAdd( t.p, speed, randomVector() );
+		t.q = b3NormalizeQuat( b3MulQuat( t.q, b3MakeQuatFromAxisAngle( randomUnit(), speed ) ) );
+		if ( randomBits() >> 28 == 0 )
+		{
+			// A jump turns B over, so the cached features do not face each other.
+			t.q = b3MulQuat( t.q, (b3Quat){ { 1.0f, 0.0f, 0.0f }, 0.0f } );
+		}
+	}
+	return 7 * count;
+}
+
+static int putManifold( float* out, const b3LocalManifold* m )
+{
+	int n = 0;
+	out[n++] = (float)m->pointCount;
+	if ( m->pointCount > 0 )
+	{
+		n += put3( out + n, m->normal );
+	}
+	for ( int i = 0; i < m->pointCount; ++i )
+	{
+		n += put3( out + n, m->points[i].point );
+		out[n++] = m->points[i].separation;
+		n += putBits( out + n, b3MakeFeatureId( m->points[i].pair ) );
+	}
+	return n;
+}
+
+static int putAxis( float* out, b3SeparatingAxis axis )
+{
+	int n = put3( out, axis.normal );
+	out[n++] = axis.separation;
+	out[n++] = (float)axis.indexA;
+	out[n++] = (float)axis.indexB;
+	return n;
+}
+
+// Collides two hulls in each pose. A manual axis goes in the cache each time.
+static int collideHulls( float* out, const float* f )
+{
+	int k = 0, n = 0;
+	b3HullData* hullA = getConvex( f, &k );
+	b3HullData* hullB = getConvex( f, &k );
+	int manual = (int)f[k++];
+	b3SATCache cache = { 0 };
+	for ( int i = 0; i < 4; ++i )
+	{
+		if ( manual != 0 )
+		{
+			cache = (b3SATCache){ .type = (uint8_t)manual };
+		}
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideHulls( &m, 4, hullA, hullB, get7( f + k + 7 * i ), &cache );
+		n += putManifold( out + n, &m );
+		out[n++] = cache.separation;
+		out[n++] = (float)cache.type;
+		out[n++] = (float)cache.indexA;
+		out[n++] = (float)cache.indexB;
+		out[n++] = (float)cache.hit;
+	}
+	return n;
+}
+
+// Returns a triangle that looks up, in different sizes.
+static void makeTriangle( b3Vec3* v, int c )
+{
+	float size = c % 4 == 2 ? 8.0f : 1.0f;
+	v[0] = (b3Vec3){ -size, 0.0f, -size };
+	v[1] = (b3Vec3){ -size, 0.0f, size };
+	v[2] = (b3Vec3){ size, 0.0f, c % 4 == 3 ? -0.95f : -size };
+	if ( c % 4 == 1 )
+	{
+		for ( int i = 0; i < 3; ++i )
+		{
+			v[i] = b3Add( v[i], (b3Vec3){ randomRange( -0.5f, 0.5f ), randomRange( -0.2f, 0.2f ), randomRange( -0.5f, 0.5f ) } );
+		}
+	}
+}
+
+// Writes a triangle in the frame of a shape that moves.
+static int putTriangles( float* f, const b3Vec3* triangle, b3Transform t, int count )
+{
+	float motion[7 * 8];
+	putMotion( motion, t, count );
+	for ( int i = 0; i < 3 * count; ++i )
+	{
+		put3( f + 3 * i, b3InvTransformPoint( get7( motion + 7 * ( i / 3 ) ), triangle[i % 3] ) );
+	}
+	return 9 * count;
+}
+
+static int putTriangleManifold( float* out, const b3LocalManifold* m )
+{
+	int n = putManifold( out, m );
+	if ( m->pointCount > 0 )
+	{
+		out[n++] = (float)m->feature;
+	}
+	return n;
+}
+
+// Adds and removes pairs. Writes each answer and then the slots.
+static int pairSet( float* out, const float* f, int count )
+{
+	b3HashSet set = b3CreateSet( 1 );
+	int n = 0;
+	for ( int i = 0; i < count; i += 3 )
+	{
+		uint64_t key = b3ShapePairKey( (int)f[i + 1], (int)f[i + 2], 0 );
+		out[n++] = (float)( f[i] < 5.0f ? b3AddKey( &set, key ) : b3RemoveKey( &set, key ) );
+	}
+	out[n++] = (float)set.count;
+	for ( uint32_t i = 0; i < set.capacity; ++i )
+	{
+		n += putBits( out + n, set.items[i].key );
+	}
+	b3DestroySet( &set );
+	return n;
+}
+
+// Writes the lists of contacts of the bodies and of the solver sets.
+static int putContactLinks( float* out, b3World* world )
+{
+	int n = putLinks( out, world );
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		b3Body* body = world->bodies.data + i;
+		bool used = body->id != B3_NULL_INDEX;
+		out[n++] = used ? (float)body->headContactKey : 0.0f;
+		out[n++] = used ? (float)body->contactCount : 0.0f;
+	}
+	for ( int i = 0; i < world->contacts.count; ++i )
+	{
+		b3Contact* contact = world->contacts.data + i;
+		out[n++] = (float)contact->generation;
+		out[n++] = (float)contact->contactId;
+		if ( contact->contactId == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		out[n++] = (float)contact->setIndex;
+		out[n++] = (float)contact->localIndex;
+		out[n++] = (float)contact->shapeIdA;
+		out[n++] = (float)contact->shapeIdB;
+		out[n++] = (float)contact->encodedBodySimA;
+		out[n++] = (float)contact->encodedBodySimB;
+		n += putBits( out + n, contact->flags );
+		out[n++] = contact->rollingResistance;
+		for ( int j = 0; j < 2; ++j )
+		{
+			out[n++] = (float)contact->edges[j].bodyId;
+			out[n++] = (float)contact->edges[j].prevKey;
+			out[n++] = (float)contact->edges[j].nextKey;
+		}
+	}
+	for ( int i = 0; i < b3GetSolverSetCount( world ); ++i )
+	{
+		b3SolverSet* set = b3GetSolverSet( world, i );
+		out[n++] = (float)set->contactIndices.count;
+		for ( int j = 0; j < set->contactIndices.count; ++j )
+		{
+			out[n++] = (float)set->contactIndices.data[j];
+		}
+	}
+	out[n++] = (float)world->broadPhase.pairSet.count;
+	for ( int i = 0; i < world->contactEndEvents[0].count; ++i )
+	{
+		b3ContactEndTouchEvent* event = world->contactEndEvents[0].data + i;
+		n += putBits( out + n, b3StoreShapeId( event->shapeIdA ) );
+		n += putBits( out + n, b3StoreShapeId( event->shapeIdB ) );
+		out[n++] = (float)event->contactId.index1;
+		out[n++] = (float)event->contactId.generation;
+	}
+	return n;
+}
+
+static b3ShapeId createContactShape( b3BodyId bodyId, int kind, int pick )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.baseMaterial.rollingResistance = 0.01f * (float)( pick % 4 );
+	def.enableContactEvents = pick % 2 == 0;
+	def.enableHitEvents = pick % 5 == 0;
+	def.enablePreSolveEvents = pick % 6 == 0;
+	def.enableSpeculativeContact = pick % 7 != 0;
+	if ( kind == 0 )
+	{
+		b3Sphere sphere = { { 0.0f, 0.0f, 0.0f }, 0.5f };
+		return b3CreateSphereShape( bodyId, &def, &sphere );
+	}
+	if ( kind == 1 )
+	{
+		b3Capsule capsule = { { -1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f }, 0.25f };
+		return b3CreateCapsuleShape( bodyId, &def, &capsule );
+	}
+	b3BoxHull box = b3MakeBoxHull( 0.5f, 0.5f, 0.5f );
+	return b3CreateHullShape( bodyId, &def, &box.base );
+}
+
+// Creates and destroys bodies, shapes and contacts in a random order. Two
+// inputs select each operation and its target.
+static int contactLinks( float* out, const float* f, int count )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3BodyId bodies[128];
+	int bodyCount = 0;
+
+	for ( int i = 0; i < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 4 || bodyCount < 2 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = (b3BodyType)( pick % 3 );
+			def.isEnabled = pick % 11 != 0;
+			def.isAwake = pick % 5 > 1;
+			def.enableContactRecycling = pick % 13 != 0;
+			bodies[bodyCount] = b3CreateBody( worldId, &def );
+			createContactShape( bodies[bodyCount], pick / 7 % 3, pick );
+			bodyCount += 1;
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		if ( kind < 5 )
+		{
+			createContactShape( target, pick / 7 % 3, pick );
+		}
+		else if ( kind < 14 )
+		{
+			b3Shape* shapeA = world->shapes.data + pick % world->shapes.count;
+			b3Shape* shapeB = world->shapes.data + pick / 100 % world->shapes.count;
+			if ( shapeA->id == B3_NULL_INDEX || shapeB->id == B3_NULL_INDEX || shapeA->bodyId == shapeB->bodyId )
+			{
+				continue;
+			}
+			int setA = world->bodies.data[shapeA->bodyId].setIndex;
+			int setB = world->bodies.data[shapeB->bodyId].setIndex;
+			if ( setA == b3_disabledSet || setB == b3_disabledSet || ( setA == b3_staticSet && setB == b3_staticSet ) ||
+				 b3ContainsKey( &world->broadPhase.pairSet, b3ShapePairKey( shapeA->id, shapeB->id, 0 ) ) )
+			{
+				continue;
+			}
+			b3CreateContact( world, shapeA, shapeB, 0 );
+			b3Contact* contact = world->contacts.data + b3GetIdCapacity( &world->contactIdPool ) - 1;
+			if ( pick % 3 != 0 && contact->setIndex == b3_awakeSet )
+			{
+				contact->flags |= b3_contactTouchingFlag;
+			}
+		}
+		else if ( kind < 16 && world->contacts.count > 0 )
+		{
+			b3Contact* contact = world->contacts.data + pick % world->contacts.count;
+			if ( contact->contactId != B3_NULL_INDEX )
+			{
+				b3DestroyContact( world, contact, pick % 2 == 0 );
+			}
+		}
+		else if ( kind < 17 )
+		{
+			b3WakeBody( world, world->bodies.data + target.index1 - 1 );
+		}
+		else if ( kind < 18 )
+		{
+			b3ShapeId shapes[32];
+			int shapeCount = b3Body_GetShapes( target, shapes, 32 );
+			if ( shapeCount > 0 )
+			{
+				b3DestroyShape( shapes[pick / 7 % shapeCount], true );
+			}
+		}
+		else
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+
+	int n = putContactLinks( out, world );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Writes the geometry of a sphere, a capsule or a hull.
+static int putGeometry( float* f, int kind, int c )
+{
+	f[0] = (float)kind;
+	return 1 + ( kind == 0 ? putSphere( f + 1, c ) : kind == 1 ? putCapsule( f + 1, c ) : putConvex( f + 1, c ) );
+}
+
+typedef struct Geometry
+{
+	int kind;
+	b3Sphere sphere;
+	b3Capsule capsule;
+	b3HullData* hull;
+	b3SurfaceMaterial material;
+} Geometry;
+
+static Geometry getGeometry( const float* f, int* k )
+{
+	Geometry g = { .kind = (int)f[( *k )++], .material = b3DefaultSurfaceMaterial() };
+	if ( g.kind == 0 )
+	{
+		g.sphere = getSphere( f + *k );
+		*k += 4;
+	}
+	else if ( g.kind == 1 )
+	{
+		g.capsule = getCapsule( f + *k );
+		*k += 7;
+	}
+	else
+	{
+		g.hull = getConvex( f, k );
+	}
+	return g;
+}
+
+static const b3Vec3* geometryPoints( const Geometry* g, int* count, float* radius )
+{
+	*count = g->kind == 0 ? 1 : g->kind == 1 ? 2 : g->hull->vertexCount;
+	*radius = g->kind == 0 ? g->sphere.radius : g->kind == 1 ? g->capsule.radius : 0.0f;
+	return g->kind == 0 ? &g->sphere.center : g->kind == 1 ? &g->capsule.center1 : b3GetHullPoints( g->hull );
+}
+
+static b3ShapeId createGeometry( b3BodyId bodyId, const b3ShapeDef* def, const Geometry* g )
+{
+	return g->kind == 0	  ? b3CreateSphereShape( bodyId, def, &g->sphere )
+		   : g->kind == 1 ? b3CreateCapsuleShape( bodyId, def, &g->capsule )
+						  : b3CreateHullShape( bodyId, def, g->hull );
+}
+
+static float s_preSolve[6];
+
+static bool preSolve( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)shapeIdA;
+	(void)shapeIdB;
+	(void)context;
+	put3( s_preSolve, point );
+	put3( s_preSolve + 3, normal );
+	return point.x < 0.25f;
+}
+
+static int putContact( float* out, const b3Contact* contact )
+{
+	int n = putBits( out, contact->flags );
+	out[n++] = contact->friction;
+	out[n++] = contact->restitution;
+	out[n++] = contact->rollingResistance;
+	n += put3( out + n, contact->tangentVelocity );
+	out[n++] = (float)contact->manifoldCount;
+	for ( int i = 0; i < contact->manifoldCount; ++i )
+	{
+		const b3Manifold* m = contact->manifolds + i;
+		n += put3( out + n, m->normal );
+		out[n++] = m->twistImpulse;
+		n += put3( out + n, m->frictionImpulse );
+		n += put3( out + n, m->rollingImpulse );
+		out[n++] = (float)m->pointCount;
+		for ( int j = 0; j < m->pointCount; ++j )
+		{
+			const b3ManifoldPoint* p = m->points + j;
+			n += put3( out + n, p->anchorA );
+			n += put3( out + n, p->anchorB );
+			out[n++] = p->separation;
+			out[n++] = p->normalImpulse;
+			out[n++] = p->totalNormalImpulse;
+			out[n++] = p->normalVelocity;
+			n += putBits( out + n, p->featureId );
+			out[n++] = (float)p->persisted;
+		}
+	}
+	return n;
+}
+
+static void moveSim( b3BodySim* sim, b3Transform transform )
+{
+	sim->transform = transform;
+	sim->center = b3TransformWorldPoint( transform, sim->localCenter );
+}
+
+// Updates a contact at four poses. After each update it writes impulses, moves
+// body B a little and recycles the contact.
+static int updateContact( float* out, const float* f )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+
+	int k = 0;
+	int options = (int)f[k++];
+	if ( options & 1 )
+	{
+		b3World_SetPreSolveCallback( worldId, preSolve, NULL );
+	}
+	b3BodyId bodies[2];
+	b3ShapeId shapes[2];
+	for ( int i = 0; i < 2; ++i )
+	{
+		Geometry g = getGeometry( f, &k );
+		b3BodyDef bodyDef = b3DefaultBodyDef();
+		bodyDef.type = i == 0 && ( options & 2 ) ? b3_staticBody : b3_dynamicBody;
+		bodies[i] = b3CreateBody( worldId, &bodyDef );
+		b3ShapeDef def = b3DefaultShapeDef();
+		def.baseMaterial.friction = f[k++];
+		def.baseMaterial.restitution = f[k++];
+		def.baseMaterial.rollingResistance = f[k++];
+		def.baseMaterial.tangentVelocity = get3( f + k );
+		k += 3;
+		def.enableHitEvents = ( options & 4 ) != 0;
+		def.enablePreSolveEvents = ( options & 8 ) == 0;
+		b3SurfaceMaterial materials[2] = { def.baseMaterial, b3DefaultSurfaceMaterial() };
+		if ( options & 16 )
+		{
+			// A convex shape uses the first one.
+			def.materials = materials;
+			def.materialCount = 2;
+			def.baseMaterial.friction = 9.0f;
+		}
+		shapes[i] = createGeometry( bodies[i], &def, &g );
+	}
+	b3CreateContact( world, world->shapes.data + shapes[1].index1 - 1, world->shapes.data + shapes[0].index1 - 1, 0 );
+	b3Contact* contact = world->contacts.data;
+	b3Transform poseA = get7( f + k );
+	k += 7;
+
+	int n = 0;
+	for ( int i = 0; i < 4; ++i )
+	{
+		b3BodySim* sims[2];
+		for ( int j = 0; j < 2; ++j )
+		{
+			sims[j] = b3GetBodySim( world, world->bodies.data + bodies[j].index1 - 1 );
+		}
+		moveSim( sims[0], poseA );
+		moveSim( sims[1], b3MulTransforms( poseA, get7( f + k + 7 * i ) ) );
+
+		if ( i == 2 )
+		{
+			for ( int j = 0; j < 2; ++j )
+			{
+				b3Shape* shape = world->shapes.data + j;
+				shape->flags &= ~b3_enableHitEvents;
+				b3SurfaceMaterial* material = b3GetShapeMaterials( shape );
+				material->rollingResistance = 0.0f;
+			}
+		}
+
+		int a = contact->edges[0].bodyId, b = contact->edges[1].bodyId;
+		contact->flags |= b3_relativeTransformValid;
+		contact->cachedRotationA = sims[a]->transform.q;
+		contact->cachedRotationB = sims[b]->transform.q;
+		memset( s_preSolve, 0, sizeof( s_preSolve ) );
+		out[n++] = (float)b3UpdateContact( world, 0, contact, world->shapes.data + contact->shapeIdA, sims[a]->localCenter,
+										   &sims[a]->transform, world->shapes.data + contact->shapeIdB, sims[b]->localCenter,
+										   &sims[b]->transform, false, &world->taskContexts.data[0].arena );
+		memcpy( out + n, s_preSolve, sizeof( s_preSolve ) );
+		n += 6 + putContact( out + n + 6, contact );
+
+		for ( int j = 0; j < contact->manifoldCount; ++j )
+		{
+			b3Manifold* m = contact->manifolds;
+			m->twistImpulse = 0.5f + (float)i;
+			m->frictionImpulse = (b3Vec3){ 1.0f, 2.0f, (float)i };
+			m->rollingImpulse = (b3Vec3){ 3.0f, (float)i, 4.0f };
+			for ( int p = 0; p < m->pointCount; ++p )
+			{
+				m->points[p].baseSeparation = m->points[p].separation;
+				m->points[p].normalImpulse = (float)( 10 * i + p + 1 );
+				m->points[p].totalNormalImpulse = 7.0f;
+				m->points[p].normalVelocity = -2.0f;
+			}
+		}
+		b3Transform moved = sims[1]->transform;
+		moved.p = b3Add( moved.p, get3( f + k + 28 ) );
+		moved.q = b3MulQuat( get4( f + k + 31 ), moved.q );
+		moveSim( sims[1], moved );
+		for ( int j = 0; j < 2; ++j )
+		{
+			b3PrepareRecycledContact( contact, b3GetSolverSet( world, b3_awakeSet )->bodySims.data,
+									  b3GetSolverSet( world, b3_staticSet )->bodySims.data );
+			// The first call does nothing, because the flag is not set.
+			if ( j == 1 )
+			{
+				n += putContact( out + n, contact );
+			}
+			else if ( contact->manifoldCount > 0 )
+			{
+				out[n++] = contact->manifolds[0].points[0].separation;
+			}
+			contact->flags |= b3_simRecycled;
+		}
+		for ( int p = 0; p < 4 && contact->manifoldCount > 0; ++p )
+		{
+			contact->manifolds[0].points[p].normalVelocity = -2.0f;
+		}
+		contact->flags &= ~b3_simRecycled;
+	}
+	b3DestroyWorld( worldId );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
 		printf( "fn %s %d\n", NAME, COUNT );                                                                           \
 		for ( int c = 0; c < COUNT; ++c )                                                                              \
 		{                                                                                                              \
-			float in[256] = { 0 }, out[512] = { 0 };                                                                    \
+			float in[256] = { 0 }, out[2048] = { 0 };                                                                   \
 			s_degenerate = c == 0;                                                    \
 			int inCount = fill( in, KINDS );                                                                           \
 			int outCount = 1;                                                                                          \
@@ -1300,5 +2139,464 @@ int main( void )
 		}
 		outCount = worldSteps( out, in );
 	} );
+
+	CASES( "shapeDistance", 400, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		if ( c % 20 == 7 )
+		{
+			// A segment that goes exactly through a point.
+			float cross[] = { 2, 0, -1, 0, 0, 1, 0, 0, 1, 0.1f, 0, 0, 0 };
+			memcpy( in, cross, sizeof( cross ) );
+			inCount = 13;
+		}
+		float gap = c % 7 == 0 ? randomRange( -0.5f, 0.0f ) : c % 7 == 1 ? 0.001f : randomRange( 0.0f, 3.0f );
+		b3Transform xf = c % 11 == 3 || c % 20 == 7 ? b3Transform_identity : placeProxy( in, gap );
+		inCount += put7( in + inCount, xf );
+		in[inCount++] = (float)( c % 2 );
+		xf.p = b3MulAdd( xf.p, c % 5 == 0 ? 1.0f : 0.02f, randomVector() );
+		xf.q = b3IntegrateRotation( xf.q, b3MulSV( c % 5 == 1 ? 0.5f : c % 5 == 2 ? 5.0f : 0.02f, randomVector() ) );
+		inCount += put7( in + inCount, xf );
+		outCount = shapeDistance( out, in );
+	} );
+	CASES( "shapeCast", 400, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		int n = 0;
+		b3ShapeCastPairInput input = { 0 };
+		input.proxyA = getProxy( in, &n );
+		input.proxyB = getProxy( in, &n );
+		float radii = input.proxyA.radius + input.proxyB.radius;
+		float gap = c % 4 == 0 ? randomRange( 0.0f, 0.02f ) : c % 4 == 1 ? radii + randomRange( -0.02f, 0.02f ) : radii + 2.0f;
+		input.transform = placeProxy( in, gap );
+		input.translationB = b3Add( b3MulSV( c % 9 == 4 ? 0.3f : -1.5f, input.transform.p ), randomVector() );
+		if ( c % 8 == 0 )
+		{
+			input.translationB = b3MulSV( 0.005f, input.translationB );
+		}
+		input.maxFraction = c % 3 == 2 ? randomRange( 0.0f, 1.0f ) : 1.0f;
+		input.canEncroach = c % 5 < 3;
+		inCount += put7( in + inCount, input.transform );
+		inCount += put3( in + inCount, input.translationB );
+		in[inCount++] = input.maxFraction;
+		in[inCount++] = (float)input.canEncroach;
+		outCount = putCastSteps( out, b3ShapeCast( &input ) );
+	} );
+	CASES( "timeOfImpact", 600, "", {
+		inCount = putProxy( in, c );
+		inCount += putProxy( in + inCount, c / 6 );
+		float gap = c % 10 == 0 ? randomRange( -0.3f, 0.01f ) : c % 10 == 1 ? randomRange( 0.0f, 0.6f ) : randomRange( 0.5f, 3.0f );
+		b3Transform xf = placeProxy( in, gap );
+		b3Transform world = { b3MulSV( c % 3 ? 10.0f : 1000.0f, randomVector() ), randomQuat() };
+		float angle = c % 4 == 0 ? 0.0f : c % 4 == 1 ? randomRange( -3.0f, 3.0f ) : randomRange( -0.7f, 0.7f );
+		b3Vec3 d = b3RotateVector( world.q, b3MulSV( randomRange( -0.5f, -2.0f ), xf.p ) );
+		d = b3Add( d, b3MulSV( 0.3f, randomVector() ) );
+		b3Vec3 center = c % 2 ? b3MulSV( 0.3f, randomVector() ) : b3Vec3_zero;
+		inCount += putSweep( in + inCount, world, center, b3MulSV( c % 5 ? 0.0f : 1.0f, randomVector() ), c % 3 ? 0.0f : angle );
+		inCount += putSweep( in + inCount, b3MulTransforms( world, xf ), center, d, angle );
+		in[inCount++] = c % 6 == 5 ? randomRange( 0.1f, 1.0f ) : 1.0f;
+
+		int n = 0;
+		b3TOIInput input = { 0 };
+		input.proxyA = getProxy( in, &n );
+		input.proxyB = getProxy( in, &n );
+		input.sweepA = getSweep( in + n );
+		input.sweepB = getSweep( in + n + 17 );
+		input.maxFraction = in[n + 34];
+		b3TOIOutput r = b3TimeOfImpact( &input );
+		out[0] = (float)r.state;
+		put3( out + 1, r.point );
+		put3( out + 4, r.normal );
+		out[7] = r.fraction;
+		out[8] = r.distance;
+		out[9] = (float)r.distanceIterations;
+		out[10] = (float)r.pushBackIterations;
+		out[11] = (float)r.rootIterations;
+		outCount = 12 + put7( out + 12, b3GetSweepTransform( &input.sweepB, 0.3f ) );
+	} );
+	CASES( "shapeQueries", 120, "", {
+		b3Capsule capsule = { randomVector(), randomVector(), randomRange( 0.05f, 0.5f ) };
+		b3Vec3 half = { randomRange( 0.2f, 1.0f ), randomRange( 0.2f, 1.0f ), randomRange( 0.2f, 1.0f ) };
+		b3Sphere sphere = { capsule.center1, capsule.radius };
+		b3BoxHull box = b3MakeBoxHull( half.x, half.y, half.z );
+		inCount = putProxy( in, c );
+		inCount += put7( in + inCount, ( b3Transform ){ b3MulSV( c % 2 ? 0.5f : 1.0f, randomVector() ), randomQuat() } );
+		inCount += put3( in + inCount, capsule.center1 );
+		inCount += put3( in + inCount, capsule.center2 );
+		in[inCount++] = capsule.radius;
+		inCount += put3( in + inCount, half );
+		inCount += put3( in + inCount, b3MulSV( -3.0f, randomVector() ) );
+
+		int n = 0;
+		b3ShapeProxy proxy = getProxy( in, &n );
+		b3Transform xf = get7( in + n );
+		b3ShapeCastInput input = { proxy, get3( in + n + 17 ), 1.0f, c % 3 == 0 };
+		in[inCount++] = (float)input.canEncroach;
+		out[0] = (float)b3OverlapSphere( &sphere, xf, &proxy );
+		out[1] = (float)b3OverlapCapsule( &capsule, xf, &proxy );
+		out[2] = (float)b3OverlapHull( &box.base, xf, &proxy );
+		outCount = 3 + putCastSteps( out + 3, b3ShapeCastSphere( &sphere, &input ) );
+		outCount += putCastSteps( out + outCount, b3ShapeCastCapsule( &capsule, &input ) );
+		outCount += putCastSteps( out + outCount, b3ShapeCastHull( &box.base, &input ) );
+		b3PlaneResult plane = { 0 };
+		int planeCount = b3CollideMoverAndHull( &plane, &box.base, &capsule );
+		outCount += putPlaneResult( out + outCount, planeCount, plane );
+	} );
+	CASES( "closestPointOnTriangle", 200, c % 2 ? "gggg" : "vvvv", {
+		b3TrianglePoint r = b3ClosestPointOnTriangle( get3( in ), get3( in + 3 ), get3( in + 6 ), get3( in + 9 ) );
+		outCount = put3( out, r.point );
+		out[outCount++] = (float)r.feature;
+	} );
+
+	CASES( "solveSimplex", 300, "", {
+		in[0] = (float)( 2 + c % 3 );
+		inCount = 1;
+		b3Vec3 center = b3MulSV( 0.5f, randomVector() );
+		for ( int i = 0; i < (int)in[0]; ++i )
+		{
+			b3Vec3 w = c % 4 == 0 ? gridPoint() : b3Add( center, randomVector() );
+			w.z = c % 8 == 0 ? 0.0f : w.z;
+			inCount += put3( in + inCount, w );
+		}
+		outCount = solveSimplex( out, in );
+	} );
+	CASES( "separation", 240, "", {
+		// A box against a box, or against a cloud, with any three vertices.
+		inCount = putProxy( in, 3 );
+		inCount += putProxy( in + inCount, c % 2 ? 3 : 5 );
+		b3Transform xf = { b3MulSV( 3.0f, randomVector() ), c % 8 == 5 ? b3Quat_identity : randomQuat() };
+		float angle = c % 8 == 5 ? 0.0f : c % 3 ? 0.2f : 2.5f;
+		inCount += putSweep( in + inCount, b3Transform_identity, b3Vec3_zero, randomVector(), angle );
+		inCount += putSweep( in + inCount, xf, b3Vec3_zero, randomVector(), angle );
+		int count = 1 + c % 5 / 2;
+		in[inCount] = (float)count;
+		for ( int side = 0; side < 2; ++side )
+		{
+			// The edges or the faces of a box, then the same vertex twice.
+			int sets[6][3] = { { 0, 1, 2 }, { 4, 6, 5 }, { 1, 1, 3 }, { 2, 6, 2 }, { 7, 3, 3 }, { 5, 4, 1 } };
+			int set = ( c / 5 + 5 * side ) % 6;
+			if ( count == 3 && side == 1 && set < 2 && c % 4 == 0 )
+			{
+				set = 4;
+			}
+			for ( int i = 0; i < 3; ++i )
+			{
+				in[inCount + 1 + 3 * side + i] = (float)sets[set][i];
+			}
+		}
+		inCount += 7;
+		inCount += put3( in + inCount, randomUnit() );
+		in[inCount++] = randomRange( 0.0f, 1.0f );
+		outCount = separation( out, in );
+	} );
+
+	CASES( "findIncidentFace", 200, "", {
+		// Grid normals tie the edges and the faces.
+		inCount = put3( in, c % 2 ? randomUnit() : b3Normalize( gridPoint() ) );
+		int count = putCloud( in + 3, c );
+		b3HullData* hull = createCloudHull( in + 3, count );
+		inCount += count;
+		if ( hull != NULL )
+		{
+			outCount = hull->vertexCount;
+			for ( int i = 0; i < outCount; ++i )
+			{
+				out[i] = (float)b3FindIncidentFace( hull, get3( in ), i );
+			}
+		}
+	} );
+	CASES( "clipPolygon", 300, "", {
+		// Some planes go through the vertices of a polygon on the grid.
+		int count = 3 + c % 9;
+		float size = c % 3 ? 2.0f : 3.0f;
+		for ( int i = 0; i < 4; ++i )
+		{
+			b3Vec3 normal = { randomRange( -1, 1 ), i == 0 ? 1.0f : 0.0f, randomRange( -1, 1 ) };
+			b3Vec3 axes[4] = { { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 0, -1 } };
+			bool grid = c % 3 == 0 && i > 0;
+			inCount += putPlane( in + inCount, (b3Plane){ grid ? axes[randomBits() >> 30] : b3Normalize( normal ),
+														  grid ? (float)( randomBits() >> 31 ) : randomRange( -0.2f, 1.5f ) } );
+		}
+		in[inCount++] = (float)count;
+		for ( int i = 0; i < count; ++i )
+		{
+			b3CosSin cs = b3ComputeCosSin( 6.2831853f * (float)i / (float)count );
+			b3Vec3 p = { size * cs.cosine, randomRange( -0.1f, 0.1f ), size * cs.sine };
+			if ( c % 3 == 0 )
+			{
+				p.x = (float)(int)p.x;
+				p.z = (float)(int)p.z;
+			}
+			inCount += put3( in + inCount, p );
+		}
+		outCount = clipPolygon( out, in );
+	} );
+
+	CASES( "collideSpheres", 100, "", {
+		inCount = putSphere( in, c );
+		inCount += putSphere( in + 4, c / 4 );
+		b3Sphere a = getSphere( in );
+		b3Sphere b = getSphere( in + 4 );
+		// The first case has both centers at the same place.
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center, 1, &b.center, 1, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideSpheres( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideCapsuleAndSphere", 100, "", {
+		inCount = putCapsule( in, c );
+		inCount += putSphere( in + 7, c );
+		b3Capsule a = getCapsule( in );
+		b3Sphere b = getSphere( in + 7 );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center1, 2, &b.center, 1, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideCapsuleAndSphere( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideCapsules", 300, "", {
+		inCount = putCapsule( in, c );
+		inCount += putCapsule( in + 7, c / 3 );
+		b3Capsule a = getCapsule( in );
+		b3Capsule b = getCapsule( in + 7 );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center1, 2, &b.center1, 2, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideCapsules( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideHullAndSphere", 150, "", {
+		inCount = putConvex( in, c );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		inCount += putSphere( in + k, c );
+		b3Sphere b = getSphere( in + k );
+		// The center of some spheres is at the same distance to two faces.
+		b3Transform t = c % 12 == 0 ? b3Transform_identity
+									: placeConvex( b3GetHullPoints( a ), a->vertexCount, &b.center, 1, b.radius, c );
+		inCount += putMotion( in + inCount, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideHullAndSphere( &m, 4, a, &b, get7( in + k + 4 + 7 * i ), &cache );
+			outCount += putManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "collideHullAndCapsule", 600, "", {
+		inCount = putConvex( in, c / 4 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		inCount += putCapsule( in + k, c );
+		b3Capsule b = getCapsule( in + k );
+		// Half of the segments start inside the hull.
+		float radius = c % 8 < 4 ? b.radius : 0.0f;
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, &b.center1, 2, radius, c );
+		if ( c == 1 )
+		{
+			// The ends of the segment are over the edges of the face.
+			inCount = k + 7;
+			b = (b3Capsule){ { -in[1], 0.0f, 0.0f }, { in[1], 0.0f, 0.0f }, 0.25f };
+			put3( in + k, b.center1 );
+			put3( in + k + 3, b.center2 );
+			in[k + 6] = b.radius;
+			t = (b3Transform){ { 0.0f, in[2] + 0.2f, 0.0f }, b3Quat_identity };
+		}
+		inCount += putMotion( in + inCount, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideHullAndCapsule( &m, 4, a, &b, get7( in + k + 7 + 7 * i ), &cache );
+			outCount += putManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "separatingAxis", 300, "", {
+		inCount = putConvex( in, c );
+		inCount += putConvex( in + inCount, c / 6 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		b3HullData* b = getConvex( in, &k );
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += put7( in + inCount, t );
+		outCount = 0;
+		for ( int i = 0; i < 2; ++i )
+		{
+			b3AxisQuery q = b3ComputeSeparatingAxis( a, b, t, i == 1 );
+			outCount += putAxis( out + outCount, q.faceA );
+			outCount += putAxis( out + outCount, q.faceB );
+			outCount += putAxis( out + outCount, q.edge );
+			out[outCount++] = (float)q.separatedFeature;
+		}
+	} );
+	CASES( "collideHulls", 900, "", {
+		inCount = putConvex( in, c );
+		inCount += putConvex( in + inCount, c / 6 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		b3HullData* b = getConvex( in, &k );
+		in[inCount++] = c % 10 < 7 ? 0.0f : (float)( b3_manualFaceAxisA + c % 10 - 7 );
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += putMotion( in + inCount, t, 4 );
+		outCount = collideHulls( out, in );
+	} );
+
+	CASES( "collideTriangleAndSphere", 200, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c );
+		inCount = putSphere( in, c );
+		b3Sphere b = getSphere( in );
+		b3Transform t = placeConvex( triangle, 3, &b.center, 1, b.radius, c );
+		if ( c == 0 )
+		{
+			// The center is on the triangle.
+			t = (b3Transform){ b3MulSV( 0.5f, b3Add( triangle[0], triangle[2] ) ), b3Quat_identity };
+		}
+		inCount += putTriangles( in + inCount, triangle, t, 1 );
+		for ( int i = 0; i < 3; ++i )
+		{
+			triangle[i] = get3( in + 4 + 3 * i );
+		}
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideTriangleAndSphere( &m, 4, triangle, &b );
+		outCount = putTriangleManifold( out, &m );
+	} );
+	CASES( "collideTriangleAndCapsule", 900, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c / 3 );
+		inCount = putCapsule( in, c );
+		b3Capsule b = getCapsule( in );
+		// Some segments start through the triangle.
+		float radius = c % 8 < 4 ? b.radius : 0.0f;
+		b3Transform t = placeConvex( triangle, 3, &b.center1, 2, radius, c / 2 );
+		if ( c % 7 == 0 )
+		{
+			t = (b3Transform){ { randomRange( -1, 1 ), randomRange( 0.0f, 0.2f ), randomRange( -1, 0.5f ) }, randomQuat() };
+		}
+		if ( c == 1 )
+		{
+			// Both ends are over the edges of the triangle.
+			b = (b3Capsule){ { -0.5f, 0.0f, 0.0f }, { 0.5f, 0.0f, 0.0f }, 0.25f };
+			put3( in, b.center1 );
+			put3( in + 3, b.center2 );
+			in[6] = b.radius;
+			t = (b3Transform){ { -0.5f, 0.2f, 0.0f }, b3Quat_identity };
+		}
+		inCount += putTriangles( in + inCount, triangle, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			for ( int j = 0; j < 3; ++j )
+			{
+				triangle[j] = get3( in + 7 + 9 * i + 3 * j );
+			}
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideTriangleAndCapsule( &m, 4, triangle, &b, &cache );
+			outCount += putTriangleManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "collideTriangleAndHull", 1200, "", {
+		b3Vec3 triangle[3];
+		makeTriangle( triangle, c / 6 );
+		inCount = putConvex( in, c );
+		int k = 0;
+		b3HullData* b = getConvex( in, &k );
+		int manual = c % 10 < 7 ? 0 : b3_manualFaceAxisA + c % 10 - 7;
+		bool speculative = c % 4 != 1;
+		in[inCount++] = (float)manual;
+		in[inCount++] = (float)speculative;
+		b3Transform t = placeConvex( triangle, 3, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += putTriangles( in + inCount, triangle, t, 4 );
+		b3SATCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 4; ++i )
+		{
+			for ( int j = 0; j < 3; ++j )
+			{
+				triangle[j] = get3( in + k + 2 + 9 * i + 3 * j );
+			}
+			if ( manual != 0 )
+			{
+				cache = (b3SATCache){ .type = (uint8_t)manual };
+			}
+			b3LocalManifoldPoint points[64] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideTriangleAndHull( &m, 64, triangle[0], triangle[1], triangle[2], b, &cache, speculative );
+			outCount += putTriangleManifold( out + outCount, &m );
+			out[outCount++] = cache.separation;
+			out[outCount++] = (float)cache.type;
+			out[outCount++] = (float)cache.indexA;
+			out[outCount++] = (float)cache.indexB;
+			// The reference also counts a manual axis as a hit.
+			out[outCount++] = manual != 0 ? 0.0f : (float)cache.hit;
+		}
+	} );
+
+	CASES( "pairSet", 24, "", {
+		inCount = c == 0 ? 3 : 240;
+		int range = 4 + 2 * c;
+		for ( int i = 0; i < inCount; i += 3 )
+		{
+			in[i] = (float)( ( randomBits() >> 8 ) % ( c % 2 ? 8 : 10 ) );
+			int a = (int)( ( randomBits() >> 8 ) % range );
+			in[i + 1] = (float)a;
+			in[i + 2] = (float)( ( a + 1 + ( randomBits() >> 8 ) % ( range - 1 ) ) % range );
+		}
+		outCount = pairSet( out, in, inCount );
+	} );
+	CASES( "contactLinks", 120, "", {
+		inCount = ( 60 + 2 * c ) & ~1;
+		inCount = inCount > 256 ? 256 : inCount;
+		for ( int i = 0; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < 16 ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 100000 );
+		}
+		outCount = contactLinks( out, in, inCount );
+	} );
+	CASES( "updateContact", 360, "", {
+		static const int kinds[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 2, 0 }, { 2, 1 }, { 2, 2 } };
+		Geometry g[2];
+		int k1 = 0;
+		in[inCount++] = (float)( ( c / 6 ) % 32 );
+		for ( int i = 0; i < 2; ++i )
+		{
+			inCount += putGeometry( in + inCount, kinds[c % 6][i], i == 0 ? c / 6 : c / 36 );
+			int k = i == 0 ? 1 : k1;
+			g[i] = getGeometry( in, &k );
+			in[inCount++] = randomRange( 0.0f, 1.0f );
+			in[inCount++] = randomRange( 0.0f, 1.0f );
+			in[inCount++] = ( c / 6 + i ) % 3 == 0 ? randomRange( 0.0f, 0.5f ) : 0.0f;
+			inCount += put3( in + inCount, c % 5 ? b3Vec3_zero : randomVector() );
+			k1 = inCount;
+		}
+		inCount += put7( in + inCount, c < 12 ? b3Transform_identity : (b3Transform){ randomVector(), randomQuat() } );
+		int countA;
+		int countB;
+		float radiusA;
+		float radiusB;
+		const b3Vec3* pointsA = geometryPoints( g + 0, &countA, &radiusA );
+		const b3Vec3* pointsB = geometryPoints( g + 1, &countB, &radiusB );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( pointsA, countA, pointsB, countB, radiusA + radiusB, c / 6 );
+		inCount += putMotion( in + inCount, t, 4 );
+		inCount += put3( in + inCount, b3MulSV( 0.01f, randomUnit() ) );
+		inCount += put4( in + inCount, b3MakeQuatFromAxisAngle( randomUnit(), 0.02f ) );
+		outCount = updateContact( out, in );
+	} );
+
 	return 0;
 }

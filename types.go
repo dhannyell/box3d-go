@@ -27,6 +27,14 @@ type FrictionCallback func(frictionA float32, userMaterialIdA uint64, frictionB 
 // application.
 type RestitutionCallback func(restitutionA float32, userMaterialIdA uint64, restitutionB float32, userMaterialIdB uint64) float32
 
+// PreSolveCallback can turn off a contact for one step, for example to let a
+// body pass through a platform from below. It returns false to turn it off. The
+// normal points from shape A to shape B.
+//
+// It runs during a step, so it must not change the world. It must also be safe
+// to call from several goroutines.
+type PreSolveCallback func(shapeIdA, shapeIdB ShapeId, point Pos, normal Vec3) bool
+
 // Capacity is the expected size of a world. It is optional. A large world
 // that sets it does not copy memory while it grows.
 type Capacity struct {
@@ -251,6 +259,28 @@ type BodyMoveEvent struct {
 // the next step.
 type BodyEvents struct {
 	MoveEvents []BodyMoveEvent
+}
+
+// ContactEndTouchEvent reports that two shapes stopped touching. A shape or
+// the contact can be gone, so check the ids with IsValid.
+type ContactEndTouchEvent struct {
+	ShapeIdA  ShapeId
+	ShapeIdB  ShapeId
+	ContactId ContactId
+}
+
+// ContactData describes the contact between two shapes.
+type ContactData struct {
+	// ContactId can follow the contact from one step to the next. Check it
+	// with IsValid first, because the contact can end.
+	ContactId ContactId
+
+	ShapeIdA ShapeId
+	ShapeIdB ShapeId
+
+	// Manifolds is empty when the shapes do not touch. Do not change it. It is
+	// valid until the next call that changes the world.
+	Manifolds []Manifold
 }
 
 // Filter selects which shapes collide. Two shapes collide when the mask of

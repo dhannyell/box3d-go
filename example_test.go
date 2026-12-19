@@ -26,6 +26,21 @@ func Example() {
 	// Output: 200 kg at {0 4 0}
 }
 
+// Measure the gap between two balls. The pose of B is relative to A.
+func ExampleShapeDistance() {
+	ball := b3.ShapeProxy{Points: []b3.Vec3{{}}, Radius: 0.5}
+
+	result := b3.ShapeDistance(&b3.DistanceInput{
+		ProxyA:    ball,
+		ProxyB:    ball,
+		Transform: b3.Transform{P: b3.Vec3{X: 3}, Q: b3.QuatIdentity()},
+		UseRadii:  true,
+	}, nil, nil)
+
+	fmt.Printf("gap %v m, from %v to %v\n", result.Distance, result.PointA, result.PointB)
+	// Output: gap 2 m, from {0.5 0 0} to {2.5 0 0}
+}
+
 // Step the world with the same time step every time, then read the bodies.
 func ExampleWorldId_Step() {
 	worldDef := b3.DefaultWorldDef()
@@ -46,4 +61,25 @@ func ExampleWorldId_Step() {
 
 	fmt.Printf("after 1 second: height %.1f m, speed %.1f m/s\n", ball.GetPosition().Y, ball.GetLinearVelocity().Y)
 	// Output: after 1 second: height 5.0 m, speed -10.0 m/s
+}
+
+// Put a crate on another one. The pose of the top crate is relative to the
+// bottom one, and they overlap by 1 cm.
+func ExampleCollideHulls() {
+	crate := b3.MakeCubeHull(0.5)
+	pose := b3.Transform{P: b3.Vec3{Y: 0.99}, Q: b3.QuatIdentity()}
+
+	var cache b3.SATCache
+	contact := b3.CollideHulls(crate, crate, pose, &cache)
+
+	fmt.Printf("%d points, normal %.0f up\n", contact.PointCount, contact.Normal.Y)
+	for _, p := range contact.Points[:contact.PointCount] {
+		fmt.Printf("%.1f m, %.1f m: depth %.2f m\n", p.Point.X, p.Point.Z, -p.Separation)
+	}
+	// Output:
+	// 4 points, normal 1 up
+	// 0.5 m, 0.5 m: depth 0.01 m
+	// 0.5 m, -0.5 m: depth 0.01 m
+	// -0.5 m, -0.5 m: depth 0.01 m
+	// -0.5 m, 0.5 m: depth 0.01 m
 }

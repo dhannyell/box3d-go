@@ -38,6 +38,9 @@ type HullData struct {
 	faces    []HullFace
 	planes   []Plane
 
+	// edgeCosines holds the cosine between the two faces of each full edge.
+	edgeCosines []float32
+
 	aabb           AABB
 	surfaceArea    float32
 	volume         float32
@@ -1134,7 +1137,17 @@ func (b *hullBuilder) hullData() *HullData {
 		}
 		h.vertices[edge.origin.finalIndex].Edge = uint8(i)
 	}
+	h.updateEdgeCosines()
 	return h
+}
+
+func (h *HullData) updateEdgeCosines() {
+	h.edgeCosines = make([]float32, len(h.edges)/2)
+	for i := range h.edgeCosines {
+		normal1 := h.planes[h.edges[2*i].Face].Normal
+		normal2 := h.planes[h.edges[2*i+1].Face].Normal
+		h.edgeCosines[i] = normal1.Dot(normal2)
+	}
 }
 
 func (h *HullData) updateBounds() {
@@ -1352,6 +1365,7 @@ func CloneAndTransformHull(original *HullData, transform Transform, scale Vec3) 
 		h.planes[i] = makePlaneFromNormalAndPoint(normal.Mul(1/normal.Len()), centroid)
 	}
 
+	h.updateEdgeCosines()
 	h.updateBounds()
 	if !h.updateBulkProperties() {
 		return nil, ErrDegenerateHull
@@ -1515,6 +1529,9 @@ type boxHull struct {
 	edges    [24]HullHalfEdge
 	faces    [6]HullFace
 	planes   [6]Plane
+
+	// The faces of a box are perpendicular, so the cosines stay zero.
+	edgeCosines [12]float32
 }
 
 // boxTopology is the part that every box shares.
@@ -1569,6 +1586,7 @@ func MakeTransformedBoxHull(hx, hy, hz float32, transform Transform) *HullData {
 		edges:          box.edges[:],
 		faces:          box.faces[:],
 		planes:         box.planes[:],
+		edgeCosines:    box.edgeCosines[:],
 		aabb:           AABBTransform(transform, AABB{LowerBound: lower, UpperBound: h}),
 		surfaceArea:    float32(8 * (float32(h.X*h.Y) + float32(h.X*h.Z) + float32(h.Y*h.Z))),
 		volume:         volume,
@@ -1635,4 +1653,32 @@ func ScaleBox(halfWidths Vec3, transform Transform, postScale Vec3, minHalfWidth
 func MakeScaledBoxHull(halfWidths Vec3, transform Transform, postScale Vec3) *HullData {
 	h, xf := ScaleBox(halfWidths, transform, postScale, 4*LinearSlop)
 	return MakeTransformedBoxHull(h.X, h.Y, h.Z, xf)
+}
+
+func (h *HullData) proxy() ShapeProxy {
+	return ShapeProxy{Points: h.points}
+}
+
+// OverlapHull reports whether a moved hull overlaps a proxy.
+func OverlapHull(shape *HullData, shapeTransform Transform, proxy *ShapeProxy) bool {
+	return shape.proxy().overlaps(shapeTransform, proxy)
+}
+
+// ShapeCastHull casts a shape against a hull. A cast that starts inside hits
+// at a fraction of zero, with a zero normal.
+func ShapeCastHull(shape *HullData, input *ShapeCastInput) CastOutput {
+	return shape.proxy().cast(input)
+}
+
+// collideMoverAndHull returns the plane that keeps a mover out of a hull, or
+// false when the two are apart. It also returns false when the axis of the
+// mover is inside the hull.
+func collideMoverAndHull(shape *HullData, mover *Capsule) (PlaneResult, bool) {
+	input := DistanceInput{ProxyA: shape.proxy(), ProxyB: mover.proxy(), Transform: TransformIdentity()}
+	closest := ShapeDistance(&input, nil, nil)
+	if closest.Distance == 0 || closest.Distance > mover.Radius {
+		return PlaneResult{}, false
+	}
+	plane := Plane{Normal: closest.Normal, Offset: mover.Radius - closest.Distance}
+	return PlaneResult{Plane: plane, Point: closest.PointA}, true
 }

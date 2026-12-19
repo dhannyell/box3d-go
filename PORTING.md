@@ -222,30 +222,31 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17, 20 and 21 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
   `types.go`.
-- Order 4: the first reader of `b3FloatW4` is the separating axis test of
-  order 24, so `lane.go` lands there.
+- Order 4: the first reader of `b3FloatW4` is the wide contact solver, so
+  `lane.go` lands there. The separating axis test needs no lanes: the port
+  computes one value at a time, as the reference does without SIMD, and the
+  bits are the same.
 - Order 8: `collision.go` holds the sphere, the capsule, the mass data, the
-  ray cast and the mover plane. The other structs land with their readers.
-- Order 9: the planar hull, `b3Hull2D`, waits for the contact manifolds at
-  order 24. The overlap test, the shape cast and the mover plane wait for the
-  distance functions. The hull map does not cross; see D-009.
-- Orders 10 and 11: the overlap tests and the shape casts wait for the distance
-  functions, at orders 22 and 38. The submerged volumes land with the public
-  surface.
+  casts, the mover plane and the structs of the distance functions. The other
+  structs land with their readers.
+- Order 9: the planar hull, `b3Hull2D`, does not cross. The reference uses it
+  only when a build asks for more than four points in a manifold. The hull map
+  does not cross either; see D-009.
+- Orders 10 and 11: the submerged volumes land with the public surface.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
   and the material. The events, the counters, the joint definitions and debug
   draw land with the functions that use them.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
   - the broad phase proxies, and with them the pairs that a new shape needs;
-  - the islands, the contacts and the joints, and with them the functions that
+  - the islands and the joints, and with them the functions that
     move a body between sets: sleep, merge, enable, disable and a change of
-    type. Wake has landed, without its contacts and islands;
+    type. Wake has landed, without its touching contacts and islands;
   - the sensors, so `CreateSphereShape` and the others refuse a sensor;
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
@@ -255,11 +256,31 @@ Orders 3, 5 to 7, 9 to 17, 20 and 21 have landed, with these gaps:
   time counts, but no body falls asleep until the islands land. `stepIndex`
   and the contact softness wait for their first reader.
 - Orders 18 and 19: the step needs no arena yet.
+- Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
+  cross.
+- Order 25: `b3BuildTriangleAndCapsuleFaceContact` and
+  `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
+  normal to the triangle. They land there, on top of the methods that clip
+  against the triangle. So do the triangle index and the flags of a point.
+- Order 26: a contact exists, finds its points and goes away with its shapes,
+  but no step creates one yet. The collide stage of the step does, after the
+  broad phase. These parts wait:
+  - the links to the island and to the graph color, at orders 30 and 31;
+  - the compound, mesh and height field shapes, at `shapes2`, and with them the
+    child index, the flip of a manifold and the limit of eight manifolds;
+  - the counters of the separating axis test;
+  - the begin and hit events, and the function that returns the events.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
 
-Order 22, `distance.go`, is next.
+The whole of `distance.c` landed at order 22, with the shape cast and the time
+of impact of order 38. The contact manifolds need its simplex solver, and the
+file has no other dependency. What is left of order 38 is the continuous stage
+of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
+that sets it.
+
+Order 28, the collide and solver stages, is next. It needs orders 29 to 35.
 
 ## The map
 
@@ -289,9 +310,9 @@ for a stage that has no order yet.
 | `src/block_allocator.h`, `src/block_allocator.c` | `arena.go` | T2 | foundation | 19 | A free list of fixed-size elements. Go allocation replaces it; the row records that the decision was made, not skipped. |
 | `src/physics_world.c` (`b3World_Step`), `src/solver.h` (`b3StepContext`) | `step.go` | T1/T2 | foundation | 20 | The step surface: validation, the context, the sub-step split, the locked flag. Assertions become panics. The pull form does not land here; see finding 9. |
 | `src/recording.h`, `src/recording.c` (`b3HashWorldState`) | `checksum.go` | T0/T2 | foundation | 21 | The determinism witness, taken ahead of the recording subsystem that consumes it. See finding 3. |
-| `src/distance.c` (closest point, proxies, `b3ClosestPointOnTriangle`) | `distance.go` | T0 | manifolds | 22 | Closed-form part. The iterative part is the `continuous` stage. |
+| `src/distance.c` | `distance.go` | T0/T2 | manifolds | 22 | Simplex solver, shape cast, time of impact, and `b3ClosestPointOnTriangle` from `math_functions.c`. The only iterative geometry in the library. Each stopping criterion keeps its form, and the trace compares the iteration counts. |
 | `src/manifold.h`, `src/manifold.c` | `manifold.go` | T0/T1 | manifolds | 23 | The shared narrowphase primitives: incident face search, polygon clipping, feature pairs. |
-| `src/convex_manifold.c`, `src/convex_manifold_wide.inl` | `convex_manifold.go` | T0/T1 | manifolds | 24 | 1602 and 825 lines. Sphere, capsule and hull against each other. The wide file holds the separating axis test between hulls. |
+| `src/convex_manifold.c`, `src/convex_manifold_wide.inl` | `convex_manifold.go`, `separating_axis.go` | T0/T1 | manifolds | 24 | 1602 and 825 lines. Sphere, capsule and hull against each other. The wide file holds the separating axis test between hulls. |
 | `src/triangle_manifold.c` | `triangle_manifold.go` | T0/T1 | manifolds | 25 | Convex shapes against a single triangle. Ports here because `shapes2` builds on it. |
 | `src/contact.h`, `src/contact.c` | `contact.go` | T0 | manifolds | 26 | Contact bookkeeping and the collide dispatch table. |
 | `src/table.h`, `src/table.c` | `table.go` | T0 | manifolds | 27 | Open-addressing set of contact pairs. |
@@ -305,7 +326,7 @@ for a stage that has no order yet.
 | `src/ctz.h` | `math/bits` | T2 | broadphase | 35 | The standard library replaces the compiler intrinsics. |
 | `src/joint.h`, `src/joint.c` | `joint.go` | T0/T2 | joints | 36 | Types, definitions, storage, creation, destruction, the island and graph hooks, the set transfers and the prepare, warm start and solve dispatch. |
 | `src/distance_joint.c`, `src/motion_lock_joint.c`, `src/motor_joint.c`, `src/mover_joint.c`, `src/parallel_joint.c`, `src/pogo_joint.c`, `src/prismatic_joint.c`, `src/revolute_joint.c`, `src/spherical_joint.c`, `src/tire_joint.c`, `src/weld_joint.c`, `src/wheel_joint.c` | one file each | T0/T2 | joints | 37 | Force and torque reports, prepare, warm start and solve of each type. The filter joint has no solver. Five of the twelve use a 3-by-3 solve or inverse; see finding 1. The mover, pogo and tire joints serve characters and vehicles, and land last. |
-| `src/distance.c` (simplex solver, shape cast, time of impact), `src/solver.c` (continuous stage) | `distance.go`, `solver.go` | T0/T2 | continuous | 38 | The only iterative geometry in the library. Each stopping criterion keeps its form; the tests pin the iteration bounds, a float64 mirror and a bit witness. |
+| `src/solver.c` (continuous stage) | `solver.go` | T0/T2 | continuous | 38 | The sweep of a fast body against the trees, with the time of impact of order 22. |
 | `include/box3d/box3d.h` | public API | T0/T2 | surface | 39 | 2048 lines. Free functions that take an id become methods on that id type. Decides whether the pull form of the step crosses; see finding 9. |
 | `src/sensor.h`, `src/sensor.c` | `sensor.go` | T0/T2 | surface | 40 | Double-buffered overlap sets, begin and end touch events. |
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |

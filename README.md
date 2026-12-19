@@ -18,8 +18,8 @@ to pure Go. It needs no cgo and has no dependencies.
 | Ray casts against one shape | Done |
 | Worlds, bodies and shapes, with mass and inertia | Done |
 | Time step: gravity, forces, damping and rotation | Done |
-| Distance, shape casts and contact points | Next |
-| Contact solver, islands and sleep | Planned |
+| Distance, shape casts and contact points between two shapes | Done |
+| Broad phase, contact solver, islands and sleep | Next |
 | Meshes, height fields and compound shapes | Planned |
 | Joints, sensors, events and world queries | Planned |
 
