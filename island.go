@@ -8,7 +8,14 @@ type contactLink struct {
 	bodyIdB   int
 }
 
-// island is a group of bodies that touch each other. The whole island sleeps
+// jointLink copies the bodies of a joint, as contactLink does.
+type jointLink struct {
+	jointId int
+	bodyIdA int
+	bodyIdB int
+}
+
+// island is a group of bodies that contacts and joints connect. The whole island sleeps
 // and wakes at once. A static body is in no island, so two piles on the same
 // ground stay apart.
 type island struct {
@@ -17,13 +24,14 @@ type island struct {
 	setIndex   int
 	localIndex int
 
-	// constraintRemoveCount counts the contacts that ended. When it is not
+	// constraintRemoveCount counts the contacts and the joints that ended. When it is not
 	// zero, the island can be in parts already.
 	constraintRemoveCount int
 
 	// The slot keeps this memory for its next island.
 	bodies   []int
 	contacts []contactLink
+	joints   []jointLink
 }
 
 // createIsland adds an empty island to a set. It can move w.islands.
@@ -32,16 +40,12 @@ func (w *world) createIsland(setIndex int) int {
 	if islandId == len(w.islands) {
 		w.islands = append(w.islands, island{})
 	}
-	set := w.solverSet(setIndex)
-	island := &w.islands[islandId]
-	island.setIndex = setIndex
-	island.localIndex = len(set.islandIds)
-	island.constraintRemoveCount = 0
-	set.islandIds = append(set.islandIds, islandId)
+	w.islands[islandId].constraintRemoveCount = 0
+	w.addIslandId(setIndex, islandId)
 	return islandId
 }
 
-// destroyIsland frees an island, after its bodies and contacts left.
+// destroyIsland frees an island, after its bodies and constraints left.
 func (w *world) destroyIsland(islandId int) {
 	if w.splitIslandId == islandId {
 		w.splitIslandId = nullIndex
@@ -52,6 +56,7 @@ func (w *world) destroyIsland(islandId int) {
 	island.localIndex = nullIndex
 	island.bodies = island.bodies[:0]
 	island.contacts = island.contacts[:0]
+	island.joints = island.joints[:0]
 	w.islandIdPool.free(islandId)
 }
 
@@ -97,6 +102,14 @@ func (w *world) addLinkToIsland(islandId int, link contactLink) {
 	island.contacts = append(island.contacts, link)
 }
 
+func (w *world) addJointToIsland(islandId int, link jointLink) {
+	island := &w.islands[islandId]
+	j := &w.joints[link.jointId]
+	j.islandId = islandId
+	j.islandIndex = len(island.joints)
+	island.joints = append(island.joints, link)
+}
+
 // mergeIslands moves the smaller island into the larger one, and returns the
 // id of the result. One of the ids can be nullIndex.
 func (w *world) mergeIslands(islandIdA, islandIdB int) int {
@@ -118,23 +131,39 @@ func (w *world) mergeIslands(islandIdA, islandIdB int) int {
 	for _, link := range small.contacts {
 		w.addLinkToIsland(bigId, link)
 	}
+	for _, link := range small.joints {
+		w.addJointToIsland(bigId, link)
+	}
 	w.islands[bigId].constraintRemoveCount += small.constraintRemoveCount
 	w.destroyIsland(smallId)
 	return bigId
 }
 
-// linkIslands joins the islands of two bodies that start to touch. An awake
-// body wakes a sleeping one.
+// linkIslands joins the islands of two bodies that start to touch.
 func (w *world) linkIslands(c *contact) {
-	bodyA, bodyB := &w.bodies[c.edges[0].bodyId], &w.bodies[c.edges[1].bodyId]
+	bodyIdA, bodyIdB := c.edges[0].bodyId, c.edges[1].bodyId
+	islandId := w.joinIslands(bodyIdA, bodyIdB)
+	w.addLinkToIsland(islandId, contactLink{contactId: c.contactId, bodyIdA: bodyIdA, bodyIdB: bodyIdB})
+}
+
+// linkJointIsland joins the islands of two bodies that get a joint.
+func (w *world) linkJointIsland(j *joint) {
+	bodyIdA, bodyIdB := j.edges[0].bodyId, j.edges[1].bodyId
+	islandId := w.joinIslands(bodyIdA, bodyIdB)
+	w.addJointToIsland(islandId, jointLink{jointId: j.jointId, bodyIdA: bodyIdA, bodyIdB: bodyIdB})
+}
+
+// joinIslands returns the one island of two bodies. An awake body wakes a
+// sleeping one.
+func (w *world) joinIslands(bodyIdA, bodyIdB int) int {
+	bodyA, bodyB := &w.bodies[bodyIdA], &w.bodies[bodyIdB]
 	if bodyA.setIndex == awakeSet {
 		w.wakeBody(bodyB)
 	}
 	if bodyB.setIndex == awakeSet {
 		w.wakeBody(bodyA)
 	}
-	islandId := w.mergeIslands(bodyA.islandId, bodyB.islandId)
-	w.addLinkToIsland(islandId, contactLink{contactId: c.contactId, bodyIdA: bodyA.id, bodyIdB: bodyB.id})
+	return w.mergeIslands(bodyA.islandId, bodyB.islandId)
 }
 
 // unlinkIsland removes a contact that ends from its island. The island stays
@@ -151,6 +180,19 @@ func (w *world) unlinkIsland(c *contact) {
 	c.islandIndex = nullIndex
 }
 
+// unlinkJointIsland removes a joint that ends from its island.
+func (w *world) unlinkJointIsland(j *joint) {
+	island := &w.islands[j.islandId]
+	var movedIndex int
+	island.joints, movedIndex = removeSwap(island.joints, j.islandIndex)
+	if movedIndex != nullIndex {
+		w.joints[island.joints[j.islandIndex].jointId].islandIndex = j.islandIndex
+	}
+	island.constraintRemoveCount++
+	j.islandId = nullIndex
+	j.islandIndex = nullIndex
+}
+
 // findRoot returns the first node of a group. It makes the path shorter for
 // the next search.
 func findRoot(parents []int, node int) int {
@@ -161,23 +203,23 @@ func findRoot(parents []int, node int) int {
 	return node
 }
 
-// splitIsland makes an island of each group of bodies that still touch. It
-// uses a union-find, and it is slow for a large island.
+// splitIsland makes an island of each group of bodies that a constraint still
+// connects. It uses a union-find, and it is slow for a large island.
 func (w *world) splitIsland(baseId int) {
 	// createIsland can move the islands, so keep the slices.
 	base := &w.islands[baseId]
-	bodies, contacts := base.bodies, base.contacts
+	bodies, contacts, joints := base.bodies, base.contacts, base.joints
 
 	parents := w.splitParents[:0]
 	for i := range bodies {
 		parents = append(parents, i)
 	}
 	groupCount := len(bodies)
-	for _, link := range contacts {
-		indexA, indexB := w.bodies[link.bodyIdA].islandIndex, w.bodies[link.bodyIdB].islandIndex
+	union := func(bodyIdA, bodyIdB int) {
+		indexA, indexB := w.bodies[bodyIdA].islandIndex, w.bodies[bodyIdB].islandIndex
 		if indexA == nullIndex || indexB == nullIndex {
 			// A static body does not join two groups.
-			continue
+			return
 		}
 		rootA, rootB := findRoot(parents, indexA), findRoot(parents, indexB)
 		if rootA != rootB {
@@ -186,6 +228,12 @@ func (w *world) splitIsland(baseId int) {
 			parents[max(rootA, rootB)] = min(rootA, rootB)
 			groupCount--
 		}
+	}
+	for _, link := range contacts {
+		union(link.bodyIdA, link.bodyIdB)
+	}
+	for _, link := range joints {
+		union(link.bodyIdA, link.bodyIdB)
 	}
 	w.splitParents = parents
 
@@ -203,12 +251,17 @@ func (w *world) splitIsland(baseId int) {
 			w.addBodyToIsland(w.bodies[bodies[root]].islandId, b)
 		}
 	}
-	for _, link := range contacts {
-		islandId := w.bodies[link.bodyIdA].islandId
-		if islandId == nullIndex {
-			islandId = w.bodies[link.bodyIdB].islandId
+	islandOf := func(bodyIdA, bodyIdB int) int {
+		if islandId := w.bodies[bodyIdA].islandId; islandId != nullIndex {
+			return islandId
 		}
-		w.addLinkToIsland(islandId, link)
+		return w.bodies[bodyIdB].islandId
+	}
+	for _, link := range contacts {
+		w.addLinkToIsland(islandOf(link.bodyIdA, link.bodyIdB), link)
+	}
+	for _, link := range joints {
+		w.addJointToIsland(islandOf(link.bodyIdA, link.bodyIdB), link)
 	}
 	w.destroyIsland(baseId)
 }

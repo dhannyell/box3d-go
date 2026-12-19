@@ -520,3 +520,265 @@ func DefaultShapeDef() ShapeDef {
 		internalValue:            secretCookie,
 	}
 }
+
+// JointType is the type of a joint.
+type JointType int
+
+// The numbers are those of the reference.
+const (
+	DistanceJoint  JointType = 1
+	FilterJoint    JointType = 2
+	PrismaticJoint JointType = 4
+	RevoluteJoint  JointType = 5
+	SphericalJoint JointType = 6
+	WeldJoint      JointType = 7
+)
+
+// JointDef holds what the definitions of all the joints share.
+//
+// A joint connects a frame on body A with a frame on body B. A frame has a
+// position, which is the anchor, and a rotation, which gives the axes of the
+// joint. With frames, the bodies can start a little apart from what the joint
+// wants.
+type JointDef struct {
+	// UserData is for the application. The package does not read it.
+	UserData any
+
+	// The two bodies. At least one of them must be dynamic for the joint to do
+	// anything.
+	BodyIdA BodyId
+	BodyIdB BodyId
+
+	// The frames of the joint, each in the local space of its body.
+	LocalFrameA Transform
+	LocalFrameB Transform
+
+	// The force, in newtons, and the torque, in newton-meters, that make a
+	// joint event. An application can destroy the joint then, so that it
+	// breaks.
+	ForceThreshold  float32
+	TorqueThreshold float32
+
+	// ConstraintHertz and ConstraintDampingRatio say how stiff the solver keeps
+	// the joint. Change them only when a joint needs it.
+	ConstraintHertz        float32
+	ConstraintDampingRatio float32
+
+	// CollideConnected lets the two bodies collide with each other.
+	CollideConnected bool
+
+	internalValue int
+}
+
+func defaultJointDef() JointDef {
+	return JointDef{
+		LocalFrameA:            Transform{Q: QuatIdentity()},
+		LocalFrameB:            Transform{Q: QuatIdentity()},
+		ForceThreshold:         math.MaxFloat32,
+		TorqueThreshold:        math.MaxFloat32,
+		ConstraintHertz:        60,
+		ConstraintDampingRatio: 2,
+		internalValue:          secretCookie,
+	}
+}
+
+// FilterJointDef defines a joint that only keeps two bodies from colliding.
+type FilterJointDef struct {
+	JointDef
+}
+
+// DefaultFilterJointDef returns a filter joint without bodies.
+func DefaultFilterJointDef() FilterJointDef { return FilterJointDef{JointDef: defaultJointDef()} }
+
+// DistanceJointDef defines a joint that keeps two anchors at a distance. It is
+// good for rods, ropes and springs.
+type DistanceJointDef struct {
+	JointDef
+
+	// Length is the rest length, in meters.
+	Length float32
+
+	// EnableSpring makes the joint soft. Without it the joint is rigid, and the
+	// limit and the motor do nothing.
+	EnableSpring bool
+
+	// LowerSpringForce is how hard the spring can pull, as a negative number,
+	// and UpperSpringForce is how hard it can push. Both are in newtons.
+	LowerSpringForce float32
+	UpperSpringForce float32
+
+	// Hertz is the stiffness of the spring, in cycles per second.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio float32
+
+	// EnableLimit keeps the length from MinLength to MaxLength.
+	EnableLimit bool
+	MinLength   float32
+	MaxLength   float32
+
+	// EnableMotor drives the length at MotorSpeed, in meters per second, with
+	// at most MaxMotorForce, in newtons.
+	EnableMotor   bool
+	MaxMotorForce float32
+	MotorSpeed    float32
+}
+
+// DefaultDistanceJointDef returns a rigid rod of one meter.
+func DefaultDistanceJointDef() DistanceJointDef {
+	return DistanceJointDef{
+		JointDef:         defaultJointDef(),
+		Length:           1,
+		LowerSpringForce: -math.MaxFloat32,
+		UpperSpringForce: math.MaxFloat32,
+		MaxLength:        Huge,
+	}
+}
+
+// PrismaticJointDef defines a slider. Body B moves along the x axis of frame
+// A, and does not turn. The translation is zero where the anchors meet.
+type PrismaticJointDef struct {
+	JointDef
+
+	// EnableSpring pulls body B to TargetTranslation, in meters.
+	EnableSpring bool
+
+	// Hertz is the stiffness of the spring, in cycles per second.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio      float32
+	TargetTranslation float32
+
+	// EnableLimit keeps the translation from LowerTranslation to
+	// UpperTranslation, in meters.
+	EnableLimit      bool
+	LowerTranslation float32
+	UpperTranslation float32
+
+	// EnableMotor drives body B at MotorSpeed, in meters per second, with at
+	// most MaxMotorForce, in newtons.
+	EnableMotor   bool
+	MaxMotorForce float32
+	MotorSpeed    float32
+}
+
+// DefaultPrismaticJointDef returns a slider without a spring, a limit or a
+// motor.
+func DefaultPrismaticJointDef() PrismaticJointDef {
+	return PrismaticJointDef{JointDef: defaultJointDef()}
+}
+
+// RevoluteJointDef defines a hinge. Body B turns about the z axis of frame A,
+// and the angle is zero where the frames meet.
+type RevoluteJointDef struct {
+	JointDef
+
+	// TargetAngle is the angle that the spring wants, in radians.
+	TargetAngle float32
+
+	// EnableSpring turns body B to TargetAngle.
+	EnableSpring bool
+
+	// Hertz is the stiffness of the spring, in cycles per second.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio float32
+
+	// MaxSpringTorque is the largest torque of the spring, in newton-meters.
+	MaxSpringTorque float32
+
+	// EnableLimit keeps the angle from LowerAngle to UpperAngle, in radians.
+	// They stay a little inside a half turn on each side.
+	EnableLimit bool
+	LowerAngle  float32
+	UpperAngle  float32
+
+	// EnableMotor drives the angle at MotorSpeed, in radians per second, with
+	// at most MaxMotorTorque, in newton-meters.
+	EnableMotor    bool
+	MaxMotorTorque float32
+	MotorSpeed     float32
+}
+
+// DefaultRevoluteJointDef returns a hinge without a spring, a limit or a
+// motor.
+func DefaultRevoluteJointDef() RevoluteJointDef {
+	return RevoluteJointDef{JointDef: defaultJointDef(), MaxSpringTorque: math.MaxFloat32}
+}
+
+// SphericalJointDef defines a ball in a socket. The anchors stay together, and
+// body B can turn in every direction.
+type SphericalJointDef struct {
+	JointDef
+
+	// EnableSpring turns body B to TargetRotation.
+	EnableSpring bool
+
+	// Hertz is the stiffness of the spring, in cycles per second.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio float32
+
+	// TargetRotation is the rotation of frame B relative to frame A that the
+	// spring wants.
+	TargetRotation Quat
+
+	// EnableConeLimit keeps the angle between the two z axes below ConeAngle,
+	// in radians, from 0 to pi/2.
+	EnableConeLimit bool
+	ConeAngle       float32
+
+	// EnableTwistLimit keeps the rotation about the z axis of frame B from
+	// LowerTwistAngle to UpperTwistAngle, in radians.
+	EnableTwistLimit bool
+	LowerTwistAngle  float32
+	UpperTwistAngle  float32
+
+	// EnableMotor turns body B at MotorVelocity, in radians per second, with at
+	// most MaxMotorTorque, in newton-meters. The velocity is in frame A.
+	EnableMotor    bool
+	MaxMotorTorque float32
+	MotorVelocity  Vec3
+}
+
+// DefaultSphericalJointDef returns a ball in a socket without a spring, a
+// limit or a motor.
+func DefaultSphericalJointDef() SphericalJointDef {
+	return SphericalJointDef{JointDef: defaultJointDef(), TargetRotation: QuatIdentity()}
+}
+
+// WeldJointDef defines a joint that holds two bodies together.
+type WeldJointDef struct {
+	JointDef
+
+	// LinearHertz and AngularHertz are the stiffness of the two parts, in
+	// cycles per second. Zero is the stiffest.
+	LinearHertz  float32
+	AngularHertz float32
+
+	// The damping of the two parts. At 1 they do not swing.
+	LinearDampingRatio  float32
+	AngularDampingRatio float32
+}
+
+// DefaultWeldJointDef returns the stiffest weld.
+func DefaultWeldJointDef() WeldJointDef { return WeldJointDef{JointDef: defaultJointDef()} }
+
+// JointEvent reports that the force or the torque of a joint passed a
+// threshold.
+type JointEvent struct {
+	JointId JointId
+
+	// UserData is the user data of the joint.
+	UserData any
+}
+
+// JointEvents holds the joint events of the last step. The slice is valid
+// until the next step.
+type JointEvents struct {
+	JointEvents []JointEvent
+}

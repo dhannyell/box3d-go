@@ -15,6 +15,10 @@ type solverSet struct {
 	// contacts between sleeping bodies that do not touch.
 	contactIndices []int
 
+	// joints holds the ids of the joints. It is empty in the awake set, whose
+	// joints are in the constraint graph.
+	joints []int
+
 	// islandIds is empty in the static and in the disabled set.
 	islandIds []int
 
@@ -40,6 +44,7 @@ func (w *world) destroySolverSet(setIndex int) {
 		setIndex:       nullIndex,
 		bodySims:       set.bodySims[:0],
 		contactIndices: set.contactIndices[:0],
+		joints:         set.joints[:0],
 		islandIds:      set.islandIds[:0],
 	}
 	w.solverSetIdPool.free(setIndex)
@@ -63,7 +68,59 @@ func (w *world) removeContactIndex(c *contact) {
 	}
 }
 
-// wakeSolverSet moves the bodies, the contacts and the islands of a sleeping
+// addJointIndex puts a joint in the list of a set.
+func (w *world) addJointIndex(setIndex int, j *joint) {
+	set := w.solverSet(setIndex)
+	j.setIndex = setIndex
+	j.localIndex = len(set.joints)
+	set.joints = append(set.joints, j.jointId)
+}
+
+// removeJointIndex takes a joint out of the list of its set.
+func (w *world) removeJointIndex(j *joint) {
+	set := w.solverSet(j.setIndex)
+	var movedIndex int
+	set.joints, movedIndex = removeSwap(set.joints, j.localIndex)
+	if movedIndex != nullIndex {
+		w.joints[set.joints[j.localIndex]].localIndex = j.localIndex
+	}
+}
+
+// addIslandId puts an island in the list of a set.
+func (w *world) addIslandId(setIndex, islandId int) {
+	set := w.solverSet(setIndex)
+	w.islands[islandId].setIndex = setIndex
+	w.islands[islandId].localIndex = len(set.islandIds)
+	set.islandIds = append(set.islandIds, islandId)
+}
+
+// mergeSolverSets joins two sleeping sets, because a new joint connects them.
+// The set with fewer bodies moves.
+func (w *world) mergeSolverSets(setIndexA, setIndexB int) {
+	bigIndex, smallIndex := setIndexA, setIndexB
+	if len(w.solverSet(bigIndex).bodySims) < len(w.solverSet(smallIndex).bodySims) {
+		bigIndex, smallIndex = smallIndex, bigIndex
+	}
+	big, small := w.solverSet(bigIndex), w.solverSet(smallIndex)
+	for _, sim := range small.bodySims {
+		b := &w.bodies[sim.bodyId]
+		b.setIndex = bigIndex
+		b.localIndex = len(big.bodySims)
+		big.bodySims = append(big.bodySims, sim)
+	}
+	for _, contactId := range small.contactIndices {
+		w.addContactIndex(bigIndex, &w.contacts[contactId])
+	}
+	for _, jointId := range small.joints {
+		w.addJointIndex(bigIndex, &w.joints[jointId])
+	}
+	for _, islandId := range small.islandIds {
+		w.addIslandId(bigIndex, islandId)
+	}
+	w.destroySolverSet(smallIndex)
+}
+
+// wakeSolverSet moves the bodies, the constraints and the islands of a sleeping
 // set to the awake set.
 func (w *world) wakeSolverSet(setIndex int) {
 	set := w.solverSet(setIndex)
@@ -90,10 +147,11 @@ func (w *world) wakeSolverSet(setIndex int) {
 	for _, contactId := range set.contactIndices {
 		w.addContactToGraph(&w.contacts[contactId])
 	}
+	for _, jointId := range set.joints {
+		w.addJointToGraph(&w.joints[jointId])
+	}
 	for _, islandId := range set.islandIds {
-		w.islands[islandId].setIndex = awakeSet
-		w.islands[islandId].localIndex = len(awake.islandIds)
-		awake.islandIds = append(awake.islandIds, islandId)
+		w.addIslandId(awakeSet, islandId)
 	}
 	w.destroySolverSet(setIndex)
 }
@@ -115,12 +173,14 @@ func (w *world) trySleepIsland(islandId int) {
 		w.removeContactFromGraph(c)
 		w.addContactIndex(setIndex, c)
 	}
+	for _, link := range island.joints {
+		j := &w.joints[link.jointId]
+		w.removeJointFromGraph(j)
+		w.addJointIndex(setIndex, j)
+	}
 
 	w.removeIslandId(island)
-	island.setIndex = setIndex
-	island.localIndex = 0
-	set := w.solverSet(setIndex)
-	set.islandIds = append(set.islandIds, islandId)
+	w.addIslandId(setIndex, islandId)
 	if w.splitIslandId == islandId {
 		w.splitIslandId = nullIndex
 	}
@@ -175,7 +235,8 @@ func (id BodyId) IsAwake() bool {
 	return b.setIndex == awakeSet
 }
 
-// SetAwake wakes a body, or puts it to sleep, with every body that it touches.
+// SetAwake wakes a body, or puts it to sleep, with every body that it touches or
+// that a joint connects to it.
 // A static or a disabled body ignores it.
 func (id BodyId) SetAwake(awake bool) {
 	w, b := changeBody(id, awake)

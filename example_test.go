@@ -175,3 +175,82 @@ func ExampleWorldId_GetContactEvents() {
 	}
 	// Output: the ball hit at 5.5 m/s
 }
+
+// Open a door with a motor. The limit stops it at a quarter turn. The joint is
+// at the side of the door, and its local frames turn the z axis up, because a
+// hinge turns about the z axis.
+func ExampleCreateRevoluteJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	frameDef := b3.DefaultBodyDef()
+	frame := b3.CreateBody(world, &frameDef)
+
+	doorDef := b3.DefaultBodyDef()
+	doorDef.Type = b3.DynamicBody
+	doorDef.Position = b3.Vec3{X: 0.5}
+	door := b3.CreateBody(world, &doorDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(door, &shapeDef, b3.MakeBoxHull(0.5, 1, 0.05))
+
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisX(), -b3.Pi/2)
+	hingeDef := b3.DefaultRevoluteJointDef()
+	hingeDef.BodyIdA, hingeDef.BodyIdB = frame, door
+	hingeDef.LocalFrameA = b3.Transform{Q: up}
+	hingeDef.LocalFrameB = b3.Transform{P: b3.Vec3{X: -0.5}, Q: up}
+	hingeDef.EnableMotor = true
+	hingeDef.MotorSpeed = 2
+	hingeDef.MaxMotorTorque = 500
+	hingeDef.EnableLimit = true
+	hingeDef.UpperAngle = b3.Pi / 2
+	hinge := b3.CreateRevoluteJoint(world, &hingeDef)
+
+	for i := 1; i <= 60; i++ {
+		world.Step(1.0/60, 4)
+		if i%20 == 0 {
+			fmt.Printf("%.0f degrees\n", hinge.GetAngle()*180/b3.Pi)
+		}
+	}
+	// Output:
+	// 23 degrees
+	// 61 degrees
+	// 90 degrees
+}
+
+// Break a rope when its load is too large. The joint does not break alone: read
+// the events after each step, and destroy the joint.
+func ExampleWorldId_GetJointEvents() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	hookDef := b3.DefaultBodyDef()
+	hook := b3.CreateBody(world, &hookDef)
+
+	loadDef := b3.DefaultBodyDef()
+	loadDef.Type = b3.DynamicBody
+	loadDef.Position = b3.Vec3{Y: -2}
+	load := b3.CreateBody(world, &loadDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(load, &shapeDef, b3.MakeBoxHull(0.5, 0.5, 0.5))
+
+	ropeDef := b3.DefaultDistanceJointDef()
+	ropeDef.BodyIdA, ropeDef.BodyIdB = hook, load
+	ropeDef.Length = 2
+	ropeDef.ForceThreshold = 5000 // the load weighs about 10000 N
+	ropeDef.UserData = "rope"
+	b3.CreateDistanceJoint(world, &ropeDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+		for _, event := range world.GetJointEvents().JointEvents {
+			fmt.Println("the", event.UserData, "breaks")
+			b3.DestroyJoint(event.JointId, true)
+		}
+	}
+	fmt.Println("the load falls:", load.GetPosition().Y < -4)
+	// Output:
+	// the rope breaks
+	// the load falls: true
+}

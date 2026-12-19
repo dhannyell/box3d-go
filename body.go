@@ -51,6 +51,10 @@ type body struct {
 	headContactKey int
 	contactCount   int
 
+	// headJointKey starts the list of joints. See jointEdge.
+	headJointKey int
+	jointCount   int
+
 	// The island of the body, and the place in its bodies. A static or a
 	// disabled body has none.
 	islandId    int
@@ -295,6 +299,7 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 		localIndex:     len(set.bodySims) - 1,
 		headShapeId:    nullIndex,
 		headContactKey: nullIndex,
+		headJointKey:   nullIndex,
 		islandId:       nullIndex,
 		islandIndex:    nullIndex,
 		bodyMoveIndex:  nullIndex,
@@ -315,12 +320,17 @@ func (w *world) makeBodyId(b *body) BodyId {
 	return BodyId{index1: int32(b.id) + 1, world0: w.worldId, generation: b.generation}
 }
 
-// DestroyBody destroys a body and its shapes. It wakes the bodies that touch
-// it.
+// DestroyBody destroys a body with its shapes and its joints. It wakes the
+// bodies that touch it, and the ones at the other end of its joints.
 func DestroyBody(bodyId BodyId) {
 	w := getWorld(bodyId.world0).mustBeUnlocked()
 	b := w.bodyFromId(bodyId)
 
+	for key := b.headJointKey; key != nullIndex; {
+		j := &w.joints[key>>1]
+		key = j.edges[key&1].nextKey
+		w.destroyJoint(j, true)
+	}
 	w.destroyBodyContacts(b)
 	for shapeId := b.headShapeId; shapeId != nullIndex; {
 		next := w.shapes[shapeId].nextShapeId
@@ -729,6 +739,18 @@ func (id BodyId) GetShapes() []ShapeId {
 	ids := make([]ShapeId, 0, b.shapeCount)
 	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
 		ids = append(ids, w.makeShapeId(&w.shapes[shapeId]))
+	}
+	return ids
+}
+
+// GetJoints returns the joints of the body. The newest joint is first.
+func (id BodyId) GetJoints() []JointId {
+	w, b, _ := readBody(id)
+	ids := make([]JointId, 0, b.jointCount)
+	for key := b.headJointKey; key != nullIndex; {
+		j := &w.joints[key>>1]
+		ids = append(ids, w.makeJointId(j))
+		key = j.edges[key&1].nextKey
 	}
 	return ids
 }

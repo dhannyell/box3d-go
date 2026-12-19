@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 36 and 38 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -238,13 +238,12 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
   does not cross either; see D-009.
 - Orders 10 and 11: the submerged volumes land with the public surface.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
-  and the material. The events, the counters, the joint definitions and debug
-  draw land with the functions that use them.
+  and the material. The sensor events, the counters and debug draw land with the
+  functions that use them.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
-  - the islands and the joints, and with them the functions that
-    move a body between sets: sleep, merge, enable, disable and a change of
-    type. Wake has landed, without its touching contacts and islands;
+  - the functions that enable, disable or change the type of a body, and with
+    them the move of a joint between two sets;
   - the sensors, so `CreateSphereShape` and the others refuse a sensor;
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
@@ -266,12 +265,11 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
     the world.
 
 - Order 28: `solver.go` runs the stages one after the other, on one worker. The
-  joint stages wait for order 36, and the blocks for the executor.
+  blocks wait for the executor.
 - Order 29: one family of wide functions serves the convex contacts, and takes a
   list of manifolds for the mesh contacts. The groups of the mesh contacts land
   at `shapes2`; see D-016. The other settings of the solver have no setter yet.
-- Orders 30 and 31: the links of the joints wait for order 36, and the merge of
-  two sleeping sets too. A color has one list of contacts. The second list, for
+- Orders 30 and 31: a color has one list of contacts. The second list, for
   the mesh contacts, lands at `shapes2`. The validation is a test helper.
 - Order 32: the union of two sets waits for the executor.
 - Order 33: the byte count, the files and the validation of a tree do not
@@ -280,8 +278,11 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
   compound shapes need the tree view, at `shapes2`, and the relaxed
   queries of the continuous stage wait for the executor. The marks are plain writes until
   the executor lands.
-- Order 34: the compound pairs wait for `shapes2`, the filter of the joints for
-  order 36, and the split between workers for the executor; see D-014.
+- Order 34: the compound pairs wait for `shapes2`, and the split between workers for the executor; see D-014.
+- Order 36: the draw scale of a joint waits for debug draw.
+- Order 37: the distance, prismatic, revolute, spherical and weld joints have
+  landed, and the filter joint with them. The parallel, motor, wheel and motion
+  lock joints are next. The mover, pogo and tire joints land last.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -293,7 +294,7 @@ file has no other dependency. The rest of order 38, the continuous stage, is in
 only ones that set it. The hits of a sensor land with the sensors.
 
 The broad phase, the islands and the graph landed before the solver, because no
-contact touches without them. The joints, from order 36, are next.
+contact touches without them. The other joints of order 37 are next.
 
 ## The map
 

@@ -51,5 +51,9 @@ the solver of the reference cannot move them. `contactSteps` is the same test
 for bodies with a mass, which fall, push each other, slide, roll and bounce.
 `continuousSteps` makes them faster and the ground thinner, with bullets.
 
+`jointSteps` connects the bodies with joints of every type, and changes the
+joints between the steps. It also writes a hash of the links, the forces and
+the events of the joints.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

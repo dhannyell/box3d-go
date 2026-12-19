@@ -1,14 +1,15 @@
 package b3
 
-// The constraint graph gives a color to each contact. Two contacts of one color
-// never share a dynamic body, so workers can solve a color at the same time.
+// The constraint graph gives a color to each contact and to each joint. Two of
+// them with one color never share a dynamic body, so workers can solve a color
+// at the same time.
 // See "High-Performance Physical Simulations on Next-Generation Architecture
 // with Many Cores", http://web.eecs.umich.edu/~msmelyan/papers/physsim_onmanycore_itj.pdf
 const (
 	graphColorCount = 24
 
-	// overflowIndex is the last color. It takes the contacts that fit in no
-	// other one, because a body touches very many others.
+	// overflowIndex is the last color. It takes the constraints that fit in no
+	// other one, because a body has very many of them.
 	overflowIndex = graphColorCount - 1
 
 	// dynamicColorCount leaves the last colors to the static bodies. The solver
@@ -23,6 +24,9 @@ type graphColor struct {
 
 	// contacts holds the ids of the contacts that touch.
 	contacts []int
+
+	// joints holds the ids of the awake joints.
+	joints []int
 
 	// constraints holds the contacts as the solver needs them, for one step.
 	// The overflow color has world.overflowConstraints instead.
@@ -71,17 +75,43 @@ func (w *world) addContactToGraph(c *contact) {
 }
 
 func (w *world) removeContactFromGraph(c *contact) {
-	color := &w.constraintGraph[c.colorIndex]
-	if c.colorIndex != overflowIndex {
-		// A static body has no bit to clear.
-		color.bodies.clear(c.edges[0].bodyId)
-		color.bodies.clear(c.edges[1].bodyId)
-	}
-
+	color := w.leaveColor(c.colorIndex, c.edges[0].bodyId, c.edges[1].bodyId)
 	var movedIndex int
 	color.contacts, movedIndex = removeSwap(color.contacts, c.localIndex)
 	if movedIndex != nullIndex {
 		w.contacts[color.contacts[c.localIndex]].localIndex = c.localIndex
 	}
 	c.colorIndex = nullIndex
+}
+
+// leaveColor frees the bodies of a constraint in a color.
+func (w *world) leaveColor(colorIndex, bodyIdA, bodyIdB int) *graphColor {
+	color := &w.constraintGraph[colorIndex]
+	if colorIndex != overflowIndex {
+		// A static body has no bit to clear.
+		color.bodies.clear(bodyIdA)
+		color.bodies.clear(bodyIdB)
+	}
+	return color
+}
+
+// addJointToGraph adds an awake joint. The joint must not be in the list of a
+// set.
+func (w *world) addJointToGraph(j *joint) {
+	bodyA, bodyB := &w.bodies[j.edges[0].bodyId], &w.bodies[j.edges[1].bodyId]
+	j.setIndex = awakeSet
+	j.colorIndex = w.assignColor(bodyA, bodyB)
+	color := &w.constraintGraph[j.colorIndex]
+	j.localIndex = len(color.joints)
+	color.joints = append(color.joints, j.jointId)
+}
+
+func (w *world) removeJointFromGraph(j *joint) {
+	color := w.leaveColor(j.colorIndex, j.edges[0].bodyId, j.edges[1].bodyId)
+	var movedIndex int
+	color.joints, movedIndex = removeSwap(color.joints, j.localIndex)
+	if movedIndex != nullIndex {
+		w.joints[color.joints[j.localIndex]].localIndex = j.localIndex
+	}
+	j.colorIndex = nullIndex
 }

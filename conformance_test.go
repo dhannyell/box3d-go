@@ -393,6 +393,7 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"islands":         traceIslands,
 	"contactSteps":    traceContactSteps,
 	"continuousSteps": traceContactSteps,
+	"jointSteps":      traceJointSteps,
 	"updateContact":   traceUpdateContact,
 }
 
