@@ -292,3 +292,82 @@ type FeaturePair struct {
 	// Index2 is the outgoing edge.
 	Index2 uint8
 }
+
+// MaxManifoldPoints is the largest number of points in a contact between two
+// convex shapes.
+const MaxManifoldPoints = 4
+
+// LocalManifoldPoint is a contact point in the frame of shape A.
+type LocalManifoldPoint struct {
+	// Point is halfway between the two surfaces.
+	Point Vec3
+
+	// Separation is the distance between the surfaces. It is negative when the
+	// shapes overlap.
+	Separation float32
+
+	// Pair identifies the point from one step to the next.
+	Pair FeaturePair
+}
+
+// LocalManifold holds the contact points of two shapes, in the frame of shape
+// A. Shapes a little apart can have points too: see [SpeculativeDistance].
+type LocalManifold struct {
+	// Normal is a unit vector that points from shape A to shape B. It is zero
+	// when there are no points.
+	Normal Vec3
+
+	// Points holds PointCount valid points.
+	Points [MaxManifoldPoints]LocalManifoldPoint
+
+	// PointCount is 0 when the shapes do not touch.
+	PointCount int
+}
+
+// SeparatingFeature is the kind of an axis that separates two shapes.
+type SeparatingFeature uint8
+
+const (
+	// InvalidAxis means that there is no axis.
+	InvalidAxis SeparatingFeature = iota
+
+	// BacksideAxis means that a shape is behind a triangle.
+	BacksideAxis
+
+	// FaceAxisA is the normal of a face of shape A.
+	FaceAxisA
+
+	// FaceAxisB is the normal of a face of shape B.
+	FaceAxisB
+
+	// EdgePairAxis is perpendicular to one edge of each shape.
+	EdgePairAxis
+
+	// ClosestPointsAxis goes through the two closest points.
+	ClosestPointsAxis
+
+	// The manual values make [CollideHulls] use the best axis of one kind,
+	// even when another kind is better. They are for tests and debugging.
+	ManualFaceAxisA
+	ManualFaceAxisB
+	ManualEdgePairAxis
+)
+
+// SATCache keeps the axis that [CollideHulls] found. The zero value is ready
+// to use. Use one cache for each pair of shapes.
+type SATCache struct {
+	// Separation is the distance along the axis.
+	Separation float32
+
+	// Type is the kind of the axis.
+	Type SeparatingFeature
+
+	// IndexA is the feature of shape A that makes the axis.
+	IndexA uint8
+
+	// IndexB is the feature of shape B that makes the axis.
+	IndexB uint8
+
+	// Hit tells whether the last call could use the axis again.
+	Hit bool
+}

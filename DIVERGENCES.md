@@ -72,8 +72,9 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: `HullData` holds one slice for each array, and a box is a
   `HullData` too. A hull does not change after its creation, so
   `b3CloneHull` and `b3DestroyHull` do not cross: share the pointer instead.
-  The version, the hash, the edge cosines and the copies of the vertices and
-  the normals by component land with their first readers.
+  The version and the hash land with their first readers. The copies of the
+  vertices and the normals by component do not cross: only a vector
+  implementation needs them.
 - Test: TestMathConformance in conformance_test.go
 
 ### D-006 CreateHull says why it fails
@@ -133,3 +134,16 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: `Checksum` returns the same value as the reference. It covers the
   pose and the velocity of each body, not the shapes.
 - Test: TestMathConformance in conformance_test.go
+
+### D-011 The collide functions return the manifold
+
+- File: convex_manifold.go (upstream `b3CollideSpheres` and the others)
+- Tier: T2
+- Reason: the reference writes to a manifold and a point buffer of the caller,
+  and returns nothing when the capacity is too small. Two convex shapes never
+  have more than four points.
+- Behaviour: each function returns a `LocalManifold` with room for four points,
+  and does not allocate. The caches can be nil. A `SATCache` with a type that
+  is not for two hulls panics, where the reference asserts.
+- Test: TestCollideDoesNotAllocate and TestCollideHullsRejectsAnotherCache in
+  manifold_test.go

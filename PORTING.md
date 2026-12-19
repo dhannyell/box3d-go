@@ -222,18 +222,21 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17 and 20 to 23 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17 and 20 to 24 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
   `types.go`.
-- Order 4: the first reader of `b3FloatW4` is the separating axis test of
-  order 24, so `lane.go` lands there.
+- Order 4: the first reader of `b3FloatW4` is the wide contact solver, so
+  `lane.go` lands there. The separating axis test needs no lanes: the port
+  computes one value at a time, as the reference does without SIMD, and the
+  bits are the same.
 - Order 8: `collision.go` holds the sphere, the capsule, the mass data, the
   casts, the mover plane and the structs of the distance functions. The other
   structs land with their readers.
-- Order 9: the planar hull, `b3Hull2D`, waits for the contact manifolds at
-  order 24. The hull map does not cross; see D-009.
+- Order 9: the planar hull, `b3Hull2D`, does not cross. The reference uses it
+  only when a build asks for more than four points in a manifold. The hull map
+  does not cross either; see D-009.
 - Orders 10 and 11: the submerged volumes land with the public surface.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
   and the material. The events, the counters, the joint definitions and debug
@@ -253,9 +256,9 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 23 have landed, with these gaps:
   time counts, but no body falls asleep until the islands land. `stepIndex`
   and the contact softness wait for their first reader.
 - Orders 18 and 19: the step needs no arena yet.
-- Order 23: the separating axis structs of `manifold.h` land at order 24, with
-  the test that fills them. The manifold structs and the axis cache of
-  `types.h` land there too.
+- Order 24: `LocalManifold` has no triangle fields yet. They land with the
+  triangle manifolds. `b3GetBestAxis` has no reader in the reference, so it
+  does not cross.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -266,7 +269,7 @@ file has no other dependency. What is left of order 38 is the continuous stage
 of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
-Order 24, `convex_manifold.go`, is next.
+Order 25, `triangle_manifold.go`, is next.
 
 ## The map
 
@@ -298,7 +301,7 @@ for a stage that has no order yet.
 | `src/recording.h`, `src/recording.c` (`b3HashWorldState`) | `checksum.go` | T0/T2 | foundation | 21 | The determinism witness, taken ahead of the recording subsystem that consumes it. See finding 3. |
 | `src/distance.c` | `distance.go` | T0/T2 | manifolds | 22 | Simplex solver, shape cast, time of impact, and `b3ClosestPointOnTriangle` from `math_functions.c`. The only iterative geometry in the library. Each stopping criterion keeps its form, and the trace compares the iteration counts. |
 | `src/manifold.h`, `src/manifold.c` | `manifold.go` | T0/T1 | manifolds | 23 | The shared narrowphase primitives: incident face search, polygon clipping, feature pairs. |
-| `src/convex_manifold.c`, `src/convex_manifold_wide.inl` | `convex_manifold.go` | T0/T1 | manifolds | 24 | 1602 and 825 lines. Sphere, capsule and hull against each other. The wide file holds the separating axis test between hulls. |
+| `src/convex_manifold.c`, `src/convex_manifold_wide.inl` | `convex_manifold.go`, `separating_axis.go` | T0/T1 | manifolds | 24 | 1602 and 825 lines. Sphere, capsule and hull against each other. The wide file holds the separating axis test between hulls. |
 | `src/triangle_manifold.c` | `triangle_manifold.go` | T0/T1 | manifolds | 25 | Convex shapes against a single triangle. Ports here because `shapes2` builds on it. |
 | `src/contact.h`, `src/contact.c` | `contact.go` | T0 | manifolds | 26 | Contact bookkeeping and the collide dispatch table. |
 | `src/table.h`, `src/table.c` | `table.go` | T0 | manifolds | 27 | Open-addressing set of contact pairs. |

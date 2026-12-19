@@ -253,3 +253,9 @@ func maxAbsRowSum(m Mat3) float32 {
 	a := AbsMat3(m)
 	return maxElement(a.Cx.Add(a.Cy).Add(a.Cz))
 }
+
+// isWithinSegments tells whether both closest points are on their segments,
+// and not only on the lines through them.
+func (r *SegmentDistanceResult) isWithinSegments() bool {
+	return 0 <= r.Fraction1 && r.Fraction1 <= 1 && 0 <= r.Fraction2 && r.Fraction2 <= 1
+}

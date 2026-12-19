@@ -16,6 +16,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined( _WIN32 )
@@ -1004,6 +1005,177 @@ static int clipPolygon( float* out, const float* f )
 	return n;
 }
 
+// Writes a convex hull: the half widths and the transform of a box, or a
+// cloud of up to 24 points. A count of zero means a box.
+static int putConvex( float* f, int kind )
+{
+	if ( kind % 6 < 3 )
+	{
+		b3Vec3 half = { randomRange( 0.2f, 1.5f ), kind % 6 == 2 ? 0.02f : randomRange( 0.2f, 1.5f ), randomRange( 0.2f, 1.5f ) };
+		f[0] = 0.0f;
+		put3( f + 1, half );
+		put7( f + 4, kind % 6 == 1 ? ( b3Transform ){ b3MulSV( 0.05f, randomVector() ), randomQuat() } : b3Transform_identity );
+		return 11;
+	}
+
+	int count;
+	do
+	{
+		int sides = 5 + (int)( randomBits() >> 29 );
+		// A very small prism has contact points that are too close to keep.
+		float size = randomBits() >> 30 == 0 ? 0.012f : 1.0f;
+		count = kind % 6 == 3 ? 8 + (int)( randomBits() >> 28 ) % 13 : kind % 6 == 4 ? 2 * sides : 24;
+		for ( int i = 0; i < count; ++i )
+		{
+			b3Vec3 p = { randomRange( -1, 1 ), randomRange( -1, 1 ), randomRange( -1, 1 ) };
+			if ( kind % 6 == 4 )
+			{
+				b3CosSin cs = b3ComputeCosSin( 6.2831853f * (float)( i / 2 ) / (float)sides );
+				p = b3MulSV( size, (b3Vec3){ cs.cosine, i % 2 ? 0.5f : -0.5f, cs.sine } );
+			}
+			put3( f + 1 + 3 * i, kind % 6 == 5 ? b3Normalize( p ) : p );
+		}
+	}
+	while ( b3CreateHull( (const b3Vec3*)( f + 1 ), count, B3_MAX_HULL_VERTICES ) == NULL );
+	f[0] = (float)count;
+	return 1 + 3 * count;
+}
+
+// The hulls leak. The tool ends at once.
+static b3HullData* getConvex( const float* f, int* n )
+{
+	const float* g = f + *n;
+	int count = (int)g[0];
+	if ( count == 0 )
+	{
+		b3BoxHull* box = malloc( sizeof( b3BoxHull ) );
+		*box = b3MakeTransformedBoxHull( g[1], g[2], g[3], get7( g + 4 ) );
+		*n += 11;
+		return &box->base;
+	}
+	*n += 1 + 3 * count;
+	return b3CreateHull( (const b3Vec3*)( g + 1 ), count, B3_MAX_HULL_VERTICES );
+}
+
+static int putCapsule( float* f, int c )
+{
+	b3Vec3 half = c % 3 ? (b3Vec3){ randomRange( 0.1f, 1.5f ), 0.0f, 0.0f } : randomVector();
+	half = c % 11 == 10 ? b3MulSV( 0.001f, half ) : half;
+	b3Vec3 center = c % 2 ? b3MulSV( 0.1f, randomVector() ) : b3Vec3_zero;
+	put3( f, b3Sub( center, half ) );
+	put3( f + 3, b3Add( center, half ) );
+	f[6] = randomRange( 0.05f, 0.5f );
+	return 7;
+}
+
+static int putSphere( float* f, int c )
+{
+	put3( f, c % 4 ? b3MulSV( 0.1f, randomVector() ) : b3Vec3_zero );
+	f[3] = randomRange( 0.05f, 1.0f );
+	return 4;
+}
+
+// Returns a pose of B where the points of B are at a chosen distance from the
+// points of A. Some poses align the axes, so that the features tie.
+static b3Transform placeConvex( const b3Vec3* a, int countA, const b3Vec3* b, int countB, float radius, int c )
+{
+	static const float gaps[8] = { -0.3f, -0.05f, -0.005f, 0.0f, 0.01f, 0.019f, 0.021f, 0.2f };
+	b3Vec3 up = { c % 8 < 4 ? 0.0f : randomRange( -0.1f, 0.1f ), 1.0f, 0.0f };
+	b3Vec3 direction = c % 3 ? up : b3Normalize( randomVector() );
+	b3Vec3 axes[3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+	b3Quat q = randomQuat();
+	switch ( c % 4 )
+	{
+		case 0: q = b3Quat_identity; break;
+		case 1: q = b3MakeQuatFromAxisAngle( axes[c / 4 % 3], 0.7853981634f * (float)( 1 + c / 12 % 2 ) ); break;
+		case 2: q = b3MakeQuatFromAxisAngle( randomUnit(), c % 8 == 2 ? randomRange( -0.004f, 0.004f ) : randomRange( -0.06f, 0.06f ) ); break;
+	}
+
+	b3DistanceInput input = { 0 };
+	input.proxyA = (b3ShapeProxy){ a, countA, 0.0f };
+	input.proxyB = (b3ShapeProxy){ b, countB, 0.0f };
+	input.transform = (b3Transform){ b3MulSV( 8.0f, direction ), q };
+	b3SimplexCache cache = { 0 };
+	b3DistanceOutput closest = b3ShapeDistance( &input, &cache, NULL, 0 );
+	// One pose in eight has B deep inside A.
+	float gap = c % 16 == 7 ? -0.9f : radius + gaps[randomBits() >> 29];
+	b3Vec3 side = c % 5 ? b3Vec3_zero : (b3Vec3){ randomRange( -0.5f, 0.5f ), 0.0f, randomRange( -0.5f, 0.5f ) };
+	input.transform.p = b3Add( b3MulAdd( input.transform.p, gap - closest.distance, closest.normal ), side );
+	return input.transform;
+}
+
+// Writes a pose and the poses after small motions.
+static int putMotion( float* f, b3Transform t, int count )
+{
+	static const float speeds[4] = { 0.0f, 0.001f, 0.01f, 0.1f };
+	for ( int i = 0; i < count; ++i )
+	{
+		put7( f + 7 * i, t );
+		float speed = speeds[randomBits() >> 30];
+		t.p = b3MulAdd( t.p, speed, randomVector() );
+		t.q = b3NormalizeQuat( b3MulQuat( t.q, b3MakeQuatFromAxisAngle( randomUnit(), speed ) ) );
+		if ( randomBits() >> 28 == 0 )
+		{
+			// A jump turns B over, so the cached features do not face each other.
+			t.q = b3MulQuat( t.q, (b3Quat){ { 1.0f, 0.0f, 0.0f }, 0.0f } );
+		}
+	}
+	return 7 * count;
+}
+
+static int putManifold( float* out, const b3LocalManifold* m )
+{
+	int n = 0;
+	out[n++] = (float)m->pointCount;
+	if ( m->pointCount > 0 )
+	{
+		n += put3( out + n, m->normal );
+	}
+	for ( int i = 0; i < m->pointCount; ++i )
+	{
+		n += put3( out + n, m->points[i].point );
+		out[n++] = m->points[i].separation;
+		n += putBits( out + n, b3MakeFeatureId( m->points[i].pair ) );
+	}
+	return n;
+}
+
+static int putAxis( float* out, b3SeparatingAxis axis )
+{
+	int n = put3( out, axis.normal );
+	out[n++] = axis.separation;
+	out[n++] = (float)axis.indexA;
+	out[n++] = (float)axis.indexB;
+	return n;
+}
+
+// Collides two hulls in each pose. A manual axis goes in the cache each time.
+static int collideHulls( float* out, const float* f )
+{
+	int k = 0, n = 0;
+	b3HullData* hullA = getConvex( f, &k );
+	b3HullData* hullB = getConvex( f, &k );
+	int manual = (int)f[k++];
+	b3SATCache cache = { 0 };
+	for ( int i = 0; i < 4; ++i )
+	{
+		if ( manual != 0 )
+		{
+			cache = (b3SATCache){ .type = (uint8_t)manual };
+		}
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideHulls( &m, 4, hullA, hullB, get7( f + k + 7 * i ), &cache );
+		n += putManifold( out + n, &m );
+		out[n++] = cache.separation;
+		out[n++] = (float)cache.type;
+		out[n++] = (float)cache.indexA;
+		out[n++] = (float)cache.indexB;
+		out[n++] = (float)cache.hit;
+	}
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -1714,6 +1886,125 @@ int main( void )
 			inCount += put3( in + inCount, p );
 		}
 		outCount = clipPolygon( out, in );
+	} );
+
+	CASES( "collideSpheres", 100, "", {
+		inCount = putSphere( in, c );
+		inCount += putSphere( in + 4, c / 4 );
+		b3Sphere a = getSphere( in );
+		b3Sphere b = getSphere( in + 4 );
+		// The first case has both centers at the same place.
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center, 1, &b.center, 1, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideSpheres( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideCapsuleAndSphere", 100, "", {
+		inCount = putCapsule( in, c );
+		inCount += putSphere( in + 7, c );
+		b3Capsule a = getCapsule( in );
+		b3Sphere b = getSphere( in + 7 );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center1, 2, &b.center, 1, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideCapsuleAndSphere( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideCapsules", 300, "", {
+		inCount = putCapsule( in, c );
+		inCount += putCapsule( in + 7, c / 3 );
+		b3Capsule a = getCapsule( in );
+		b3Capsule b = getCapsule( in + 7 );
+		b3Transform t = c == 0 ? b3Transform_identity : placeConvex( &a.center1, 2, &b.center1, 2, a.radius + b.radius, c );
+		inCount += put7( in + inCount, t );
+		b3LocalManifoldPoint points[4] = { 0 };
+		b3LocalManifold m = { .points = points };
+		b3CollideCapsules( &m, 4, &a, &b, t );
+		outCount = putManifold( out, &m );
+	} );
+	CASES( "collideHullAndSphere", 150, "", {
+		inCount = putConvex( in, c );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		inCount += putSphere( in + k, c );
+		b3Sphere b = getSphere( in + k );
+		// The center of some spheres is at the same distance to two faces.
+		b3Transform t = c % 12 == 0 ? b3Transform_identity
+									: placeConvex( b3GetHullPoints( a ), a->vertexCount, &b.center, 1, b.radius, c );
+		inCount += putMotion( in + inCount, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideHullAndSphere( &m, 4, a, &b, get7( in + k + 4 + 7 * i ), &cache );
+			outCount += putManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "collideHullAndCapsule", 600, "", {
+		inCount = putConvex( in, c / 4 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		inCount += putCapsule( in + k, c );
+		b3Capsule b = getCapsule( in + k );
+		// Half of the segments start inside the hull.
+		float radius = c % 8 < 4 ? b.radius : 0.0f;
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, &b.center1, 2, radius, c );
+		if ( c == 1 )
+		{
+			// The ends of the segment are over the edges of the face.
+			inCount = k + 7;
+			b = (b3Capsule){ { -in[1], 0.0f, 0.0f }, { in[1], 0.0f, 0.0f }, 0.25f };
+			put3( in + k, b.center1 );
+			put3( in + k + 3, b.center2 );
+			in[k + 6] = b.radius;
+			t = (b3Transform){ { 0.0f, in[2] + 0.2f, 0.0f }, b3Quat_identity };
+		}
+		inCount += putMotion( in + inCount, t, 3 );
+		b3SimplexCache cache = { 0 };
+		outCount = 0;
+		for ( int i = 0; i < 3; ++i )
+		{
+			b3LocalManifoldPoint points[4] = { 0 };
+			b3LocalManifold m = { .points = points };
+			b3CollideHullAndCapsule( &m, 4, a, &b, get7( in + k + 7 + 7 * i ), &cache );
+			outCount += putManifold( out + outCount, &m );
+			out[outCount++] = (float)cache.count;
+		}
+	} );
+	CASES( "separatingAxis", 300, "", {
+		inCount = putConvex( in, c );
+		inCount += putConvex( in + inCount, c / 6 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		b3HullData* b = getConvex( in, &k );
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += put7( in + inCount, t );
+		outCount = 0;
+		for ( int i = 0; i < 2; ++i )
+		{
+			b3AxisQuery q = b3ComputeSeparatingAxis( a, b, t, i == 1 );
+			outCount += putAxis( out + outCount, q.faceA );
+			outCount += putAxis( out + outCount, q.faceB );
+			outCount += putAxis( out + outCount, q.edge );
+			out[outCount++] = (float)q.separatedFeature;
+		}
+	} );
+	CASES( "collideHulls", 900, "", {
+		inCount = putConvex( in, c );
+		inCount += putConvex( in + inCount, c / 6 );
+		int k = 0;
+		b3HullData* a = getConvex( in, &k );
+		b3HullData* b = getConvex( in, &k );
+		in[inCount++] = c % 10 < 7 ? 0.0f : (float)( b3_manualFaceAxisA + c % 10 - 7 );
+		b3Transform t = placeConvex( b3GetHullPoints( a ), a->vertexCount, b3GetHullPoints( b ), b->vertexCount, 0.0f, c / 3 );
+		inCount += putMotion( in + inCount, t, 4 );
+		outCount = collideHulls( out, in );
 	} );
 
 	return 0;

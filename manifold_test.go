@@ -1,5 +1,7 @@
 package b3
 
+import "testing"
+
 func traceFindIncidentFace(a *traceArgs) []float32 {
 	normal := a.v3()
 	hull := a.hull()
@@ -43,4 +45,127 @@ func traceClipPolygon(a *traceArgs) []float32 {
 		}
 	}
 	return out
+}
+
+// convex reads a box or a cloud.
+func (a *traceArgs) convex() *HullData {
+	count := int(a.f())
+	if count == 0 {
+		return MakeTransformedBoxHull(a.f(), a.f(), a.f(), a.transform())
+	}
+	points := make([]Vec3, count)
+	for i := range points {
+		points[i] = a.v3()
+	}
+	hull, err := CreateHull(points, MaxHullVertices)
+	if err != nil {
+		panic(err)
+	}
+	return hull
+}
+
+func flatManifold(m LocalManifold) []float32 {
+	out := flat(m.PointCount)
+	if m.PointCount > 0 {
+		out = append(out, flat(m.Normal)...)
+	}
+	for _, p := range m.Points[:m.PointCount] {
+		out = append(out, flat(p.Point, p.Separation, uint64(p.Pair.id()))...)
+	}
+	return out
+}
+
+func traceCollideSpheres(a *traceArgs) []float32 {
+	return flatManifold(CollideSpheres(a.sphere(), a.sphere(), a.transform()))
+}
+
+func traceCollideCapsuleAndSphere(a *traceArgs) []float32 {
+	return flatManifold(CollideCapsuleAndSphere(a.capsule(), a.sphere(), a.transform()))
+}
+
+func traceCollideCapsules(a *traceArgs) []float32 {
+	return flatManifold(CollideCapsules(a.capsule(), a.capsule(), a.transform()))
+}
+
+func traceCollideHullAndSphere(a *traceArgs) []float32 {
+	hull, sphere := a.convex(), a.sphere()
+	var cache SimplexCache
+	var out []float32
+	for range 3 {
+		out = append(out, flatManifold(CollideHullAndSphere(hull, sphere, a.transform(), &cache))...)
+		out = append(out, float32(cache.Count))
+	}
+	return out
+}
+
+func traceCollideHullAndCapsule(a *traceArgs) []float32 {
+	hull, capsule := a.convex(), a.capsule()
+	var cache SimplexCache
+	var out []float32
+	for range 3 {
+		out = append(out, flatManifold(CollideHullAndCapsule(hull, capsule, a.transform(), &cache))...)
+		out = append(out, float32(cache.Count))
+	}
+	return out
+}
+
+func traceSeparatingAxis(a *traceArgs) []float32 {
+	hullA, hullB := a.convex(), a.convex()
+	transform := a.transform()
+	var out []float32
+	for _, earlyReturn := range []bool{false, true} {
+		q := computeSeparatingAxis(hullA, hullB, transform, earlyReturn)
+		for _, axis := range []separatingAxis{q.faceA, q.faceB, q.edge} {
+			out = append(out, flat(axis.normal, axis.separation, axis.indexA, axis.indexB)...)
+		}
+		out = append(out, float32(q.separatedFeature))
+	}
+	return out
+}
+
+func traceCollideHulls(a *traceArgs) []float32 {
+	hullA, hullB := a.convex(), a.convex()
+	manual := SeparatingFeature(a.f())
+	var cache SATCache
+	var out []float32
+	for range 4 {
+		if manual != InvalidAxis {
+			cache = SATCache{Type: manual}
+		}
+		out = append(out, flatManifold(CollideHulls(hullA, hullB, a.transform(), &cache))...)
+		out = append(out, flat(cache.Separation, int(cache.Type), int(cache.IndexA), int(cache.IndexB), cache.Hit)...)
+	}
+	return out
+}
+
+// A step runs these for every pair of shapes that are close.
+func TestCollideDoesNotAllocate(t *testing.T) {
+	box := MakeCubeHull(0.5)
+	sphere := &Sphere{Radius: 0.5}
+	capsule := &Capsule{Center1: Vec3{X: -0.3}, Center2: Vec3{X: 0.3}, Radius: 0.5}
+	touching := Transform{P: Vec3{Y: 0.99}, Q: QuatIdentity()}
+	for name, collide := range map[string]func() LocalManifold{
+		"hulls":           func() LocalManifold { return CollideHulls(box, box, touching, nil) },
+		"hull, sphere":    func() LocalManifold { return CollideHullAndSphere(box, sphere, touching, nil) },
+		"hull, capsule":   func() LocalManifold { return CollideHullAndCapsule(box, capsule, touching, nil) },
+		"capsules":        func() LocalManifold { return CollideCapsules(capsule, capsule, touching) },
+		"capsule, sphere": func() LocalManifold { return CollideCapsuleAndSphere(capsule, sphere, touching) },
+	} {
+		if collide().PointCount == 0 {
+			t.Errorf("%s: no contact", name)
+		}
+		if n := testing.AllocsPerRun(10, func() { collide() }); n != 0 {
+			t.Errorf("%s: %v allocations", name, n)
+		}
+	}
+}
+
+func TestCollideHullsRejectsAnotherCache(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("a cache with ClosestPointsAxis must panic")
+		}
+	}()
+	box := MakeCubeHull(0.5)
+	CollideHulls(box, box, TransformIdentity(), &SATCache{Type: ClosestPointsAxis})
 }
