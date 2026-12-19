@@ -3,8 +3,11 @@
 // See README.md for the build and the format.
 #include "aabb.h"
 #include "body.h"
+#include "constraint_graph.h"
 #include "contact.h"
+#include "dynamic_tree.h"
 #include "hull.h"
+#include "island.h"
 #include "math_internal.h"
 #include "manifold.h"
 #include "physics_world.h"
@@ -1620,6 +1623,786 @@ static int updateContact( float* out, const float* f )
 	return n;
 }
 
+// Hashes the nodes and the proxies of a tree. The slots above the used ones
+// do not count, because the two libraries grow their arrays differently.
+static int putTree( float* out, const b3DynamicTree* tree, int proxyEnd )
+{
+	uint64_t digest = digestWords( 14695981039346656037ull, tree->nodes, tree->nodeEnd * (int)sizeof( b3TreeNode ) );
+	digest = digestWords( digest, tree->parents, tree->nodeEnd * (int)sizeof( int32_t ) );
+	for ( int i = 0; i < proxyEnd; ++i )
+	{
+		const b3TreeProxy* proxy = tree->proxies + i;
+		digest = digestWords( digest, &proxy->userData, sizeof( uint64_t ) );
+		digest = digestWords( digest, &proxy->categoryBits, sizeof( uint64_t ) );
+		digest = digestWords( digest, &proxy->node, sizeof( int32_t ) );
+	}
+	int n = putBits( out, digest );
+	out[n++] = (float)tree->pairFreeList;
+	out[n++] = (float)tree->dfsOrdered;
+	return n;
+}
+
+// The boxes sit on a coarse grid, so that many costs are equal.
+static b3AABB pickBox( int pick )
+{
+	b3Vec3 lower = { 0.75f * ( pick % 23 - 11 ), 0.75f * ( pick / 23 % 19 - 9 ), 0.75f * ( pick / 437 % 17 - 8 ) };
+	b3Vec3 size = { 0.6f * ( pick / 7429 % 5 ), 0.6f * ( pick / 37145 % 4 ), 0.6f * ( 1 + pick / 148580 % 6 ) };
+	return (b3AABB){ lower, b3Add( lower, size ) };
+}
+
+typedef struct TreeVisit
+{
+	const b3DynamicTree* tree;
+	b3Vec3 point;
+	uint64_t digest;
+	int count, limit;
+} TreeVisit;
+
+static void recordVisit( TreeVisit* visit, int proxyId, uint64_t userData, float value )
+{
+	int32_t id = proxyId;
+	visit->digest = digestWords( visit->digest, &id, sizeof( id ) );
+	visit->digest = digestWords( visit->digest, &userData, sizeof( userData ) );
+	visit->digest = digestWords( visit->digest, &value, sizeof( value ) );
+	visit->count += 1;
+}
+
+static bool visitQuery( int proxyId, uint64_t userData, void* context )
+{
+	TreeVisit* visit = context;
+	recordVisit( visit, proxyId, userData, 0.0f );
+	return visit->count < visit->limit;
+}
+
+static float visitClosest( float best, int proxyId, uint64_t userData, void* context )
+{
+	TreeVisit* visit = context;
+	recordVisit( visit, proxyId, userData, best );
+	b3Vec3 center = b3AABB_Center( b3DynamicTree_GetAABB( visit->tree, proxyId ) );
+	return proxyId % 5 == 0 ? best : b3DistanceSquared( center, visit->point );
+}
+
+static float visitCast( TreeVisit* visit, int proxyId, uint64_t userData, float maxFraction )
+{
+	recordVisit( visit, proxyId, userData, maxFraction );
+	if ( visit->count >= visit->limit )
+	{
+		return 0.0f;
+	}
+	return proxyId % 4 == 0 ? -1.0f : proxyId % 4 == 1 ? 0.75f * maxFraction : maxFraction;
+}
+
+static float visitRay( const b3RayCastInput* input, int proxyId, uint64_t userData, void* context )
+{
+	return visitCast( context, proxyId, userData, input->maxFraction );
+}
+
+static float visitBox( const b3BoxCastInput* input, int proxyId, uint64_t userData, void* context )
+{
+	return visitCast( context, proxyId, userData, input->maxFraction );
+}
+
+// Changes and queries a tree in a random order. Two inputs select each
+// operation and its boxes.
+static int dynamicTree( float* out, const float* f, int count )
+{
+	b3DynamicTree tree = b3DynamicTree_Create( 0 );
+	int ids[128];
+	int idCount = 0, proxyEnd = 0, n = 0;
+	for ( int i = 0; i < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		b3AABB box = pickBox( pick );
+		uint64_t bits = 1ull << pick % 4 | 1ull << pick / 4 % 4;
+		if ( kind >= 24 )
+		{
+			b3AABB other = pickBox( pick / 3 );
+			b3Vec3 delta = b3Sub( other.upperBound, box.lowerBound );
+			TreeVisit visit = { &tree, box.lowerBound, 14695981039346656037ull, 0, pick % 9 == 0 ? 2 : 1000 };
+			bool all = pick % 5 == 0;
+			float value = 0.0f;
+			b3TreeStats stats;
+			if ( kind < 26 )
+			{
+				stats = b3DynamicTree_Query( &tree, b3AABB_Union( box, other ), bits, all, visitQuery, &visit );
+			}
+			else if ( kind < 28 )
+			{
+				value = pick % 2 ? 1000.0f : 4.0f;
+				stats = b3DynamicTree_QueryClosest( &tree, visit.point, bits, all, visitClosest, &visit, &value );
+			}
+			else if ( kind < 30 )
+			{
+				b3RayCastInput input = { box.lowerBound, delta, pick % 4 ? 1.0f : 0.5f };
+				stats = b3DynamicTree_RayCast( &tree, &input, bits, all, visitRay, &visit );
+			}
+			else
+			{
+				b3BoxCastInput input = { box, delta, pick % 4 ? 1.0f : 0.5f };
+				stats = b3DynamicTree_BoxCast( &tree, &input, bits, all, visitBox, &visit );
+			}
+			out[n++] = (float)stats.nodeVisits;
+			out[n++] = (float)stats.leafVisits;
+			out[n++] = value;
+			n += putBits( out + n, visit.digest );
+			continue;
+		}
+
+		int slot = idCount == 0 ? 0 : pick % idCount;
+		int id = idCount == 0 ? 0 : ids[slot];
+		if ( kind < 10 || idCount == 0 )
+		{
+			id = b3CreateTreeProxyInternal( &tree, box, bits, (uint64_t)pick, pick % 3 == 0 );
+			ids[idCount++] = id;
+			proxyEnd = b3MaxInt( proxyEnd, id + 1 );
+			out[n++] = (float)id;
+		}
+		else if ( kind < 13 )
+		{
+			b3DynamicTree_DestroyProxy( &tree, id );
+			ids[slot] = ids[--idCount];
+		}
+		else if ( kind < 16 )
+		{
+			b3DynamicTree_MoveProxyInternal( &tree, id, box, pick % 2 == 0 );
+		}
+		else if ( kind < 18 )
+		{
+			b3DynamicTree_EnlargeProxy( &tree, id, b3AABB_Union( box, b3DynamicTree_GetAABB( &tree, id ) ) );
+		}
+		else if ( kind < 19 )
+		{
+			b3DynamicTree_SetCategoryBits( &tree, id, bits );
+		}
+		else if ( kind < 21 )
+		{
+			out[n++] = (float)b3DynamicTree_Rebuild( &tree, kind == 20 );
+		}
+		else if ( kind < 22 )
+		{
+			b3DynamicTree_ClearMoved( &tree );
+		}
+		else if ( tree.dfsOrdered )
+		{
+			for ( int j = 0; j < 3; ++j )
+			{
+				b3DynamicTree_MarkProxyMoved( &tree, ids[( pick + j ) % idCount], pickBox( pick / ( 1 + j ) ) );
+			}
+			b3DynamicTree_Refit( &tree );
+		}
+		n += putTree( out + n, &tree, proxyEnd );
+	}
+	out[n++] = (float)b3DynamicTree_GetProxyCount( &tree );
+	out[n++] = (float)b3DynamicTree_GetHeight( &tree );
+	out[n++] = b3DynamicTree_GetAreaRatio( &tree );
+	n += put6( out + n, b3DynamicTree_GetRootBounds( &tree ) );
+	b3DynamicTree_Destroy( &tree );
+	return n;
+}
+
+static bool noTouch( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)shapeIdA, (void)shapeIdB, (void)point, (void)normal, (void)context;
+	return false;
+}
+
+static bool pickPair( b3ShapeId shapeIdA, b3ShapeId shapeIdB, void* context )
+{
+	(void)context;
+	return ( 7 * shapeIdA.index1 + 2 * shapeIdB.index1 ) % 4 != 0;
+}
+
+static void createPairShape( b3BodyId bodyId, int pick, bool fast )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.filter.categoryBits = 1ull << pick % 3;
+	def.filter.maskBits = fast ? 0 : pick % 6 == 0 ? 3 : UINT64_MAX;
+	def.filter.groupIndex = fast ? 0 : pick % 11 == 0 ? 1 : pick % 13 == 0 ? -2 : 0;
+	def.enableCustomFiltering = pick % 4 == 0;
+	def.enablePreSolveEvents = true;
+	def.invokeContactCreation = pick % 5 != 0;
+	b3Vec3 offset = { 0.3f * ( pick % 7 - 3 ), 0.0f, 0.0f };
+	if ( pick % 2 )
+	{
+		b3Sphere sphere = { offset, 0.5f };
+		b3CreateSphereShape( bodyId, &def, &sphere );
+		return;
+	}
+	b3BoxHull box = b3MakeBoxHull( 0.3f, 0.6f, 0.9f );
+	b3CreateHullShape( bodyId, &def, &box.base );
+}
+
+static b3BodyId createPairBody( b3WorldId worldId, int pick, bool fast )
+{
+	b3BodyDef def = b3DefaultBodyDef();
+	def.type = pick % 5 < 3 ? b3_dynamicBody : pick % 5 == 3 ? b3_staticBody : b3_kinematicBody;
+	def.isEnabled = pick % 19 != 0;
+	def.isAwake = pick % 7 > 1;
+	def.isBullet = pick % 3 == 0;
+	def.position = (b3Vec3){ 0.6f * ( pick / 5 % 9 - 4 ), 0.6f * ( pick / 45 % 5 - 2 ), 0.6f * ( pick / 225 % 9 - 4 ) };
+	float speed = fast ? 30.0f : 2.0f;
+	def.linearVelocity = (b3Vec3){ speed * ( pick / 2025 % 7 - 3 ), speed * ( pick / 14175 % 7 - 3 ), speed };
+	def.angularVelocity = (b3Vec3){ 1.0f, 2.0f, 3.0f };
+	b3BodyId bodyId = b3CreateBody( worldId, &def );
+	createPairShape( bodyId, pick / 7, fast );
+	return bodyId;
+}
+
+// Hashes the fields that link the contacts. The contacts never touch, but the
+// reference still updates their other fields.
+static int putPairs( float* out, b3World* world )
+{
+	uint64_t digest = 14695981039346656037ull;
+	for ( int i = 0; i < world->contacts.count; ++i )
+	{
+		const b3Contact* c = world->contacts.data + i;
+		int32_t words[14] = { (int32_t)c->generation, c->contactId };
+		if ( c->contactId != B3_NULL_INDEX )
+		{
+			int32_t links[] = { c->setIndex,		   c->localIndex,		c->shapeIdA,		 c->shapeIdB,
+								c->encodedBodySimA,	   c->encodedBodySimB,	c->edges[0].bodyId,	 c->edges[0].prevKey,
+								c->edges[0].nextKey,   c->edges[1].bodyId,	c->edges[1].prevKey, c->edges[1].nextKey };
+			memcpy( words + 2, links, sizeof( links ) );
+		}
+		digest = digestWords( digest, words, sizeof( words ) );
+	}
+	int n = putBits( out, digest );
+	out[n++] = (float)world->broadPhase.pairSet.count;
+	return n;
+}
+
+// Steps bodies whose boxes overlap. The pre-solve callback keeps the shapes
+// from touching, so that only the broad phase acts. With fast bodies, the
+// filters reject every pair, and the bodies pass through each other.
+static int broadPhase( float* out, const float* f, int count )
+{
+	bool fast = f[0] != 0.0f;
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.enableContinuous = fast;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3World_SetPreSolveCallback( worldId, noTouch, NULL );
+	b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
+
+	b3BodyId bodies[128];
+	int bodyCount = 0, stepCount = 0, n = 0;
+	for ( int i = 1; i + 1 < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 4 || bodyCount == 0 )
+		{
+			bodies[bodyCount++] = createPairBody( worldId, pick, fast );
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		if ( kind < 13 )
+		{
+			// The bodies would fall asleep after half a second.
+			if ( stepCount == 28 )
+			{
+				continue;
+			}
+			stepCount += 1;
+			b3World_Step( worldId, pick % 6 == 0 ? 0.0f : 1.0f / 60.0f, 2 );
+			for ( int j = 0; j < b3_bodyTypeCount; ++j )
+			{
+				// Every proxy has a shape.
+				const b3DynamicTree* tree = world->broadPhase.trees + j;
+				int proxyEnd = 0;
+				for ( int k = 0; k < tree->proxyCapacity; ++k )
+				{
+					proxyEnd = tree->proxies[k].node != B3_NULL_INDEX ? k + 1 : proxyEnd;
+				}
+				n += putTree( out + n, tree, proxyEnd );
+			}
+			n += putPairs( out + n, world );
+		}
+		else if ( kind < 15 )
+		{
+			b3Vec3 p = { 0.6f * ( pick % 9 - 4 ), 0.6f * ( pick / 9 % 5 - 2 ), 0.6f * ( pick / 45 % 9 - 4 ) };
+			if ( pick % 4 == 0 )
+			{
+				// The fat box still holds the shape.
+				p = b3Add( b3Body_GetPosition( target ), (b3Vec3){ 0.001f, 0.0f, 0.0f } );
+				b3Body_SetTransform( target, p, b3Body_GetRotation( target ) );
+				continue;
+			}
+			b3Body_SetTransform( target, p, b3MakeQuatFromAxisAngle( b3Vec3_axisY, 0.1f * ( pick % 30 ) ) );
+		}
+		else if ( kind < 16 )
+		{
+			createPairShape( target, pick / 3, fast );
+		}
+		else if ( kind < 17 )
+		{
+			b3ShapeId shapes[64];
+			int shapeCount = b3Body_GetShapes( target, shapes, 64 );
+			if ( shapeCount > 0 )
+			{
+				b3DestroyShape( shapes[pick / 7 % shapeCount], true );
+			}
+		}
+		else if ( kind < 18 )
+		{
+			b3Body_SetLinearVelocity( target, (b3Vec3){ 1.0f * ( pick % 9 - 4 ), 1.0f, 0.0f } );
+		}
+		else
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+	n += putLinks( out + n, world );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+static uint64_t digestInt( uint64_t digest, int value )
+{
+	int32_t word = value;
+	return digestWords( digest, &word, sizeof( word ) );
+}
+
+// Hashes the links of the bodies, the contacts, the islands, the solver sets
+// and the graph colors, and the events. One hash for each shows where two
+// worlds differ.
+static int putIslands( float* out, b3World* world )
+{
+	uint64_t bodies = 14695981039346656037ull, contacts = bodies, islands = bodies, sets = bodies, colors = bodies;
+	uint64_t events = bodies;
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		const b3Body* b = world->bodies.data + i;
+		bodies = digestInt( bodies, b->id );
+		if ( b->id == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		int words[] = { b->setIndex,	  b->localIndex,	 b->islandId,	 b->islandIndex,
+						b->bodyMoveIndex, b->headContactKey, b->contactCount };
+		bodies = digestWords( bodies, words, sizeof( words ) );
+		bodies = digestWords( bodies, &b->sleepTime, sizeof( float ) );
+	}
+	for ( int i = 0; i < world->contacts.count; ++i )
+	{
+		const b3Contact* c = world->contacts.data + i;
+		contacts = digestInt( contacts, c->contactId );
+		if ( c->contactId == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		// The port does not need the hint for the prefetch.
+		int words[] = { c->setIndex,		c->localIndex,		c->colorIndex, c->islandId, c->islandIndex,
+						c->encodedBodySimA, c->encodedBodySimB, (int)( c->flags & ~b3_simRecycleHint ), c->manifoldCount };
+		contacts = digestWords( contacts, words, sizeof( words ) );
+		for ( int j = 0; j < c->manifoldCount; ++j )
+		{
+			const b3Manifold* m = c->manifolds + j;
+			contacts = digestInt( contacts, m->pointCount );
+			for ( int k = 0; k < m->pointCount; ++k )
+			{
+				const b3ManifoldPoint* p = m->points + k;
+				contacts = digestWords( contacts, &p->separation, sizeof( float ) );
+				contacts = digestWords( contacts, &p->baseSeparation, sizeof( float ) );
+				contacts = digestInt( contacts, (int)p->featureId );
+				contacts = digestInt( contacts, p->persisted );
+			}
+		}
+	}
+	for ( int i = 0; i < world->islands.count; ++i )
+	{
+		const b3Island* island = world->islands.data + i;
+		islands = digestInt( islands, island->setIndex );
+		if ( island->setIndex == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		int words[] = { island->localIndex, island->constraintRemoveCount, island->bodies.count, island->contacts.count };
+		islands = digestWords( islands, words, sizeof( words ) );
+		islands = digestWords( islands, island->bodies.data, island->bodies.count * (int)sizeof( int ) );
+		islands = digestWords( islands, island->contacts.data, island->contacts.count * (int)sizeof( b3ContactLink ) );
+	}
+	islands = digestInt( islands, world->splitIslandId );
+	for ( int i = 0; i < b3GetSolverSetCount( world ); ++i )
+	{
+		const b3SolverSet* set = b3GetSolverSet( world, i );
+		int words[] = { set->setIndex, set->bodySims.count, set->contactIndices.count, set->islandSims.count };
+		sets = digestWords( sets, words, sizeof( words ) );
+		for ( int j = 0; j < set->bodySims.count; ++j )
+		{
+			sets = digestInt( sets, set->bodySims.data[j].bodyId );
+		}
+		sets = digestWords( sets, set->contactIndices.data, set->contactIndices.count * (int)sizeof( int ) );
+		sets = digestWords( sets, set->islandSims.data, set->islandSims.count * (int)sizeof( b3IslandSim ) );
+	}
+	for ( int i = 0; i < B3_GRAPH_COLOR_COUNT; ++i )
+	{
+		const b3GraphColor* color = world->constraintGraph.colors + i;
+		colors = digestInt( colors, color->convexContacts.count + color->contacts.count );
+		colors = digestWords( colors, color->convexContacts.data, color->convexContacts.count * (int)sizeof( int ) );
+		for ( int j = 0; j < color->contacts.count; ++j )
+		{
+			colors = digestInt( colors, color->contacts.data[j].contactId );
+		}
+		// The two libraries grow the bits in different steps.
+		for ( int j = 0; j < (int)color->bodySet.blockCount; ++j )
+		{
+			if ( color->bodySet.bits[j] != 0 )
+			{
+				colors = digestInt( colors, j );
+				colors = digestWords( colors, color->bodySet.bits + j, sizeof( uint64_t ) );
+			}
+		}
+	}
+
+	b3WorldId worldId = { world->worldId + 1, world->generation };
+	b3ContactEvents contactEvents = b3World_GetContactEvents( worldId );
+	for ( int i = 0; i < contactEvents.beginCount; ++i )
+	{
+		const b3ContactBeginTouchEvent* event = contactEvents.beginEvents + i;
+		events = digestInt( events, event->shapeIdA.index1 );
+		events = digestInt( events, event->shapeIdB.index1 );
+		events = digestInt( events, event->contactId.index1 );
+		events = digestInt( events, (int)event->contactId.generation );
+	}
+	for ( int i = 0; i < contactEvents.endCount; ++i )
+	{
+		const b3ContactEndTouchEvent* event = contactEvents.endEvents + i;
+		events = digestInt( events, event->shapeIdA.index1 );
+		events = digestInt( events, event->shapeIdB.index1 );
+		events = digestInt( events, -event->contactId.index1 );
+		events = digestInt( events, (int)event->contactId.generation );
+	}
+	b3BodyEvents bodyEvents = b3World_GetBodyEvents( worldId );
+	for ( int i = 0; i < bodyEvents.moveCount; ++i )
+	{
+		events = digestInt( events, bodyEvents.moveEvents[i].bodyId.index1 );
+		events = digestInt( events, bodyEvents.moveEvents[i].fellAsleep );
+	}
+
+	uint64_t digests[] = { bodies, contacts, islands, sets, colors, events };
+	int n = 0;
+	for ( int i = 0; i < 6; ++i )
+	{
+		n += putBits( out + n, digests[i] );
+	}
+	return n;
+}
+
+static void createIslandShape( b3BodyId bodyId, int pick, float size )
+{
+	// The solver cannot move a body without a mass, so the trace does not need
+	// the solver.
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.density = 0.0f;
+	def.enableContactEvents = pick % 3 != 0;
+	def.enableSpeculativeContact = pick % 11 != 0;
+	if ( pick % 2 )
+	{
+		b3Sphere sphere = { b3Vec3_zero, 0.5f * size };
+		b3CreateSphereShape( bodyId, &def, &sphere );
+		return;
+	}
+	b3BoxHull box = b3MakeBoxHull( 0.4f * size, 0.5f * size, 0.6f * size );
+	b3CreateHullShape( bodyId, &def, &box.base );
+}
+
+static b3Vec3 pickPlace( int pick, float spacing )
+{
+	return (b3Vec3){ spacing * ( pick % 7 - 3 ), spacing * ( pick / 7 % 5 - 2 ), spacing * ( pick / 35 % 7 - 3 ) };
+}
+
+static b3Vec3 pickVelocity( int pick )
+{
+	return pick % 3 ? b3Vec3_zero : (b3Vec3){ 0.1f * ( pick % 13 - 6 ), 0.1f * ( pick / 13 % 9 - 4 ), 0.0f };
+}
+
+// Steps bodies without a mass that begin and stop to touch, sleep and wake. A
+// crowded world puts its bodies around a large one, which needs more contacts
+// than there are colors. In the third kind of world, the others are static.
+static int islands( float* out, const float* f, int count )
+{
+	bool crowded = f[0] != 0.0f;
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.enableContinuous = false;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	float spacing = crowded ? 0.45f : 0.7f;
+
+	b3BodyId bodies[128];
+	int bodyCount = 0, n = 0;
+	for ( int i = 1; i + 1 < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 2 || bodyCount == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = bodyCount == 0 ? b3_dynamicBody : f[0] == 2.0f ? b3_staticBody : pick % 8 < 6 ? b3_dynamicBody : pick % 8 == 6 ? b3_staticBody : b3_kinematicBody;
+			def.isAwake = pick % 9 != 0;
+			def.enableSleep = pick % 31 != 0;
+			def.enableContactRecycling = pick % 10 != 0;
+			def.position = pickPlace( pick / 8, spacing );
+			def.linearVelocity = pickVelocity( pick / 5 );
+			def.angularVelocity = (b3Vec3){ 0.0f, def.linearVelocity.x, 0.0f };
+			b3BodyId bodyId = b3CreateBody( worldId, &def );
+			createIslandShape( bodyId, pick / 3, crowded && bodyCount == 0 ? 5.0f : 1.0f );
+			bodies[bodyCount++] = bodyId;
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		if ( kind < 13 )
+		{
+			b3World_Step( worldId, pick % 10 == 0 ? 0.0f : 0.1f, 1 );
+			n += putIslands( out + n, world );
+		}
+		else if ( kind < 14 )
+		{
+			b3Body_SetTransform( target, pickPlace( pick / 5, spacing ), b3Body_GetRotation( target ) );
+		}
+		else if ( kind < 16 )
+		{
+			b3Body_SetLinearVelocity( target, pickVelocity( pick / 7 ) );
+			b3Body_SetAngularVelocity( target, b3Vec3_zero );
+		}
+		else if ( kind < 17 )
+		{
+			b3ShapeId shapes[64];
+			int shapeCount = b3Body_GetShapes( target, shapes, 64 );
+			if ( pick % 3 || shapeCount == 0 )
+			{
+				createIslandShape( target, pick / 3, 1.2f );
+			}
+			else
+			{
+				b3DestroyShape( shapes[pick / 7 % shapeCount], true );
+			}
+		}
+		else if ( kind < 18 )
+		{
+			b3Body_SetAwake( target, pick % 3 == 0 );
+		}
+		else if ( kind < 19 )
+		{
+			b3World_EnableSleeping( worldId, pick % 4 != 0 );
+		}
+		else
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+	n += putIslands( out + n, world );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Hashes the state of the world, the impulses and the hit events.
+static int putImpulses( float* out, b3World* world )
+{
+	uint64_t impulses = 14695981039346656037ull, hits = impulses;
+	for ( int i = 0; i < world->contacts.count; ++i )
+	{
+		const b3Contact* c = world->contacts.data + i;
+		for ( int j = 0; c->contactId != B3_NULL_INDEX && j < c->manifoldCount; ++j )
+		{
+			const b3Manifold* m = c->manifolds + j;
+			impulses = digestWords( impulses, &m->normal, sizeof( b3Vec3 ) );
+			impulses = digestWords( impulses, &m->twistImpulse, sizeof( float ) );
+			impulses = digestWords( impulses, &m->frictionImpulse, sizeof( b3Vec3 ) );
+			impulses = digestWords( impulses, &m->rollingImpulse, sizeof( b3Vec3 ) );
+			for ( int k = 0; k < m->pointCount; ++k )
+			{
+				float values[] = { m->points[k].normalImpulse, m->points[k].totalNormalImpulse, m->points[k].normalVelocity };
+				impulses = digestWords( impulses, values, sizeof( values ) );
+			}
+		}
+	}
+
+	b3WorldId worldId = { world->worldId + 1, world->generation };
+	b3ContactEvents events = b3World_GetContactEvents( worldId );
+	for ( int i = 0; i < events.hitCount; ++i )
+	{
+		const b3ContactHitEvent* e = events.hitEvents + i;
+		hits = digestInt( hits, e->shapeIdA.index1 );
+		hits = digestInt( hits, e->shapeIdB.index1 );
+		hits = digestInt( hits, e->contactId.index1 );
+		hits = digestInt( hits, (int)e->userMaterialIdA );
+		hits = digestInt( hits, (int)e->userMaterialIdB );
+		hits = digestWords( hits, &e->point, sizeof( b3Vec3 ) );
+		hits = digestWords( hits, &e->normal, sizeof( b3Vec3 ) );
+		hits = digestWords( hits, &e->approachSpeed, sizeof( float ) );
+		hits = digestWords( hits, &e->linearVelocityA, sizeof( b3Vec3 ) );
+		hits = digestWords( hits, &e->angularVelocityA, sizeof( b3Vec3 ) );
+		hits = digestWords( hits, &e->linearVelocityB, sizeof( b3Vec3 ) );
+		hits = digestWords( hits, &e->angularVelocityB, sizeof( b3Vec3 ) );
+	}
+	int n = putBits( out, b3HashWorldState( world ) );
+	n += putBits( out + n, impulses );
+	return n + putBits( out + n, hits );
+}
+
+static void createSolverShape( b3BodyId bodyId, int pick, float size, bool continuous )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.enableCustomFiltering = continuous && pick % 5 == 0;
+	def.enablePreSolveEvents = continuous && pick % 6 == 0;
+	def.filter.groupIndex = continuous && pick % 7 == 0 ? -1 : 0;
+	def.density = pick % 13 == 0 ? 50.0f : 1000.0f;
+	def.enableContactEvents = true;
+	def.enableHitEvents = pick % 4 == 0;
+	def.baseMaterial.friction = 0.3f * ( pick % 5 );
+	def.baseMaterial.restitution = pick % 3 == 0 ? 0.4f * ( pick % 4 ) : 0.0f;
+	def.baseMaterial.rollingResistance = pick % 7 < 2 ? 0.1f : 0.0f;
+	def.baseMaterial.tangentVelocity = pick % 11 == 0 ? (b3Vec3){ 2.0f, 0.5f, 1.0f } : b3Vec3_zero;
+	def.baseMaterial.userMaterialId = (uint64_t)( pick % 100 );
+	pick /= 8;
+	if ( pick % 4 == 0 )
+	{
+		b3Sphere sphere = { { 0.1f * size, 0.0f, 0.0f }, 0.5f * size };
+		b3CreateSphereShape( bodyId, &def, &sphere );
+	}
+	else if ( pick % 4 == 1 )
+	{
+		b3Capsule capsule = { { -0.3f * size, 0.0f, 0.0f }, { 0.3f * size, 0.0f, 0.0f }, 0.3f * size };
+		b3CreateCapsuleShape( bodyId, &def, &capsule );
+	}
+	else
+	{
+		b3BoxHull box = b3MakeBoxHull( 0.5f * size, 0.4f * size, 0.6f * size );
+		b3CreateHullShape( bodyId, &def, &box.base );
+	}
+}
+
+// Steps bodies that fall on the ground, push each other, slide, roll and
+// bounce. A crowded world puts them around a large sphere or box, so that
+// some contacts get the overflow color. In the third kind of world, the others are
+// static.
+static bool pickHit( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)context;
+	return ( shapeIdA.index1 + 3 * shapeIdB.index1 ) % 5 != 0 || point.x + normal.y > 0.5f;
+}
+
+static int contactSteps( float* out, const float* f, int count )
+{
+	// The kinds from 3 are the same worlds with continuous collision, where the
+	// bodies are faster and the ground is thin.
+	int worldKind = (int)f[0] % 3, settings = (int)f[1], subStepCount = (int)f[2];
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	bool continuous = f[0] >= 3.0f;
+	float speed = continuous ? 90.0f : 15.0f;
+	worldDef.enableContinuous = continuous;
+	worldDef.gravity = settings % 3 ? (b3Vec3){ 0.0f, -10.0f, 0.0f } : (b3Vec3){ 3.0f, -9.0f, 1.0f };
+	worldDef.restitutionIterations = settings % 4;
+	worldDef.enableRestitutionPropagation = settings % 5 == 0;
+	worldDef.restitutionThreshold = settings % 7 ? 1.0f : 0.1f;
+	worldDef.contactHertz = settings % 11 == 0 ? 0.0f : settings % 11 == 1 ? 5.0f : 30.0f;
+	worldDef.contactDampingRatio = settings % 13 ? 10.0f : 0.5f;
+	worldDef.contactSpeed = settings % 17 ? 3.0f : 0.2f;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3World_EnableWarmStarting( worldId, settings % 6 != 5 );
+	if ( continuous )
+	{
+		b3World_SetPreSolveCallback( worldId, pickHit, NULL );
+		b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
+	}
+
+	b3BodyId bodies[128];
+	int bodyCount = 0, n = 0;
+	for ( int i = 3; i + 1 < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind < 2 || bodyCount == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			if ( bodyCount == 0 )
+			{
+				def.type = worldKind == 0 ? b3_staticBody : b3_dynamicBody;
+				def.fixedRotation = settings % 8 == 5;
+				bodies[bodyCount++] = b3CreateBody( worldId, &def );
+				b3ShapeDef shapeDef = b3DefaultShapeDef();
+				if ( worldKind == 0 )
+				{
+					b3BoxHull box = b3MakeBoxHull( 8.0f, continuous ? 0.05f : 1.0f, 8.0f );
+					b3CreateHullShape( bodies[0], &shapeDef, &box.base );
+				}
+				else
+				{
+					shapeDef.enableHitEvents = settings % 2 == 0;
+					if ( settings % 3 == 0 )
+					{
+						b3BoxHull box = b3MakeBoxHull( 2.2f, 2.0f, 2.1f );
+						b3CreateHullShape( bodies[0], &shapeDef, &box.base );
+					}
+					else
+					{
+						b3Sphere sphere = { b3Vec3_zero, 2.5f };
+						b3CreateSphereShape( bodies[0], &shapeDef, &sphere );
+					}
+				}
+				continue;
+			}
+			def.type = worldKind == 2 ? b3_staticBody : pick % 16 ? b3_dynamicBody : b3_kinematicBody;
+			def.fixedRotation = pick % 9 == 0;
+			def.position = pickPlace( pick / 16, worldKind ? 0.8f : 1.0f );
+			def.position.y += worldKind ? 0.0f : 3.5f;
+			def.rotation = b3NormalizeQuat( (b3Quat){ { 0.3f * ( pick % 5 ), 0.2f * ( pick % 3 ), 0.1f * ( pick % 7 ) }, 1.0f } );
+			def.gravityScale = continuous && pick % 3 == 0 ? 4.0f : 1.0f;
+			def.isBullet = continuous && pick % 5 < 2;
+			def.safetyFactor = continuous && pick % 4 == 0 ? 0.1f : def.safetyFactor;
+			def.linearVelocity = b3MulSV( speed, pickVelocity( continuous ? 3 * ( pick / 5 ) : pick / 5 ) );
+			def.angularVelocity = b3MulSV( 10.0f, pickVelocity( pick / 7 ) );
+			bodies[bodyCount] = b3CreateBody( worldId, &def );
+			createSolverShape( bodies[bodyCount++], pick / 3, 1.0f, continuous );
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		if ( kind < 13 )
+		{
+			for ( int j = 0; j <= pick % 4; ++j )
+			{
+				b3World_Step( worldId, pick % 40 < 4 ? 0.0f : pick % 40 < 10 ? 1.0f / 30.0f : 1.0f / 60.0f, subStepCount );
+			}
+			n += putImpulses( out + n, world );
+			n += putIslands( out + n, world );
+		}
+		else if ( kind < 15 )
+		{
+			b3Body_SetLinearVelocity( target, b3MulSV( speed, pickVelocity( 3 * ( pick / 7 ) ) ) );
+		}
+		else if ( kind < 16 )
+		{
+			b3Body_SetTransform( target, pickPlace( pick / 5, 1.0f ), b3Body_GetRotation( target ) );
+		}
+		else if ( kind < 17 )
+		{
+			createSolverShape( target, pick / 3, 1.2f, continuous );
+		}
+		else if ( kind < 18 && continuous )
+		{
+			b3Body_SetBullet( target, pick % 3 != 0 );
+			b3World_EnableContinuous( worldId, pick % 8 != 0 );
+		}
+		else if ( kind < 19 )
+		{
+			// Only continuous collision sets this flag.
+			target = pick % 2 ? bodies[0] : target;
+			b3GetBodySim( world, b3GetBodyFullId( world, target ) )->flags |= b3_hadTimeOfImpact;
+		}
+		else if ( pick % bodyCount != 0 )
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+	}
+	b3DestroyWorld( worldId );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -2596,6 +3379,61 @@ int main( void )
 		inCount += put3( in + inCount, b3MulSV( 0.01f, randomUnit() ) );
 		inCount += put4( in + inCount, b3MakeQuatFromAxisAngle( randomUnit(), 0.02f ) );
 		outCount = updateContact( out, in );
+	} );
+
+	CASES( "dynamicTree", 60, "", {
+		inCount = 256 - 2 * ( c % 60 );
+		for ( int i = 0; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < 2 * ( c % 20 ) ? 0 : ( randomBits() >> 8 ) % 32 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = dynamicTree( out, in, inCount );
+	} );
+	CASES( "broadPhase", 60, "", {
+		inCount = 255;
+		in[0] = (float)( c % 4 == 3 );
+		for ( int i = 1; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < 40 ? 0 : ( randomBits() >> 8 ) % 19 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		}
+		outCount = broadPhase( out, in, inCount );
+	} );
+	CASES( "islands", 60, "", {
+		inCount = 255;
+		in[0] = (float)( c % 4 == 3 ? 1 + c / 4 % 2 : 0 );
+		for ( int i = 1; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < ( in[0] != 0.0f ? 90 : 40 ) ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		}
+		outCount = islands( out, in, inCount );
+	} );
+	CASES( "contactSteps", 64, "", {
+		// The output has room for 56 steps.
+		inCount = 181;
+		in[0] = (float)( c % 4 == 2 ? 1 : c % 8 == 3 ? 2 : 0 );
+		in[1] = (float)( c % 4 ? ( randomBits() >> 8 ) % 1000000 : 1 + 60 * c );
+		in[2] = (float)( 1 + c % 5 );
+		for ( int i = 3; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < ( in[0] != 0.0f ? 100 : 50 ) ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		}
+		outCount = contactSteps( out, in, inCount );
+	} );
+	CASES( "continuousSteps", 64, "", {
+		inCount = 181;
+		in[0] = (float)( c % 4 == 2 ? 4 : c % 8 == 3 ? 5 : 3 );
+		in[1] = (float)( c % 4 ? ( randomBits() >> 8 ) % 1000000 : 1 + 60 * c );
+		in[2] = (float)( 1 + c % 5 );
+		for ( int i = 3; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < ( in[0] != 3.0f ? 100 : 50 ) ? 0 : ( randomBits() >> 8 ) % 20 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		}
+		outCount = contactSteps( out, in, inCount );
 	} );
 
 	return 0;

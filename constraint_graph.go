@@ -1,0 +1,87 @@
+package b3
+
+// The constraint graph gives a color to each contact. Two contacts of one color
+// never share a dynamic body, so workers can solve a color at the same time.
+// See "High-Performance Physical Simulations on Next-Generation Architecture
+// with Many Cores", http://web.eecs.umich.edu/~msmelyan/papers/physsim_onmanycore_itj.pdf
+const (
+	graphColorCount = 24
+
+	// overflowIndex is the last color. It takes the contacts that fit in no
+	// other one, because a body touches very many others.
+	overflowIndex = graphColorCount - 1
+
+	// dynamicColorCount leaves the last colors to the static bodies. The solver
+	// handles them last, so fewer bodies get pushed through the ground.
+	dynamicColorCount = graphColorCount - 4
+)
+
+type graphColor struct {
+	// bodies holds the dynamic bodies of the color, by body id. The overflow
+	// color does not use it.
+	bodies bitSet
+
+	// contacts holds the ids of the contacts that touch.
+	contacts []int
+
+	// constraints holds the contacts as the solver needs them, for one step.
+	// The overflow color has world.overflowConstraints instead.
+	constraints []contactConstraintW
+}
+
+// assignColor returns the color of a new constraint, and marks its bodies. A
+// kinematic body shares a color as a static one does, because the solver never
+// writes to it.
+func (w *world) assignColor(bodyA, bodyB *body) int {
+	if bodyA.bodyType == DynamicBody && bodyB.bodyType == DynamicBody {
+		for i := range dynamicColorCount {
+			bodies := &w.constraintGraph[i].bodies
+			if !bodies.get(bodyA.id) && !bodies.get(bodyB.id) {
+				bodies.set(bodyA.id)
+				bodies.set(bodyB.id)
+				return i
+			}
+		}
+		return overflowIndex
+	}
+
+	bodyId := bodyA.id
+	if bodyB.bodyType == DynamicBody {
+		bodyId = bodyB.id
+	}
+	for i := overflowIndex - 1; i >= 1; i-- {
+		bodies := &w.constraintGraph[i].bodies
+		if !bodies.get(bodyId) {
+			bodies.set(bodyId)
+			return i
+		}
+	}
+	return overflowIndex
+}
+
+// addContactToGraph adds an awake contact that touches. The contact must not be
+// in the list of a set.
+func (w *world) addContactToGraph(c *contact) {
+	bodyA, bodyB := &w.bodies[c.edges[0].bodyId], &w.bodies[c.edges[1].bodyId]
+	c.setIndex = awakeSet
+	c.colorIndex = w.assignColor(bodyA, bodyB)
+	color := &w.constraintGraph[c.colorIndex]
+	c.localIndex = len(color.contacts)
+	color.contacts = append(color.contacts, c.contactId)
+}
+
+func (w *world) removeContactFromGraph(c *contact) {
+	color := &w.constraintGraph[c.colorIndex]
+	if c.colorIndex != overflowIndex {
+		// A static body has no bit to clear.
+		color.bodies.clear(c.edges[0].bodyId)
+		color.bodies.clear(c.edges[1].bodyId)
+	}
+
+	var movedIndex int
+	color.contacts, movedIndex = removeSwap(color.contacts, c.localIndex)
+	if movedIndex != nullIndex {
+		w.contacts[color.contacts[c.localIndex]].localIndex = c.localIndex
+	}
+	c.colorIndex = nullIndex
+}

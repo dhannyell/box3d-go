@@ -51,6 +51,14 @@ type body struct {
 	headContactKey int
 	contactCount   int
 
+	// The island of the body, and the place in its bodies. A static or a
+	// disabled body has none.
+	islandId    int
+	islandIndex int
+
+	// bodyMoveIndex is the event of the last step that moved the body.
+	bodyMoveIndex int
+
 	sleepThreshold float32
 
 	// sleepTime is how long the body has been slower than sleepThreshold.
@@ -232,11 +240,7 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 		setId = awakeSet
 	default:
 		// A body that starts asleep has a set of its own.
-		setId = w.solverSetIdPool.alloc()
-		if setId == w.solverSetCount() {
-			w.sleepingSets = append(w.sleepingSets, solverSet{})
-		}
-		w.solverSet(setId).setIndex = setId
+		setId = w.createSleepingSet()
 	}
 
 	var flags uint32
@@ -291,6 +295,9 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 		localIndex:     len(set.bodySims) - 1,
 		headShapeId:    nullIndex,
 		headContactKey: nullIndex,
+		islandId:       nullIndex,
+		islandIndex:    nullIndex,
+		bodyMoveIndex:  nullIndex,
 		sleepThreshold: def.SleepThreshold,
 		safetyFactor:   def.SafetyFactor,
 		id:             bodyId,
@@ -298,7 +305,9 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 		bodyType:       def.Type,
 		generation:     b.generation + 1,
 	}
-
+	if setId >= awakeSet {
+		w.addBodyToIsland(w.createIsland(setId), b)
+	}
 	return w.makeBodyId(b)
 }
 
@@ -318,6 +327,8 @@ func DestroyBody(bodyId BodyId) {
 		w.freeShape(&w.shapes[shapeId])
 		shapeId = next
 	}
+
+	w.removeBodyFromIsland(b)
 
 	set := w.solverSet(b.setIndex)
 	var movedIndex int
@@ -379,7 +390,8 @@ func (sim *bodySim) updateInverseInertia() {
 	}
 }
 
-// moveCenterOfMass keeps the velocity field of the body.
+// moveCenterOfMass keeps the velocity field of the body. The anchors of the
+// contacts start at the center, so no contact can recycle them.
 func (w *world) moveCenterOfMass(b *body, sim *bodySim, localCenter Vec3) {
 	oldCenter := sim.center
 	sim.localCenter = localCenter
@@ -389,6 +401,11 @@ func (w *world) moveCenterOfMass(b *body, sim *bodySim, localCenter Vec3) {
 	if state := w.bodyState(b); state != nil {
 		delta := Cross(state.angularVelocity, sim.center.Sub(oldCenter))
 		state.linearVelocity = state.linearVelocity.Add(delta)
+	}
+	for key := b.headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		c.flags &^= relativeTransformValid
+		key = c.edges[key&1].nextKey
 	}
 }
 
@@ -525,7 +542,14 @@ func (id BodyId) SetTransform(position Pos, rotation Quat) {
 	sim.rotation0 = rotation
 	sim.center0 = sim.center
 
-	w.moveShapes(b, sim.transform)
+	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		s := &w.shapes[shapeId]
+		s.aabb = s.computeFatAABB(sim.transform, SpeculativeDistance)
+		if w.enlargeFatAABB(s) && s.proxyKey != nullIndex {
+			tree, proxyId := w.broadPhase.shapeProxy(s)
+			tree.moveProxy(proxyId, w.fatAABBs[shapeId], true)
+		}
+	}
 }
 
 // GetLinearVelocity returns the velocity of the center of mass, in meters per
@@ -586,6 +610,23 @@ func (id BodyId) SetAngularVelocity(angularVelocity Vec3) {
 	if state := w.bodyState(b); state != nil {
 		state.angularVelocity = angularVelocity
 	}
+}
+
+// SetBullet turns the continuous collision against the bodies that move on or
+// off. See [BodyDef].IsBullet.
+func (id BodyId) SetBullet(flag bool) {
+	w, b := changeBody(id, false)
+	b.flags &^= isBullet
+	if flag {
+		b.flags |= isBullet
+	}
+	w.syncBodyFlags(b)
+}
+
+// IsBullet reports whether the body is a bullet.
+func (id BodyId) IsBullet() bool {
+	_, b, _ := readBody(id)
+	return b.flags&isBullet != 0
 }
 
 // ApplyForce pushes the body at a world point during the next step, in

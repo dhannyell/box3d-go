@@ -1,0 +1,189 @@
+package b3
+
+import "math/bits"
+
+// contactBodySim finds the sim of a body from its number in a contact. See
+// encodeBodySimIndex.
+func (w *world) contactBodySim(encoded, bodyId int) *bodySim {
+	switch {
+	case encoded >= 0:
+		return &w.fixedSets[awakeSet].bodySims[encoded]
+	case encoded < nullIndex:
+		return &w.fixedSets[staticSet].bodySims[-encoded-2]
+	}
+	return w.bodySim(&w.bodies[bodyId])
+}
+
+// collide finds the points of every awake contact, and then handles the
+// contacts that begin or end. With deferRecycled, the solver updates the
+// contacts that did not move much.
+func (w *world) collide(deferRecycled bool) {
+	contactIds := w.collideContacts[:0]
+	for i := range w.constraintGraph {
+		contactIds = append(contactIds, w.constraintGraph[i].contacts...)
+	}
+	contactIds = append(contactIds, w.fixedSets[awakeSet].contactIndices...)
+	w.collideContacts = contactIds
+
+	w.changedContacts.reset(len(w.contacts))
+	for _, contactId := range contactIds {
+		c := &w.contacts[contactId]
+		w.collideContact(c, deferRecycled)
+		if c.flags&simChanged != 0 {
+			w.changedContacts.set(contactId)
+		}
+	}
+	w.updateChangedContacts()
+}
+
+// collideContact updates one contact. It writes nothing else, so that many
+// workers can run it.
+func (w *world) collideContact(c *contact, deferRecycled bool) {
+	if !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
+		c.flags |= simDisjoint
+		return
+	}
+
+	simA := w.contactBodySim(c.encodedBodySimA, c.edges[0].bodyId)
+	simB := w.contactBodySim(c.encodedBodySimB, c.edges[1].bodyId)
+	relativePose := InvMulTransforms(simA.transform, simB.transform)
+	if c.canRecycle(simA, simB, relativePose) {
+		if len(c.manifolds) > 0 {
+			if deferRecycled {
+				c.flags |= simRecycled
+			} else {
+				c.updateRecycledManifolds(simA, simB)
+			}
+		}
+		return
+	}
+
+	wasTouching := c.flags&simTouchingFlag != 0
+	c.flags |= relativeTransformValid
+	c.cachedRotationA = simA.transform.Q
+	c.cachedRotationB = simB.transform.Q
+	c.cachedRelativePose = relativePose
+
+	touching := w.updateContact(c, simA, simB)
+	if touching && !wasTouching {
+		c.flags |= simStartedTouching
+	} else if !touching && wasTouching {
+		c.flags |= simStoppedTouching
+	}
+	for i := range c.manifolds {
+		manifold := &c.manifolds[i]
+		for j := range manifold.PointCount {
+			manifold.Points[j].baseSeparation = manifold.Points[j].Separation
+		}
+	}
+}
+
+// canRecycle reports whether the bodies moved so little, since the manifolds
+// were computed, that the points still fit.
+func (c *contact) canRecycle(simA, simB *bodySim, relativePose Transform) bool {
+	const needed = relativeTransformValid | contactRecycleFlag
+	if c.flags&needed != needed || (simA.flags|simB.flags)&isFast != 0 {
+		return false
+	}
+
+	// Shapes that do not touch have no point to update, so they must not get
+	// close enough for one.
+	tolerance := SpeculativeDistance
+	if c.flags&simTouchingFlag != 0 {
+		tolerance = ContactRecycleDistance
+	}
+
+	// The product of two unit quaternions is the cosine of half the angle
+	// between them. The square removes its sign.
+	cosA := DotQuat(simA.transform.Q, c.cachedRotationA)
+	cosB := DotQuat(simB.transform.Q, c.cachedRotationB)
+	distanceSq := relativePose.P.DistanceSq(c.cachedRelativePose.P)
+	if !(MinFloat(float32(cosA*cosA), float32(cosB*cosB)) > contactRecycleAngularDistance) ||
+		!(distanceSq < tolerance*tolerance) {
+		return false
+	}
+
+	// The farthest point of the larger body moves by this arc. The vector part
+	// of a small rotation is half of its angle.
+	var maxExtent Vec3
+	if c.encodedBodySimA >= nullIndex {
+		maxExtent = simA.maxExtent
+	}
+	if c.encodedBodySimB >= nullIndex {
+		maxExtent = Max(maxExtent, simB.maxExtent)
+	}
+	rotation := InvMulQuat(c.cachedRelativePose.Q, relativePose.Q)
+	halfArc := modifiedCross(Abs(rotation.V), maxExtent)
+	slack := tolerance - sqrt(distanceSq)
+	return 4*halfArc.LenSq() < slack*slack
+}
+
+// updateChangedContacts moves the contacts that begin or end between the graph,
+// the sets and the islands. It goes by contact id, because the order is part of
+// the state of the world.
+func (w *world) updateChangedContacts() {
+	for i, word := range w.changedContacts.words {
+		for ; word != 0; word &= word - 1 {
+			c := &w.contacts[64*i+bits.TrailingZeros64(word)]
+			switch {
+			case c.flags&simDisjoint != 0:
+				w.destroyContact(c, false)
+			case c.flags&simStartedTouching != 0:
+				w.beginTouch(c)
+			default:
+				w.endTouch(c)
+			}
+		}
+	}
+}
+
+func (w *world) beginTouch(c *contact) {
+	c.flags &^= simStartedTouching
+	c.flags |= contactTouchingFlag
+	if c.flags&contactEnableContactEvents != 0 {
+		w.contactBeginEvents = append(w.contactBeginEvents, ContactBeginTouchEvent{
+			ShapeIdA:  w.makeShapeId(&w.shapes[c.shapeIdA]),
+			ShapeIdB:  w.makeShapeId(&w.shapes[c.shapeIdB]),
+			ContactId: w.makeContactId(c),
+		})
+	}
+
+	// This can wake a body, so it comes before the graph, which keeps the
+	// place of the body.
+	w.linkIslands(c)
+	w.removeContactIndex(c)
+	w.addContactToGraph(c)
+}
+
+func (w *world) endTouch(c *contact) {
+	c.flags &^= simStoppedTouching | contactTouchingFlag
+	w.reportEndTouch(c)
+	w.unlinkIsland(c)
+	w.removeContactFromGraph(c)
+	w.addContactIndex(awakeSet, c)
+}
+
+// reportEndTouch adds an end event, if the shapes ask for it.
+func (w *world) reportEndTouch(c *contact) {
+	if c.flags&contactEnableContactEvents == 0 {
+		return
+	}
+	events := &w.contactEndEvents[w.endEventIndex]
+	*events = append(*events, ContactEndTouchEvent{
+		ShapeIdA:  w.makeShapeId(&w.shapes[c.shapeIdA]),
+		ShapeIdB:  w.makeShapeId(&w.shapes[c.shapeIdB]),
+		ContactId: w.makeContactId(c),
+	})
+}
+
+// GetContactEvents returns the contacts that began, ended or hit in the last
+// step. A shape reports them when its [ShapeDef] has EnableContactEvents or
+// EnableHitEvents.
+func (id WorldId) GetContactEvents() ContactEvents {
+	w := getWorldFromId(id).mustBeUnlocked()
+	return ContactEvents{
+		BeginEvents: w.contactBeginEvents,
+		HitEvents:   w.contactHitEvents,
+		EndEvents:   w.contactEndEvents[1-w.endEventIndex],
+	}
+}

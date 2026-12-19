@@ -5,8 +5,9 @@
 // the shapes in that order. A body gets its mass from its shapes. Then call
 // WorldId.Step once for each frame.
 //
-// The port is at its start. A world moves its bodies, but they do not collide
-// yet. See PORTING.md for the order of the work.
+// The port is at its start. Convex bodies collide, stack and sleep. Joints,
+// meshes, queries and sensors are not here yet. See PORTING.md for the order of
+// the work.
 //
 // # Scalars
 //

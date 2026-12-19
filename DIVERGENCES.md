@@ -163,3 +163,65 @@ divergence keeps its number and gains a `Resolved` line.
   the shape types replaces the table. The pre-solve callback takes no context.
   `ContactId.GetData` panics for a stale id, as in D-008.
 - Test: TestUpdateContactDoesNotAllocate in manifold_test.go
+
+### D-013 The tree callbacks are closures
+
+- File: dynamic_tree.go (upstream `b3DynamicTree_Query` and the others)
+- Tier: T2
+- Reason: a closure holds the context of the caller. The reference stops to
+  look when its stack of 512 nodes is full.
+- Behaviour: a callback receives its input by value, so that a cast does not
+  allocate. `QueryClosest` returns the distance, where the reference writes to
+  a pointer. The stack grows when a tree is deep, and a rebuild recurses. A box
+  that is not valid and a proxy id that is not in use panic, as in D-008.
+- Test: TestDynamicTreeDoesNotAllocate in dynamic_tree_test.go
+
+### D-014 One worker finds the pairs in one pass
+
+- File: broad_phase.go (upstream `b3GatherCrossSeeds`, `b3SelfPairsTask` and
+  `b3FlushCandidatePairs`)
+- Tier: T2
+- Reason: the reference splits the search into seeds and lists for its workers,
+  and tests the pairs in groups of 32 so that it can prefetch them. The port has
+  one worker yet, and Go has no prefetch.
+- Behaviour: the same pairs, because the keys are sorted before the contacts
+  appear. The custom filter sees them in another order, and takes no context.
+  The split comes back with the executor.
+- Test: TestMathConformance in conformance_test.go
+
+### D-015 A split keeps the first body as the root
+
+- File: island.go, solver_set.go (upstream `b3SplitIsland` and
+  `b3DestroySolverSet`)
+- Tier: T2
+- Reason: the reference balances its union-find by rank, and counts the
+  contacts of each new island to reserve their memory. The port does not need
+  either: a slot of an island or of a sleeping set keeps its memory.
+- Behaviour: the same islands in the same order. Bodies that sleep and wake
+  again do not allocate.
+- Test: TestMathConformance in conformance_test.go and TestSleepDoesNotAllocate
+  in world_test.go
+
+### D-016 The contact solver shares more code
+
+- File: contact_solver.go, contact_solver_wide.go, solver.go (upstream
+  `b3PrepareConstraintW`, `b3StoreImpulsesW` and `b3BeginSolve`)
+- Tier: T2
+- Reason: the reference repeats the update of a recycled contact in its wide
+  form, stores constraints and manifolds in one stream of bytes, and gathers
+  with a transpose. The port calls the scalar update, keeps two slices, and
+  gathers lane by lane. The velocities for the hit events are saved only when a
+  shape asks for them.
+- Behaviour: the same impulses and velocities, bit for bit.
+- Test: TestMathConformance in conformance_test.go
+
+### D-017 The continuous stage has its own file
+
+- File: continuous.go (upstream `b3SolveContinuous`)
+- Tier: T2
+- Reason: the reference marks a bullet with `b3_enlargeBulletBounds` and gives
+  its new boxes to the tree later. The port tests the boxes of every fast
+  bullet, so it needs no flag. The reference also counts the iterations for its
+  profile, which the port does not have yet.
+- Behaviour: the same poses, velocities and trees, bit for bit.
+- Test: TestMathConformance in conformance_test.go

@@ -23,6 +23,15 @@ type world struct {
 	fixedSets       [firstSleepingSet]solverSet
 	sleepingSets    []solverSet
 
+	islandIdPool idPool
+	islands      []island
+
+	// splitIslandId is the island that the next step splits, so that its parts
+	// can sleep. It is nullIndex when there is none.
+	splitIslandId int
+
+	constraintGraph [graphColorCount]graphColor
+
 	shapeIdPool idPool
 	shapes      []shape
 
@@ -30,11 +39,16 @@ type world struct {
 	// the boxes.
 	fatAABBs []AABB
 
+	broadPhase broadPhase
+
 	contactIdPool idPool
 	contacts      []contact
 
 	// pairs holds the shapes that have a contact already.
 	pairs pairSet
+
+	contactBeginEvents []ContactBeginTouchEvent
+	contactHitEvents   []ContactHitEvent
 
 	// contactEndEvents has two buffers. A step empties one, so that the events
 	// between two steps stay until the end of the next step.
@@ -43,6 +57,22 @@ type world struct {
 
 	// bodyMoveEvents has one event for each body of the last step.
 	bodyMoveEvents []BodyMoveEvent
+
+	// The memory that a step uses. It stays for the next one.
+	collideContacts []int
+	changedContacts bitSet
+	splitParents    []int
+	awakeIslands    bitSet
+	bullets         []int
+
+	wideConstraints     []contactConstraintW
+	wideManifolds       []manifoldConstraintW
+	overflowConstraints []contactConstraint
+	overflowManifolds   []manifoldConstraint
+
+	// hitContacts holds the ids of the contacts that can have a hit event.
+	hitContacts   bitSet
+	hitVelocities []bodyVelocity
 
 	gravity                      Vec3
 	hitEventThreshold            float32
@@ -55,9 +85,10 @@ type world struct {
 	contactHertz                 float32
 	contactDampingRatio          float32
 
-	frictionCallback    FrictionCallback
-	restitutionCallback RestitutionCallback
-	preSolveCallback    PreSolveCallback
+	frictionCallback     FrictionCallback
+	restitutionCallback  RestitutionCallback
+	customFilterCallback CustomFilterCallback
+	preSolveCallback     PreSolveCallback
 
 	userData any
 
@@ -66,9 +97,10 @@ type world struct {
 	generation uint16
 	worldId    uint16
 
-	enableSleep      bool
-	enableContinuous bool
-	inUse            bool
+	enableSleep        bool
+	enableContinuous   bool
+	enableWarmStarting bool
+	inUse              bool
 
 	// locked is true while the world steps. A callback must not change it.
 	locked bool
@@ -184,6 +216,8 @@ func CreateWorld(def *WorldDef) WorldId {
 		contacts:     make([]contact, 0, contactCapacity),
 		pairs:        newPairSet(2 * contactCapacity),
 
+		splitIslandId: nullIndex,
+
 		gravity:                      def.Gravity,
 		hitEventThreshold:            def.HitEventThreshold,
 		restitutionThreshold:         def.RestitutionThreshold,
@@ -199,11 +233,17 @@ func CreateWorld(def *WorldDef) WorldId {
 		userData:                     def.UserData,
 		enableSleep:                  def.EnableSleep,
 		enableContinuous:             def.EnableContinuous,
+		enableWarmStarting:           true,
 	}
 
 	// The pool starts at zero, so these are the fixed indices.
 	for i := range w.fixedSets {
 		w.fixedSets[i].setIndex = w.solverSetIdPool.alloc()
+	}
+	w.broadPhase.trees = [BodyTypeCount]DynamicTree{
+		StaticBody:    makeDynamicTree(capacity.StaticShapeCount),
+		KinematicBody: makeDynamicTree(0),
+		DynamicBody:   makeDynamicTree(capacity.DynamicShapeCount),
 	}
 	w.fixedSets[staticSet].bodySims = make([]bodySim, 0, max(16, capacity.StaticBodyCount))
 	w.fixedSets[awakeSet].bodySims = make([]bodySim, 0, awakeCapacity)
@@ -276,6 +316,13 @@ func (id ContactId) IsValid() bool {
 	return c.contactId != nullIndex && c.generation == id.generation
 }
 
+// SetCustomFilterCallback sets the function that can keep two shapes apart. A
+// nil callback keeps every pair. Only the shapes with
+// [ShapeDef].EnableCustomFiltering call it.
+func (id WorldId) SetCustomFilterCallback(callback CustomFilterCallback) {
+	getWorldFromId(id).mustBeUnlocked().customFilterCallback = callback
+}
+
 // SetPreSolveCallback sets the function that can turn off a contact. A nil
 // callback keeps every contact. Only the shapes with
 // [ShapeDef].EnablePreSolveEvents call it.
@@ -285,6 +332,25 @@ func (id WorldId) SetPreSolveCallback(callback PreSolveCallback) {
 
 // GetGravity returns the gravity, in meters per second squared.
 func (id WorldId) GetGravity() Vec3 { return getWorldFromId(id).gravity }
+
+// EnableContinuous stops the fast bodies at the static ones, so that they do
+// not pass through. It is on by default.
+func (id WorldId) EnableContinuous(enable bool) {
+	getWorldFromId(id).mustBeUnlocked().enableContinuous = enable
+}
+
+// IsContinuousEnabled reports whether the world stops the fast bodies.
+func (id WorldId) IsContinuousEnabled() bool { return getWorldFromId(id).enableContinuous }
+
+// EnableWarmStarting lets the solver start from the impulses of the last step.
+// It is on by default. Off, a stack of boxes is less stable, so turn it off only
+// for a test.
+func (id WorldId) EnableWarmStarting(enable bool) {
+	getWorldFromId(id).mustBeUnlocked().enableWarmStarting = enable
+}
+
+// IsWarmStartingEnabled reports whether the solver uses the last impulses.
+func (id WorldId) IsWarmStartingEnabled() bool { return getWorldFromId(id).enableWarmStarting }
 
 // GetUserData returns the user data of the definition.
 func (id WorldId) GetUserData() any { return getWorldFromId(id).userData }

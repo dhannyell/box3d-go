@@ -68,6 +68,12 @@ func AABBOverlaps(a, b AABB) bool {
 	return true
 }
 
+// boxesOverlap is AABBOverlaps for the trees, which keep their boxes in place.
+func boxesOverlap(a, b *AABB) bool {
+	return a.LowerBound.X <= b.UpperBound.X && a.LowerBound.Y <= b.UpperBound.Y && a.LowerBound.Z <= b.UpperBound.Z &&
+		b.LowerBound.X <= a.UpperBound.X && b.LowerBound.Y <= a.UpperBound.Y && b.LowerBound.Z <= a.UpperBound.Z
+}
+
 // AABBArea returns the surface area of a.
 func AABBArea(a AABB) float32 {
 	d := a.UpperBound.Sub(a.LowerBound)

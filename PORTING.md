@@ -222,15 +222,14 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 35 and 38 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
   `types.go`.
-- Order 4: the first reader of `b3FloatW4` is the wide contact solver, so
-  `lane.go` lands there. The separating axis test needs no lanes: the port
-  computes one value at a time, as the reference does without SIMD, and the
-  bits are the same.
+- Order 4: `lane.go` has the operations that the contact solver uses. A minimum
+  and a maximum give another operand than the reference for a number that is not
+  valid, which the solver never sees.
 - Order 8: `collision.go` holds the sphere, the capsule, the mass data, the
   casts, the mover plane and the structs of the distance functions. The other
   structs land with their readers.
@@ -243,7 +242,6 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
   draw land with the functions that use them.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
-  - the broad phase proxies, and with them the pairs that a new shape needs;
   - the islands and the joints, and with them the functions that
     move a body between sets: sleep, merge, enable, disable and a change of
     type. Wake has landed, without its touching contacts and islands;
@@ -251,10 +249,7 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
-  their inertia and their boxes. Bodies do not touch yet: `solver.go` has no
-  contacts and no joints, and a fast body passes through everything. The sleep
-  time counts, but no body falls asleep until the islands land. `stepIndex`
-  and the contact softness wait for their first reader.
+  their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
 - Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
   cross.
@@ -262,25 +257,43 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 27 have landed, with these gaps:
   `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
   normal to the triangle. They land there, on top of the methods that clip
   against the triangle. So do the triangle index and the flags of a point.
-- Order 26: a contact exists, finds its points and goes away with its shapes,
-  but no step creates one yet. The collide stage of the step does, after the
-  broad phase. These parts wait:
-  - the links to the island and to the graph color, at orders 30 and 31;
+- Order 26: the collide stage of `physics_world.c` is in `collide.go`. These
+  parts wait:
   - the compound, mesh and height field shapes, at `shapes2`, and with them the
     child index, the flip of a manifold and the limit of eight manifolds;
   - the counters of the separating axis test;
-  - the begin and hit events, and the function that returns the events.
+  - the functions that change the recycle distance, with the other settings of
+    the world.
+
+- Order 28: `solver.go` runs the stages one after the other, on one worker. The
+  joint stages wait for order 36, and the blocks for the executor.
+- Order 29: one family of wide functions serves the convex contacts, and takes a
+  list of manifolds for the mesh contacts. The groups of the mesh contacts land
+  at `shapes2`; see D-016. The other settings of the solver have no setter yet.
+- Orders 30 and 31: the links of the joints wait for order 36, and the merge of
+  two sleeping sets too. A color has one list of contacts. The second list, for
+  the mesh contacts, lands at `shapes2`. The validation is a test helper.
+- Order 32: the union of two sets waits for the executor.
+- Order 33: the byte count, the files and the validation of a tree do not
+  cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
+  and the refit of a tree without order are for the tests of the reference. The
+  compound shapes need the tree view, at `shapes2`, and the relaxed
+  queries of the continuous stage wait for the executor. The marks are plain writes until
+  the executor lands.
+- Order 34: the compound pairs wait for `shapes2`, the filter of the joints for
+  order 36, and the split between workers for the executor; see D-014.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
 
 The whole of `distance.c` landed at order 22, with the shape cast and the time
 of impact of order 38. The contact manifolds need its simplex solver, and the
-file has no other dependency. What is left of order 38 is the continuous stage
-of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
-that sets it.
+file has no other dependency. The rest of order 38, the continuous stage, is in
+`continuous.go`. `usedFallback` of `b3TOIOutput` lands with the mesh shapes, the
+only ones that set it. The hits of a sensor land with the sensors.
 
-Order 28, the collide and solver stages, is next. It needs orders 29 to 35.
+The broad phase, the islands and the graph landed before the solver, because no
+contact touches without them. The joints, from order 36, are next.
 
 ## The map
 
@@ -326,7 +339,7 @@ for a stage that has no order yet.
 | `src/ctz.h` | `math/bits` | T2 | broadphase | 35 | The standard library replaces the compiler intrinsics. |
 | `src/joint.h`, `src/joint.c` | `joint.go` | T0/T2 | joints | 36 | Types, definitions, storage, creation, destruction, the island and graph hooks, the set transfers and the prepare, warm start and solve dispatch. |
 | `src/distance_joint.c`, `src/motion_lock_joint.c`, `src/motor_joint.c`, `src/mover_joint.c`, `src/parallel_joint.c`, `src/pogo_joint.c`, `src/prismatic_joint.c`, `src/revolute_joint.c`, `src/spherical_joint.c`, `src/tire_joint.c`, `src/weld_joint.c`, `src/wheel_joint.c` | one file each | T0/T2 | joints | 37 | Force and torque reports, prepare, warm start and solve of each type. The filter joint has no solver. Five of the twelve use a 3-by-3 solve or inverse; see finding 1. The mover, pogo and tire joints serve characters and vehicles, and land last. |
-| `src/solver.c` (continuous stage) | `solver.go` | T0/T2 | continuous | 38 | The sweep of a fast body against the trees, with the time of impact of order 22. |
+| `src/solver.c` (continuous stage) | `continuous.go` | T0/T2 | continuous | 38 | The sweep of a fast body against the trees, with the time of impact of order 22. |
 | `include/box3d/box3d.h` | public API | T0/T2 | surface | 39 | 2048 lines. Free functions that take an id become methods on that id type. Decides whether the pull form of the step crosses; see finding 9. |
 | `src/sensor.h`, `src/sensor.c` | `sensor.go` | T0/T2 | surface | 40 | Double-buffered overlap sets, begin and end touch events. |
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |

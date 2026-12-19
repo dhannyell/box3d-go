@@ -253,6 +253,10 @@ type BodyMoveEvent struct {
 
 	Transform WorldTransform
 	BodyId    BodyId
+
+	// FellAsleep tells that the body stopped, and that no more events come
+	// until it wakes.
+	FellAsleep bool
 }
 
 // BodyEvents holds the body events of the last step. The slice is valid until
@@ -261,12 +265,64 @@ type BodyEvents struct {
 	MoveEvents []BodyMoveEvent
 }
 
+// ContactBeginTouchEvent reports that two shapes started touching.
+type ContactBeginTouchEvent struct {
+	ShapeIdA ShapeId
+	ShapeIdB ShapeId
+
+	// ContactId gives the points, with [ContactId.GetData]. The contact can end
+	// when the world changes, so check it with IsValid.
+	ContactId ContactId
+}
+
 // ContactEndTouchEvent reports that two shapes stopped touching. A shape or
 // the contact can be gone, so check the ids with IsValid.
 type ContactEndTouchEvent struct {
 	ShapeIdA  ShapeId
 	ShapeIdB  ShapeId
 	ContactId ContactId
+}
+
+// ContactHitEvent reports that two shapes hit each other faster than
+// [WorldDef].HitEventThreshold.
+type ContactHitEvent struct {
+	ShapeIdA  ShapeId
+	ShapeIdB  ShapeId
+	ContactId ContactId
+
+	// Point is halfway between the two surfaces, which can still be a little
+	// apart.
+	Point Pos
+
+	// Normal points from shape A to shape B.
+	Normal Vec3
+
+	// ApproachSpeed is how fast the shapes came together, in meters per second.
+	ApproachSpeed float32
+
+	// The velocities of the bodies before the hit, at the center of mass. They
+	// are zero for a static body.
+	LinearVelocityA  Vec3
+	AngularVelocityA Vec3
+	LinearVelocityB  Vec3
+	AngularVelocityB Vec3
+
+	UserMaterialIdA uint64
+	UserMaterialIdB uint64
+}
+
+// ContactEvents holds the contact events of the last step. The slices are valid
+// until the next step.
+type ContactEvents struct {
+	BeginEvents []ContactBeginTouchEvent
+
+	// HitEvents has the fast collisions, for example to play a sound. A shape
+	// asks for them with [ShapeDef].EnableHitEvents.
+	HitEvents []ContactHitEvent
+
+	// EndEvents also has the contacts that ended before the step, because a
+	// shape was destroyed.
+	EndEvents []ContactEndTouchEvent
 }
 
 // ContactData describes the contact between two shapes.
@@ -282,6 +338,11 @@ type ContactData struct {
 	// valid until the next call that changes the world.
 	Manifolds []Manifold
 }
+
+// CustomFilterCallback decides whether two shapes can collide. The shape with
+// the lower id is first. The world calls it when the shapes come close, and not
+// again while they stay close. It must not change the world.
+type CustomFilterCallback func(shapeIdA, shapeIdB ShapeId) bool
 
 // Filter selects which shapes collide. Two shapes collide when the mask of
 // each one has a category of the other.

@@ -7,8 +7,8 @@
 A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
-> **This port is at its start.** A world moves its bodies, but they do not
-> collide yet. The API can change until the first release.
+> **This port is at its start.** Convex bodies collide, stack and
+> sleep. Joints, meshes, queries and sensors are not here yet. The API can change until the first release.
 
 ## What works
 
@@ -19,7 +19,10 @@ to pure Go. It needs no cgo and has no dependencies.
 | Worlds, bodies and shapes, with mass and inertia | Done |
 | Time step: gravity, forces, damping and rotation | Done |
 | Distance, shape casts and contact points between two shapes | Done |
-| Broad phase, contact solver, islands and sleep | Next |
+| Dynamic tree and broad phase | Done |
+| Contact events, islands and sleep | Done |
+| Contact solver: friction, restitution, rolling resistance and stacks | Done |
+| Continuous collision of fast bodies and bullets | Done |
 | Meshes, height fields and compound shapes | Planned |
 | Joints, sensors, events and world queries | Planned |
 
@@ -61,20 +64,26 @@ func main() {
 	world := b3.CreateWorld(&worldDef)
 	defer b3.DestroyWorld(world)
 
-	bodyDef := b3.DefaultBodyDef()
-	bodyDef.Type = b3.DynamicBody
-	bodyDef.Position = b3.Pos{Y: 10}
-	ball := b3.CreateBody(world, &bodyDef)
+	shapeDef := b3.DefaultShapeDef()
+
+	// The top of the ground is at a height of zero.
+	groundDef := b3.DefaultBodyDef()
+	groundDef.Position = b3.Pos{Y: -1}
+	ground := b3.CreateBody(world, &groundDef)
+	b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(10, 1, 10))
 
 	// The ball gets its mass from its shape.
-	shapeDef := b3.DefaultShapeDef()
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.Position = b3.Pos{Y: 10}
+	ball := b3.CreateBody(world, &ballDef)
 	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
 
-	// One second, in steps of the same length.
-	for range 60 {
+	// Two seconds, in steps of the same length.
+	for range 120 {
 		world.Step(1.0/60, 4)
 	}
-	fmt.Printf("height %.1f m\n", ball.GetPosition().Y) // height 5.0 m
+	fmt.Printf("height %.1f m\n", ball.GetPosition().Y) // height 0.5 m
 }
 ```
 

@@ -1,5 +1,7 @@
 package b3
 
+import "math/bits"
+
 // gyroscopicIterations is the number of Newton steps of the gyroscopic torque.
 const gyroscopicIterations = 1
 
@@ -170,6 +172,7 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		state.deltaRotation = QuatIdentity()
 		sim.transform.P = sim.center.Add(Neg(RotateVector(sim.transform.Q, sim.localCenter)))
 
+		b.bodyMoveIndex = simIndex
 		world.bodyMoveEvents[simIndex] = BodyMoveEvent{
 			UserData:  b.userData,
 			Transform: sim.transform,
@@ -194,53 +197,257 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 			b.sleepTime += context.dt
 		}
 
-		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
-
-		if sim.flags&isFast != 0 {
-			world.solveContinuous(sim)
-			continue
+		switch {
+		case sim.flags&isFast == 0:
+			sim.center0 = sim.center
+			sim.rotation0 = sim.transform.Q
+			world.moveShapes(b, sim.transform)
+		case sim.flags&isBullet != 0:
+			// A bullet can also hit the bodies that move, so it waits until
+			// they are in place.
+			context.bullets = append(context.bullets, simIndex)
+		default:
+			context.solveContinuous(simIndex)
 		}
-		sim.center0 = sim.center
-		sim.rotation0 = sim.transform.Q
-		world.moveShapes(b, sim.transform)
+
+		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
+		context.checkIslandSleep(b)
 	}
 }
 
-// moveShapes updates the boxes of the shapes of a body.
+// checkIslandSleep keeps the island of a body awake, until the body rested long
+// enough. Then it can choose the island for a split.
+func (context *stepContext) checkIslandSleep(b *body) {
+	w := context.world
+	island := &w.islands[b.islandId]
+	if b.sleepTime < TimeToSleep {
+		w.awakeIslands.set(island.localIndex)
+		return
+	}
+	if island.constraintRemoveCount == 0 {
+		return
+	}
+	// The id breaks a tie, so that the order of the bodies does not matter.
+	if b.sleepTime > context.splitTime || b.sleepTime == context.splitTime && b.islandId > context.splitIslandId {
+		context.splitIslandId = b.islandId
+		context.splitTime = b.sleepTime
+	}
+}
+
+// moveShapes updates the boxes of the shapes of a body. The trees need a refit
+// after it.
 func (w *world) moveShapes(b *body, transform WorldTransform) {
 	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
 		s := &w.shapes[shapeId]
 		s.aabb = s.computeFatAABB(transform, SpeculativeDistance)
-		w.enlargeFatAABB(shapeId)
+		if w.enlargeFatAABB(s) {
+			tree, proxyId := w.broadPhase.shapeProxy(s)
+			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
+		}
 	}
 }
 
 // enlargeFatAABB keeps the fat box of a shape while it still holds the shape.
-func (w *world) enlargeFatAABB(shapeId int) {
-	s := &w.shapes[shapeId]
-	if !AABBContains(w.fatAABBs[shapeId], s.aabb) {
-		w.fatAABBs[shapeId] = AABBInflate(s.aabb, s.aabbMargin)
+// It reports whether the box changed.
+func (w *world) enlargeFatAABB(s *shape) bool {
+	if AABBContains(w.fatAABBs[s.id], s.aabb) {
+		return false
+	}
+	w.fatAABBs[s.id] = AABBInflate(s.aabb, s.aabbMargin)
+	return true
+}
+
+// enlargeBulletProxies gives the new boxes of a bullet to the tree. It runs
+// after the refit, and after every bullet searched the tree.
+func (w *world) enlargeBulletProxies(sim *bodySim) {
+	for shapeId := w.bodies[sim.bodyId].headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		tree, proxyId := w.broadPhase.shapeProxy(&w.shapes[shapeId])
+		if box := w.fatAABBs[shapeId]; !AABBContains(tree.GetAABB(proxyId), box) {
+			tree.EnlargeProxy(proxyId, box)
+		}
 	}
 }
 
-// solveContinuous advances a fast body. There is nothing to hit before the
-// broad phase lands, so the body always reaches the end of its path.
-func (w *world) solveContinuous(sim *bodySim) {
-	// The path starts at the origin, to keep the precision of a far position.
-	base := sim.center0
-	end := Transform{
-		P: sim.center.Sub(base).Sub(RotateVector(sim.transform.Q, sim.localCenter)),
-		Q: sim.transform.Q,
+// resizeScratch sets the length of a slice and keeps its memory. The elements
+// keep old values.
+func resizeScratch[T any](s []T, count int) []T {
+	if cap(s) < count {
+		return make([]T, count, count+count/2)
+	}
+	return s[:count]
+}
+
+// allocateConstraints gives each contact of the graph its place in the memory
+// of the solver.
+func (w *world) allocateConstraints() {
+	groupCount, manifoldCount := 0, 0
+	for i := range w.constraintGraph[:overflowIndex] {
+		contacts := w.constraintGraph[i].contacts
+		for j := 0; j < len(contacts); j += laneCount {
+			groupCount++
+			manifoldCount += w.maxManifoldCount(contacts[j:])
+		}
+	}
+	w.wideConstraints = resizeScratch(w.wideConstraints, groupCount)
+	w.wideManifolds = resizeScratch(w.wideManifolds, manifoldCount)
+
+	constraints, manifolds := w.wideConstraints, w.wideManifolds
+	for i := range w.constraintGraph[:overflowIndex] {
+		color := &w.constraintGraph[i]
+		groupCount = (len(color.contacts) + laneCount - 1) / laneCount
+		color.constraints, constraints = constraints[:groupCount], constraints[groupCount:]
+		for j := range color.constraints {
+			count := w.maxManifoldCount(color.contacts[laneCount*j:])
+			color.constraints[j].manifolds, manifolds = manifolds[:count], manifolds[count:]
+		}
 	}
 
-	sim.rotation0 = sim.transform.Q
-	sim.center0 = sim.center
+	overflow := w.constraintGraph[overflowIndex].contacts
+	manifoldCount = 0
+	for _, contactId := range overflow {
+		manifoldCount += len(w.contacts[contactId].manifolds)
+	}
+	w.overflowConstraints = resizeScratch(w.overflowConstraints, len(overflow))
+	w.overflowManifolds = resizeScratch(w.overflowManifolds, manifoldCount)
+	overflowManifolds := w.overflowManifolds
+	for i, contactId := range overflow {
+		count := len(w.contacts[contactId].manifolds)
+		w.overflowConstraints[i].manifolds, overflowManifolds = overflowManifolds[:count], overflowManifolds[count:]
+	}
+}
 
-	// The box of a fast shape has no speculative margin.
-	for shapeId := w.bodies[sim.bodyId].headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
-		s := &w.shapes[shapeId]
-		s.aabb = OffsetAABB(s.computeAABB(end), base)
-		w.enlargeFatAABB(shapeId)
+// maxManifoldCount returns the longest list of manifolds of the first contacts
+// that fill the lanes.
+func (w *world) maxManifoldCount(contactIds []int) int {
+	count := 0
+	for _, contactId := range contactIds[:min(len(contactIds), laneCount)] {
+		count = max(count, len(w.contacts[contactId].manifolds))
+	}
+	return count
+}
+
+// solveConstraints runs the stages of the solver. The overflow color comes
+// before the others, because the last color to change a body wins.
+func solveConstraints(context *stepContext) {
+	w := context.world
+	count := len(context.states)
+	colors := w.constraintGraph[:overflowIndex]
+
+	for i := range colors {
+		prepareColor(&colors[i], context)
+	}
+	prepareOverflow(context)
+	if context.anyHitEvents {
+		w.saveHitVelocities(context.states)
+	}
+
+	for range context.subStepCount {
+		integrateVelocities(0, count, context)
+
+		warmStartOverflow(context)
+		for i := range colors {
+			warmStartColor(&colors[i], context)
+		}
+		pushOverflow(context)
+		for i := range colors {
+			pushColor(&colors[i], context)
+		}
+
+		integratePositions(0, count, context)
+
+		solveOverflow(context)
+		for i := range colors {
+			solveColor(&colors[i], context)
+		}
+	}
+
+	if context.anyRestitution {
+		for range w.restitutionIterations {
+			restituteOverflow(context)
+			for i := range colors {
+				restituteColor(&colors[i], context)
+			}
+		}
+	}
+
+	storeOverflow(context)
+	for i := range colors {
+		storeColor(&colors[i], context)
+	}
+}
+
+// bodyVelocity is the velocity of a body before the step, for the hit events.
+type bodyVelocity struct {
+	linear, angular Vec3
+}
+
+func (w *world) saveHitVelocities(states []bodyState) {
+	w.hitContacts.reset(len(w.contacts))
+	w.hitVelocities = resizeScratch(w.hitVelocities, len(states))
+	for i := range states {
+		w.hitVelocities[i] = bodyVelocity{linear: states[i].linearVelocity, angular: states[i].angularVelocity}
+	}
+}
+
+// isHit reports whether a point hit faster than a speed. A point that was only
+// close has no impulse.
+func (p *ManifoldPoint) isHit(speed float32) bool {
+	return -p.NormalVelocity > speed && p.TotalNormalImpulse > 0
+}
+
+// checkHit keeps a contact for reportHits.
+func (w *world) checkHit(c *contact) {
+	if c.flags&simEnableHitEvent == 0 {
+		return
+	}
+	for i := range c.manifolds {
+		manifold := &c.manifolds[i]
+		for j := range manifold.PointCount {
+			if manifold.Points[j].isHit(w.hitEventThreshold) {
+				w.hitContacts.set(c.contactId)
+				return
+			}
+		}
+	}
+}
+
+// reportHits adds one event for each contact that hit, with its fastest point.
+func (w *world) reportHits() {
+	for i, word := range w.hitContacts.words {
+		for ; word != 0; word &= word - 1 {
+			c := &w.contacts[64*i+bits.TrailingZeros64(word)]
+			shapeA, shapeB := &w.shapes[c.shapeIdA], &w.shapes[c.shapeIdB]
+			bodyA, bodyB := &w.bodies[shapeA.bodyId], &w.bodies[shapeB.bodyId]
+			center := Lerp(w.bodySim(bodyA).center, w.bodySim(bodyB).center, 0.5)
+
+			event := ContactHitEvent{
+				ShapeIdA:        w.makeShapeId(shapeA),
+				ShapeIdB:        w.makeShapeId(shapeB),
+				ContactId:       w.makeContactId(c),
+				ApproachSpeed:   w.hitEventThreshold,
+				UserMaterialIdA: shapeA.firstMaterial().UserMaterialId,
+				UserMaterialIdB: shapeB.firstMaterial().UserMaterialId,
+			}
+			for j := range c.manifolds {
+				manifold := &c.manifolds[j]
+				for k := range manifold.PointCount {
+					if p := &manifold.Points[k]; p.isHit(event.ApproachSpeed) {
+						event.ApproachSpeed = -p.NormalVelocity
+						event.Point = center.Add(Lerp(p.AnchorA, p.AnchorB, 0.5))
+						event.Normal = manifold.Normal
+					}
+				}
+			}
+			if bodyA.setIndex == awakeSet {
+				velocity := &w.hitVelocities[bodyA.localIndex]
+				event.LinearVelocityA, event.AngularVelocityA = velocity.linear, velocity.angular
+			}
+			if bodyB.setIndex == awakeSet {
+				velocity := &w.hitVelocities[bodyB.localIndex]
+				event.LinearVelocityB, event.AngularVelocityB = velocity.linear, velocity.angular
+			}
+			w.contactHitEvents = append(w.contactHitEvents, event)
+		}
 	}
 }
 
@@ -254,14 +461,38 @@ func (w *world) solve(context *stepContext) {
 	context.sims = awake.bodySims
 	context.states = awake.bodyStates
 
-	if cap(w.bodyMoveEvents) < count {
-		w.bodyMoveEvents = make([]BodyMoveEvent, count, cap(awake.bodySims))
-	}
-	w.bodyMoveEvents = w.bodyMoveEvents[:count]
+	context.staticSims = w.fixedSets[staticSet].bodySims
+	w.bodyMoveEvents = resizeScratch(w.bodyMoveEvents, count)
 
-	for range context.subStepCount {
-		integrateVelocities(0, count, context)
-		integratePositions(0, count, context)
+	w.allocateConstraints()
+	solveConstraints(context)
+	if w.splitIslandId != nullIndex {
+		w.splitIsland(w.splitIslandId)
+		w.splitIslandId = nullIndex
 	}
+	w.awakeIslands.reset(len(awake.islandIds))
 	finalizeBodies(0, count, context)
+	if context.anyHitEvents {
+		w.reportHits()
+	}
+
+	w.broadPhase.trees[KinematicBody].refit()
+	w.broadPhase.trees[DynamicBody].refit()
+	for _, simIndex := range context.bullets {
+		context.solveContinuous(simIndex)
+	}
+	for _, simIndex := range context.bullets {
+		w.enlargeBulletProxies(&context.sims[simIndex])
+	}
+	w.bullets = context.bullets
+
+	if w.enableSleep {
+		w.splitIslandId = context.splitIslandId
+		// From the end, because an island that sleeps leaves the list.
+		for i := len(awake.islandIds) - 1; i >= 0; i-- {
+			if !w.awakeIslands.get(i) {
+				w.trySleepIsland(awake.islandIds[i])
+			}
+		}
+	}
 }
