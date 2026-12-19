@@ -647,6 +647,161 @@ func validateWorld(w *world) {
 	}
 }
 
+// flatImpulses hashes the state of the world, the impulses and the hit events.
+func flatImpulses(worldId WorldId) []float32 {
+	w := getWorldFromId(worldId)
+	impulses, hits := fnv.New64a(), fnv.New64a()
+	for i := range w.contacts {
+		c := &w.contacts[i]
+		if c.contactId == nullIndex {
+			continue
+		}
+		for j := range c.manifolds {
+			m := &c.manifolds[j]
+			hashValues(impulses, m.Normal, m.TwistImpulse, m.FrictionImpulse, m.RollingImpulse)
+			for _, p := range m.Points[:m.PointCount] {
+				hashValues(impulses, p.NormalImpulse, p.TotalNormalImpulse, p.NormalVelocity)
+			}
+		}
+	}
+	for _, e := range worldId.GetContactEvents().HitEvents {
+		hashValues(hits, e.ShapeIdA.index1, e.ShapeIdB.index1, e.ContactId.index1,
+			int32(e.UserMaterialIdA), int32(e.UserMaterialIdB), e.Point, e.Normal, e.ApproachSpeed,
+			e.LinearVelocityA, e.AngularVelocityA, e.LinearVelocityB, e.AngularVelocityB)
+	}
+	return flat(Checksum(worldId), impulses.Sum64(), hits.Sum64())
+}
+
+func createSolverShape(body BodyId, pick int, size float32) {
+	def := DefaultShapeDef()
+	if pick%13 == 0 {
+		def.Density = 50
+	}
+	def.EnableContactEvents = true
+	def.EnableHitEvents = pick%4 == 0
+	material := &def.BaseMaterial
+	material.Friction = float32(0.3 * float32(pick%5))
+	if pick%3 == 0 {
+		material.Restitution = float32(0.4 * float32(pick%4))
+	}
+	if pick%7 < 2 {
+		material.RollingResistance = 0.1
+	}
+	if pick%11 == 0 {
+		material.TangentVelocity = Vec3{X: 2, Y: 0.5, Z: 1}
+	}
+	material.UserMaterialId = uint64(pick % 100)
+	pick /= 8
+	switch pick % 4 {
+	case 0:
+		CreateSphereShape(body, &def, &Sphere{Center: Vec3{X: 0.1 * size}, Radius: 0.5 * size})
+	case 1:
+		CreateCapsuleShape(body, &def, &Capsule{
+			Center1: Vec3{X: -0.3 * size}, Center2: Vec3{X: 0.3 * size}, Radius: 0.3 * size,
+		})
+	default:
+		CreateHullShape(body, &def, MakeBoxHull(0.5*size, 0.4*size, 0.6*size))
+	}
+}
+
+// traceContactSteps steps bodies that fall, push each other, slide, roll and
+// bounce.
+func traceContactSteps(a *traceArgs) []float32 {
+	worldKind, settings, subStepCount := int(a.f()), int(a.f()), int(a.f())
+	pickSetting := func(condition bool, yes, no float32) float32 {
+		if condition {
+			return yes
+		}
+		return no
+	}
+	worldDef := DefaultWorldDef()
+	worldDef.EnableContinuous = false
+	if settings%3 == 0 {
+		worldDef.Gravity = Vec3{X: 3, Y: -9, Z: 1}
+	}
+	worldDef.RestitutionIterations = settings % 4
+	worldDef.EnableRestitutionPropagation = settings%5 == 0
+	worldDef.RestitutionThreshold = pickSetting(settings%7 != 0, 1, 0.1)
+	worldDef.ContactHertz = pickSetting(settings%11 == 0, 0, pickSetting(settings%11 == 1, 5, 30))
+	worldDef.ContactDampingRatio = pickSetting(settings%13 != 0, 10, 0.5)
+	worldDef.ContactSpeed = pickSetting(settings%17 != 0, 3, 0.2)
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+	worldId.EnableWarmStarting(settings%6 != 5)
+
+	var out []float32
+	var bodies []BodyId
+	for len(a.in) > 1 {
+		kind, pick := int(a.f()), int(a.f())
+		if len(bodies) == 0 {
+			bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+			if worldKind == 0 {
+				bodies = append(bodies, CreateBody(worldId, &bodyDef))
+				CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
+				continue
+			}
+			bodyDef.Type = DynamicBody
+			bodyDef.FixedRotation = settings%8 == 5
+			bodies = append(bodies, CreateBody(worldId, &bodyDef))
+			shapeDef.EnableHitEvents = settings%2 == 0
+			if settings%3 == 0 {
+				CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(2.2, 2, 2.1))
+			} else {
+				CreateSphereShape(bodies[0], &shapeDef, &Sphere{Radius: 2.5})
+			}
+			continue
+		}
+
+		target := bodies[pick%len(bodies)]
+		switch {
+		case kind < 2:
+			def := DefaultBodyDef()
+			switch {
+			case worldKind == 2:
+			case pick%16 == 0:
+				def.Type = KinematicBody
+			default:
+				def.Type = DynamicBody
+			}
+			def.FixedRotation = pick%9 == 0
+			def.Position = pickPlace(pick/16, pickSetting(worldKind != 0, 0.8, 1))
+			def.Position.Y += pickSetting(worldKind != 0, 0, 3.5)
+			def.Rotation = NormalizeQuat(Quat{V: Vec3{
+				X: 0.3 * float32(pick%5), Y: 0.2 * float32(pick%3), Z: 0.1 * float32(pick%7),
+			}, S: 1})
+			def.LinearVelocity = pickVelocity(pick / 5).Mul(15)
+			def.AngularVelocity = pickVelocity(pick / 7).Mul(10)
+			body := CreateBody(worldId, &def)
+			createSolverShape(body, pick/3, 1)
+			bodies = append(bodies, body)
+		case kind < 13:
+			timeStep := pickSetting(pick%40 < 4, 0, pickSetting(pick%40 < 10, 1.0/30, 1.0/60))
+			for range 1 + pick%4 {
+				worldId.Step(timeStep, subStepCount)
+			}
+			out = append(out, flatImpulses(worldId)...)
+			out = append(out, flatIslands(worldId)...)
+		case kind < 15:
+			target.SetLinearVelocity(pickVelocity(3 * (pick / 7)).Mul(15))
+		case kind < 16:
+			target.SetTransform(pickPlace(pick/5, 1), target.GetRotation())
+		case kind < 17:
+			createSolverShape(target, pick/3, 1.2)
+		case kind < 19:
+			// Only continuous collision sets this flag.
+			if pick%2 != 0 {
+				target = bodies[0]
+			}
+			_, _, sim := readBody(target)
+			sim.flags |= hadTimeOfImpact
+		case target != bodies[0]:
+			DestroyBody(target)
+			bodies, _ = removeSwap(bodies, pick%len(bodies))
+		}
+	}
+	return out
+}
+
 // An old id must not reach the body, the shape or the world that takes its
 // slot.
 func createPairShape(body BodyId, pick int, fast bool) {

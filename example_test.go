@@ -46,21 +46,29 @@ func ExampleWorldId_Step() {
 	worldDef := b3.DefaultWorldDef()
 	world := b3.CreateWorld(&worldDef)
 	defer b3.DestroyWorld(world)
-
-	bodyDef := b3.DefaultBodyDef()
-	bodyDef.Type = b3.DynamicBody
-	bodyDef.Position = b3.Pos{Y: 10}
-	ball := b3.CreateBody(world, &bodyDef)
-
 	shapeDef := b3.DefaultShapeDef()
+
+	// The top of the ground is at a height of zero.
+	groundDef := b3.DefaultBodyDef()
+	groundDef.Position = b3.Pos{Y: -1}
+	ground := b3.CreateBody(world, &groundDef)
+	b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(10, 1, 10))
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.Position = b3.Pos{Y: 10}
+	ball := b3.CreateBody(world, &ballDef)
 	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
 
-	for range 60 {
-		world.Step(1.0/60, 4)
+	for second := range 2 {
+		for range 60 {
+			world.Step(1.0/60, 4)
+		}
+		fmt.Printf("after %d s: height %.1f m, awake %t\n", second+1, ball.GetPosition().Y, ball.IsAwake())
 	}
-
-	fmt.Printf("after 1 second: height %.1f m, speed %.1f m/s\n", ball.GetPosition().Y, ball.GetLinearVelocity().Y)
-	// Output: after 1 second: height 5.0 m, speed -10.0 m/s
+	// Output:
+	// after 1 s: height 5.0 m, awake true
+	// after 2 s: height 0.5 m, awake false
 }
 
 // Put a crate on another one. The pose of the top crate is relative to the
@@ -106,8 +114,8 @@ func ExampleDynamicTree() {
 	// Output: near the north door
 }
 
-// Read the events after each step, for example to play a sound when a ball
-// hits the ground. At least one of the two shapes must ask for them.
+// Play a sound when a ball hits the ground, louder for a faster hit. Read the
+// events after each step. At least one of the two shapes must ask for them.
 func ExampleWorldId_GetContactEvents() {
 	worldDef := b3.DefaultWorldDef()
 	world := b3.CreateWorld(&worldDef)
@@ -122,16 +130,16 @@ func ExampleWorldId_GetContactEvents() {
 	ballDef.Type = b3.DynamicBody
 	ballDef.Position = b3.Vec3{Y: 3}
 	ball := b3.CreateBody(world, &ballDef)
-	shapeDef.EnableContactEvents = true
+	shapeDef.EnableHitEvents = true
 	ballShape := b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
 
 	for range 60 {
 		world.Step(1.0/60, 4)
-		for _, event := range world.GetContactEvents().BeginEvents {
+		for _, event := range world.GetContactEvents().HitEvents {
 			if event.ShapeIdA == ballShape || event.ShapeIdB == ballShape {
-				fmt.Println("the ball hit the ground")
+				fmt.Printf("the ball hit at %.1f m/s\n", event.ApproachSpeed)
 			}
 		}
 	}
-	// Output: the ball hit the ground
+	// Output: the ball hit at 5.5 m/s
 }

@@ -283,10 +283,42 @@ type ContactEndTouchEvent struct {
 	ContactId ContactId
 }
 
+// ContactHitEvent reports that two shapes hit each other faster than
+// [WorldDef].HitEventThreshold.
+type ContactHitEvent struct {
+	ShapeIdA  ShapeId
+	ShapeIdB  ShapeId
+	ContactId ContactId
+
+	// Point is halfway between the two surfaces, which can still be a little
+	// apart.
+	Point Pos
+
+	// Normal points from shape A to shape B.
+	Normal Vec3
+
+	// ApproachSpeed is how fast the shapes came together, in meters per second.
+	ApproachSpeed float32
+
+	// The velocities of the bodies before the hit, at the center of mass. They
+	// are zero for a static body.
+	LinearVelocityA  Vec3
+	AngularVelocityA Vec3
+	LinearVelocityB  Vec3
+	AngularVelocityB Vec3
+
+	UserMaterialIdA uint64
+	UserMaterialIdB uint64
+}
+
 // ContactEvents holds the contact events of the last step. The slices are valid
 // until the next step.
 type ContactEvents struct {
 	BeginEvents []ContactBeginTouchEvent
+
+	// HitEvents has the fast collisions, for example to play a sound. A shape
+	// asks for them with [ShapeDef].EnableHitEvents.
+	HitEvents []ContactHitEvent
 
 	// EndEvents also has the contacts that ended before the step, because a
 	// shape was destroyed.

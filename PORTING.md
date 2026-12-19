@@ -222,15 +222,14 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17, 20 to 27 and 30 to 35 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27 and 29 to 35 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
   `types.go`.
-- Order 4: the first reader of `b3FloatW4` is the wide contact solver, so
-  `lane.go` lands there. The separating axis test needs no lanes: the port
-  computes one value at a time, as the reference does without SIMD, and the
-  bits are the same.
+- Order 4: `lane.go` has the operations that the contact solver uses. A minimum
+  and a maximum give another operand than the reference for a number that is not
+  valid, which the solver never sees.
 - Order 8: `collision.go` holds the sphere, the capsule, the mass data, the
   casts, the mover plane and the structs of the distance functions. The other
   structs land with their readers.
@@ -250,10 +249,8 @@ Orders 3, 5 to 7, 9 to 17, 20 to 27 and 30 to 35 have landed, with these gaps:
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
-  their inertia and their boxes. Bodies do not push each other yet: `solver.go`
-  has no contacts and no joints, and a fast body passes through everything. The sleep
-  time counts, but no body falls asleep until the islands land. `stepIndex`
-  and the contact softness wait for their first reader.
+  their inertia and their boxes. A fast body passes through everything, until
+  the continuous stage of order 38. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
 - Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
   cross.
@@ -266,10 +263,14 @@ Orders 3, 5 to 7, 9 to 17, 20 to 27 and 30 to 35 have landed, with these gaps:
   - the compound, mesh and height field shapes, at `shapes2`, and with them the
     child index, the flip of a manifold and the limit of eight manifolds;
   - the counters of the separating axis test;
-  - the hit events, at order 29, because they need the impulses;
   - the functions that change the recycle distance, with the other settings of
     the world.
 
+- Order 28: `solver.go` runs the stages one after the other, on one worker. The
+  joint stages wait for order 36, and the blocks for the executor.
+- Order 29: one family of wide functions serves the convex contacts, and takes a
+  list of manifolds for the mesh contacts. The groups of the mesh contacts land
+  at `shapes2`; see D-016. The other settings of the solver have no setter yet.
 - Orders 30 and 31: the links of the joints wait for order 36, and the merge of
   two sleeping sets too. A color has one list of contacts. The second list, for
   the mesh contacts, lands at `shapes2`. The validation is a test helper.
@@ -293,8 +294,8 @@ of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
 The broad phase, the islands and the graph landed before the solver, because no
-contact touches without them. The contact solver, order 29, is next, with the
-stages of order 28 that call it.
+contact touches without them. The continuous stage of order 38 is next, so that
+a fast body stops at the first thing that it hits.
 
 ## The map
 

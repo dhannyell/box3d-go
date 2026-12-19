@@ -23,6 +23,10 @@ type graphColor struct {
 
 	// contacts holds the ids of the contacts that touch.
 	contacts []int
+
+	// constraints holds the contacts as the solver needs them, for one step.
+	// The overflow color has world.overflowConstraints instead.
+	constraints []contactConstraintW
 }
 
 // assignColor returns the color of a new constraint, and marks its bodies. A

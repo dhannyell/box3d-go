@@ -48,6 +48,7 @@ type world struct {
 	pairs pairSet
 
 	contactBeginEvents []ContactBeginTouchEvent
+	contactHitEvents   []ContactHitEvent
 
 	// contactEndEvents has two buffers. A step empties one, so that the events
 	// between two steps stay until the end of the next step.
@@ -63,6 +64,15 @@ type world struct {
 	splitParents    []int
 	awakeIslands    bitSet
 	bullets         []int
+
+	wideConstraints     []contactConstraintW
+	wideManifolds       []manifoldConstraintW
+	overflowConstraints []contactConstraint
+	overflowManifolds   []manifoldConstraint
+
+	// hitContacts holds the ids of the contacts that can have a hit event.
+	hitContacts   bitSet
+	hitVelocities []bodyVelocity
 
 	gravity                      Vec3
 	hitEventThreshold            float32
@@ -87,9 +97,10 @@ type world struct {
 	generation uint16
 	worldId    uint16
 
-	enableSleep      bool
-	enableContinuous bool
-	inUse            bool
+	enableSleep        bool
+	enableContinuous   bool
+	enableWarmStarting bool
+	inUse              bool
 
 	// locked is true while the world steps. A callback must not change it.
 	locked bool
@@ -222,6 +233,7 @@ func CreateWorld(def *WorldDef) WorldId {
 		userData:                     def.UserData,
 		enableSleep:                  def.EnableSleep,
 		enableContinuous:             def.EnableContinuous,
+		enableWarmStarting:           true,
 	}
 
 	// The pool starts at zero, so these are the fixed indices.
@@ -320,6 +332,16 @@ func (id WorldId) SetPreSolveCallback(callback PreSolveCallback) {
 
 // GetGravity returns the gravity, in meters per second squared.
 func (id WorldId) GetGravity() Vec3 { return getWorldFromId(id).gravity }
+
+// EnableWarmStarting lets the solver start from the impulses of the last step.
+// It is on by default. Off, a stack of boxes is less stable, so turn it off only
+// for a test.
+func (id WorldId) EnableWarmStarting(enable bool) {
+	getWorldFromId(id).mustBeUnlocked().enableWarmStarting = enable
+}
+
+// IsWarmStartingEnabled reports whether the solver uses the last impulses.
+func (id WorldId) IsWarmStartingEnabled() bool { return getWorldFromId(id).enableWarmStarting }
 
 // GetUserData returns the user data of the definition.
 func (id WorldId) GetUserData() any { return getWorldFromId(id).userData }

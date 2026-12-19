@@ -1,5 +1,7 @@
 package b3
 
+import "math/bits"
+
 // gyroscopicIterations is the number of Newton steps of the gyroscopic torque.
 const gyroscopicIterations = 1
 
@@ -291,6 +293,189 @@ func (w *world) enlargeBulletProxies(sim *bodySim) {
 	}
 }
 
+// resizeScratch sets the length of a slice and keeps its memory. The elements
+// keep old values.
+func resizeScratch[T any](s []T, count int) []T {
+	if cap(s) < count {
+		return make([]T, count, count+count/2)
+	}
+	return s[:count]
+}
+
+// allocateConstraints gives each contact of the graph its place in the memory
+// of the solver.
+func (w *world) allocateConstraints() {
+	groupCount, manifoldCount := 0, 0
+	for i := range w.constraintGraph[:overflowIndex] {
+		contacts := w.constraintGraph[i].contacts
+		for j := 0; j < len(contacts); j += laneCount {
+			groupCount++
+			manifoldCount += w.maxManifoldCount(contacts[j:])
+		}
+	}
+	w.wideConstraints = resizeScratch(w.wideConstraints, groupCount)
+	w.wideManifolds = resizeScratch(w.wideManifolds, manifoldCount)
+
+	constraints, manifolds := w.wideConstraints, w.wideManifolds
+	for i := range w.constraintGraph[:overflowIndex] {
+		color := &w.constraintGraph[i]
+		groupCount = (len(color.contacts) + laneCount - 1) / laneCount
+		color.constraints, constraints = constraints[:groupCount], constraints[groupCount:]
+		for j := range color.constraints {
+			count := w.maxManifoldCount(color.contacts[laneCount*j:])
+			color.constraints[j].manifolds, manifolds = manifolds[:count], manifolds[count:]
+		}
+	}
+
+	overflow := w.constraintGraph[overflowIndex].contacts
+	manifoldCount = 0
+	for _, contactId := range overflow {
+		manifoldCount += len(w.contacts[contactId].manifolds)
+	}
+	w.overflowConstraints = resizeScratch(w.overflowConstraints, len(overflow))
+	w.overflowManifolds = resizeScratch(w.overflowManifolds, manifoldCount)
+	overflowManifolds := w.overflowManifolds
+	for i, contactId := range overflow {
+		count := len(w.contacts[contactId].manifolds)
+		w.overflowConstraints[i].manifolds, overflowManifolds = overflowManifolds[:count], overflowManifolds[count:]
+	}
+}
+
+// maxManifoldCount returns the longest list of manifolds of the first contacts
+// that fill the lanes.
+func (w *world) maxManifoldCount(contactIds []int) int {
+	count := 0
+	for _, contactId := range contactIds[:min(len(contactIds), laneCount)] {
+		count = max(count, len(w.contacts[contactId].manifolds))
+	}
+	return count
+}
+
+// solveConstraints runs the stages of the solver. The overflow color comes
+// before the others, because the last color to change a body wins.
+func solveConstraints(context *stepContext) {
+	w := context.world
+	count := len(context.states)
+	colors := w.constraintGraph[:overflowIndex]
+
+	for i := range colors {
+		prepareColor(&colors[i], context)
+	}
+	prepareOverflow(context)
+	if context.anyHitEvents {
+		w.saveHitVelocities(context.states)
+	}
+
+	for range context.subStepCount {
+		integrateVelocities(0, count, context)
+
+		warmStartOverflow(context)
+		for i := range colors {
+			warmStartColor(&colors[i], context)
+		}
+		pushOverflow(context)
+		for i := range colors {
+			pushColor(&colors[i], context)
+		}
+
+		integratePositions(0, count, context)
+
+		solveOverflow(context)
+		for i := range colors {
+			solveColor(&colors[i], context)
+		}
+	}
+
+	if context.anyRestitution {
+		for range w.restitutionIterations {
+			restituteOverflow(context)
+			for i := range colors {
+				restituteColor(&colors[i], context)
+			}
+		}
+	}
+
+	storeOverflow(context)
+	for i := range colors {
+		storeColor(&colors[i], context)
+	}
+}
+
+// bodyVelocity is the velocity of a body before the step, for the hit events.
+type bodyVelocity struct {
+	linear, angular Vec3
+}
+
+func (w *world) saveHitVelocities(states []bodyState) {
+	w.hitContacts.reset(len(w.contacts))
+	w.hitVelocities = resizeScratch(w.hitVelocities, len(states))
+	for i := range states {
+		w.hitVelocities[i] = bodyVelocity{linear: states[i].linearVelocity, angular: states[i].angularVelocity}
+	}
+}
+
+// isHit reports whether a point hit faster than a speed. A point that was only
+// close has no impulse.
+func (p *ManifoldPoint) isHit(speed float32) bool {
+	return -p.NormalVelocity > speed && p.TotalNormalImpulse > 0
+}
+
+// checkHit keeps a contact for reportHits.
+func (w *world) checkHit(c *contact) {
+	if c.flags&simEnableHitEvent == 0 {
+		return
+	}
+	for i := range c.manifolds {
+		manifold := &c.manifolds[i]
+		for j := range manifold.PointCount {
+			if manifold.Points[j].isHit(w.hitEventThreshold) {
+				w.hitContacts.set(c.contactId)
+				return
+			}
+		}
+	}
+}
+
+// reportHits adds one event for each contact that hit, with its fastest point.
+func (w *world) reportHits() {
+	for i, word := range w.hitContacts.words {
+		for ; word != 0; word &= word - 1 {
+			c := &w.contacts[64*i+bits.TrailingZeros64(word)]
+			shapeA, shapeB := &w.shapes[c.shapeIdA], &w.shapes[c.shapeIdB]
+			bodyA, bodyB := &w.bodies[shapeA.bodyId], &w.bodies[shapeB.bodyId]
+			center := Lerp(w.bodySim(bodyA).center, w.bodySim(bodyB).center, 0.5)
+
+			event := ContactHitEvent{
+				ShapeIdA:        w.makeShapeId(shapeA),
+				ShapeIdB:        w.makeShapeId(shapeB),
+				ContactId:       w.makeContactId(c),
+				ApproachSpeed:   w.hitEventThreshold,
+				UserMaterialIdA: shapeA.firstMaterial().UserMaterialId,
+				UserMaterialIdB: shapeB.firstMaterial().UserMaterialId,
+			}
+			for j := range c.manifolds {
+				manifold := &c.manifolds[j]
+				for k := range manifold.PointCount {
+					if p := &manifold.Points[k]; p.isHit(event.ApproachSpeed) {
+						event.ApproachSpeed = -p.NormalVelocity
+						event.Point = center.Add(Lerp(p.AnchorA, p.AnchorB, 0.5))
+						event.Normal = manifold.Normal
+					}
+				}
+			}
+			if bodyA.setIndex == awakeSet {
+				velocity := &w.hitVelocities[bodyA.localIndex]
+				event.LinearVelocityA, event.AngularVelocityA = velocity.linear, velocity.angular
+			}
+			if bodyB.setIndex == awakeSet {
+				velocity := &w.hitVelocities[bodyB.localIndex]
+				event.LinearVelocityB, event.AngularVelocityB = velocity.linear, velocity.angular
+			}
+			w.contactHitEvents = append(w.contactHitEvents, event)
+		}
+	}
+}
+
 // solve runs the sub-steps of the awake bodies.
 func (w *world) solve(context *stepContext) {
 	awake := &w.fixedSets[awakeSet]
@@ -301,28 +486,20 @@ func (w *world) solve(context *stepContext) {
 	context.sims = awake.bodySims
 	context.states = awake.bodyStates
 
-	if cap(w.bodyMoveEvents) < count {
-		w.bodyMoveEvents = make([]BodyMoveEvent, count, cap(awake.bodySims))
-	}
-	w.bodyMoveEvents = w.bodyMoveEvents[:count]
+	context.staticSims = w.fixedSets[staticSet].bodySims
+	w.bodyMoveEvents = resizeScratch(w.bodyMoveEvents, count)
 
-	// The contact solver will do this when it loads the manifolds.
-	for i := range w.constraintGraph {
-		for _, contactId := range w.constraintGraph[i].contacts {
-			w.contacts[contactId].prepareRecycledContact(awake.bodySims, w.fixedSets[staticSet].bodySims)
-		}
-	}
-
-	for range context.subStepCount {
-		integrateVelocities(0, count, context)
-		integratePositions(0, count, context)
-	}
+	w.allocateConstraints()
+	solveConstraints(context)
 	if w.splitIslandId != nullIndex {
 		w.splitIsland(w.splitIslandId)
 		w.splitIslandId = nullIndex
 	}
 	w.awakeIslands.reset(len(awake.islandIds))
 	finalizeBodies(0, count, context)
+	if context.anyHitEvents {
+		w.reportHits()
+	}
 
 	w.broadPhase.trees[KinematicBody].refit()
 	w.broadPhase.trees[DynamicBody].refit()

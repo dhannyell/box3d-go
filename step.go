@@ -7,14 +7,27 @@ type stepContext struct {
 	dt    float32
 	invDt float32
 
-	// h is the time of one sub-step.
-	h float32
+	// h is the time of one sub-step, and invH is 1 / h.
+	h    float32
+	invH float32
 
 	subStepCount int
 
 	// The bodies of the awake set. The two slices have the same order.
 	sims   []bodySim
 	states []bodyState
+
+	staticSims []bodySim
+
+	contactSoftness softness
+	staticSoftness  softness
+
+	// warmStartScale is zero when the world does not use warm starting.
+	warmStartScale float32
+
+	// The prepare stage looks for these, so that a step can skip their stages.
+	anyRestitution bool
+	anyHitEvents   bool
 
 	// bullets holds the fast bullets, by their index in sims.
 	bullets []int
@@ -43,23 +56,48 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
 	w.contactBeginEvents = w.contactBeginEvents[:0]
+	w.contactHitEvents = w.contactHitEvents[:0]
 	w.locked = true
 	w.updatePairs()
 	w.collide(timeStep > 0)
 	if timeStep > 0 {
-		w.solve(&stepContext{
-			world:         w,
-			dt:            timeStep,
-			invDt:         1 / timeStep,
-			h:             timeStep / float32(subStepCount),
-			subStepCount:  subStepCount,
-			bullets:       w.bullets[:0],
-			splitIslandId: nullIndex,
-		})
+		context := w.makeStepContext(timeStep, subStepCount)
+		w.solve(&context)
 	}
 	w.endEventIndex = 1 - w.endEventIndex
 	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
 	w.locked = false
+}
+
+func (w *world) makeStepContext(timeStep float32, subStepCount int) stepContext {
+	context := stepContext{
+		world:         w,
+		dt:            timeStep,
+		invDt:         1 / timeStep,
+		h:             timeStep / float32(subStepCount),
+		subStepCount:  subStepCount,
+		bullets:       w.bullets[:0],
+		splitIslandId: nullIndex,
+	}
+	context.invH = float32(float32(subStepCount) * context.invDt)
+	if w.enableWarmStarting {
+		context.warmStartScale = 1
+	}
+
+	// A spring much faster than the sub-steps cannot work.
+	hertz := MinFloat(w.contactHertz, float32(0.125*context.invH))
+	context.contactSoftness = makeSoft(hertz, w.contactDampingRatio, context.h)
+	context.staticSoftness = makeSoft(float32(2*hertz), float32(0.5*w.contactDampingRatio), context.h)
+	return context
+}
+
+// solverSim returns the sim of an awake body. Any other body gives a zero sim,
+// which nothing can move.
+func (context *stepContext) solverSim(index int) *bodySim {
+	if index == nullIndex {
+		return &zeroSim
+	}
+	return &context.sims[index]
 }
 
 // GetBodyEvents returns the bodies that the last step moved. It is the fast

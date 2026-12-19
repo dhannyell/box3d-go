@@ -47,7 +47,8 @@ sets after a list of calls.
 shapes come close and never touch: a pre-solve callback of the reference keeps
 them apart, so that its solver does nothing. Both write a hash of each tree.
 `islands` steps bodies that touch, sleep and wake. They have no mass, so that
-the solver of the reference cannot move them.
+the solver of the reference cannot move them. `contactSteps` is the same test
+for bodies with a mass, which fall, push each other, slide, roll and bounce.
 
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

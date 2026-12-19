@@ -201,3 +201,16 @@ divergence keeps its number and gains a `Resolved` line.
   again do not allocate.
 - Test: TestMathConformance in conformance_test.go and TestSleepDoesNotAllocate
   in world_test.go
+
+### D-016 The contact solver shares more code
+
+- File: contact_solver.go, contact_solver_wide.go, solver.go (upstream
+  `b3PrepareConstraintW`, `b3StoreImpulsesW` and `b3BeginSolve`)
+- Tier: T2
+- Reason: the reference repeats the update of a recycled contact in its wide
+  form, stores constraints and manifolds in one stream of bytes, and gathers
+  with a transpose. The port calls the scalar update, keeps two slices, and
+  gathers lane by lane. The velocities for the hit events are saved only when a
+  shape asks for them.
+- Behaviour: the same impulses and velocities, bit for bit.
+- Test: TestMathConformance in conformance_test.go
