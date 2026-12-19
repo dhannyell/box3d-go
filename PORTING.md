@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3, 5 to 7, 9 to 17 and 20 to 22 have landed, with these gaps:
+Orders 3, 5 to 7, 9 to 17 and 20 to 23 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -253,6 +253,9 @@ Orders 3, 5 to 7, 9 to 17 and 20 to 22 have landed, with these gaps:
   time counts, but no body falls asleep until the islands land. `stepIndex`
   and the contact softness wait for their first reader.
 - Orders 18 and 19: the step needs no arena yet.
+- Order 23: the separating axis structs of `manifold.h` land at order 24, with
+  the test that fills them. The manifold structs and the axis cache of
+  `types.h` land there too.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -263,7 +266,7 @@ file has no other dependency. What is left of order 38 is the continuous stage
 of `solver.go`. `usedFallback` of `b3TOIOutput` lands there, with the function
 that sets it.
 
-Order 23, `manifold.go`, is next.
+Order 24, `convex_manifold.go`, is next.
 
 ## The map
 

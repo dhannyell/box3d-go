@@ -275,3 +275,20 @@ type TOIOutput struct {
 	PushBackIterations int
 	RootIterations     int
 }
+
+// FeaturePair names the two edges that make a contact point. The edges belong
+// to one shape when the point is a vertex, and to both when two edges cross.
+// The solver finds the same point again in the next step by its pair.
+type FeaturePair struct {
+	// Owner1 is the shape of the incoming edge: 0 for shape A, 1 for shape B.
+	Owner1 uint8
+
+	// Index1 is the incoming edge.
+	Index1 uint8
+
+	// Owner2 is the shape of the outgoing edge.
+	Owner2 uint8
+
+	// Index2 is the outgoing edge.
+	Index2 uint8
+}

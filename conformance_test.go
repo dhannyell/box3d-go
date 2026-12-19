@@ -360,15 +360,17 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 		)
 	},
 
-	"bodyLifetime":  traceBodyLifetime,
-	"worldLinks":    traceWorldLinks,
-	"bodySteps":     traceBodySteps,
-	"shapeDistance": traceShapeDistance,
-	"shapeCast":     traceShapeCast,
-	"timeOfImpact":  traceTimeOfImpact,
-	"solveSimplex":  traceSolveSimplex,
-	"separation":    traceSeparation,
-	"shapeQueries":  traceShapeQueries,
+	"bodyLifetime":     traceBodyLifetime,
+	"worldLinks":       traceWorldLinks,
+	"bodySteps":        traceBodySteps,
+	"shapeDistance":    traceShapeDistance,
+	"shapeCast":        traceShapeCast,
+	"timeOfImpact":     traceTimeOfImpact,
+	"solveSimplex":     traceSolveSimplex,
+	"separation":       traceSeparation,
+	"shapeQueries":     traceShapeQueries,
+	"findIncidentFace": traceFindIncidentFace,
+	"clipPolygon":      traceClipPolygon,
 	"closestPointOnTriangle": func(a *traceArgs) []float32 {
 		point, feature := closestPointOnTriangle(a.v3(), a.v3(), a.v3(), a.v3())
 		return flat(point, int(feature))

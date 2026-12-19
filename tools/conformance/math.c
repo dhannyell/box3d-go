@@ -5,6 +5,7 @@
 #include "body.h"
 #include "hull.h"
 #include "math_internal.h"
+#include "manifold.h"
 #include "physics_world.h"
 #include "recording.h"
 #include "shape.h"
@@ -972,6 +973,37 @@ static int putSweep( float* f, b3Transform start, b3Vec3 localCenter, b3Vec3 tra
 	return n;
 }
 
+// Clips a polygon with three planes. Writes each polygon.
+static int clipPolygon( float* out, const float* f )
+{
+	b3Plane refPlane = getPlane( f );
+	int count = (int)f[16];
+	b3ClipVertex buffers[2][32];
+	for ( int i = 0; i < count; ++i )
+	{
+		b3ClipVertex* v = buffers[0] + i;
+		v->position = get3( f + 17 + 3 * i );
+		v->separation = b3PlaneSeparation( refPlane, v->position );
+		v->pair = b3MakeFeaturePair( b3_featureShapeB, 2 * i, b3_featureShapeB, 2 * ( ( i + 1 ) % count ) );
+	}
+
+	int n = 0;
+	for ( int i = 0; i < 3 && count >= 3; ++i )
+	{
+		b3ClipVertex* polygon = buffers[( i + 1 ) % 2];
+		count = b3ClipPolygon( polygon, buffers[i % 2], count, getPlane( f + 4 + 4 * i ), 200 + i, refPlane );
+		out[n++] = (float)count;
+		for ( int j = 0; j < count; ++j )
+		{
+			n += put3( out + n, polygon[j].position );
+			out[n++] = polygon[j].separation;
+			uint64_t id = b3MakeFeatureId( polygon[j].pair );
+			n += putBits( out + n, id << 32 | b3MakeFeatureId( b3FlipPair( polygon[j].pair ) ) );
+		}
+	}
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -1640,6 +1672,48 @@ int main( void )
 		inCount += put3( in + inCount, randomUnit() );
 		in[inCount++] = randomRange( 0.0f, 1.0f );
 		outCount = separation( out, in );
+	} );
+
+	CASES( "findIncidentFace", 200, "", {
+		// Grid normals tie the edges and the faces.
+		inCount = put3( in, c % 2 ? randomUnit() : b3Normalize( gridPoint() ) );
+		int count = putCloud( in + 3, c );
+		b3HullData* hull = createCloudHull( in + 3, count );
+		inCount += count;
+		if ( hull != NULL )
+		{
+			outCount = hull->vertexCount;
+			for ( int i = 0; i < outCount; ++i )
+			{
+				out[i] = (float)b3FindIncidentFace( hull, get3( in ), i );
+			}
+		}
+	} );
+	CASES( "clipPolygon", 300, "", {
+		// Some planes go through the vertices of a polygon on the grid.
+		int count = 3 + c % 9;
+		float size = c % 3 ? 2.0f : 3.0f;
+		for ( int i = 0; i < 4; ++i )
+		{
+			b3Vec3 normal = { randomRange( -1, 1 ), i == 0 ? 1.0f : 0.0f, randomRange( -1, 1 ) };
+			b3Vec3 axes[4] = { { 1, 0, 0 }, { 0, 0, 1 }, { -1, 0, 0 }, { 0, 0, -1 } };
+			bool grid = c % 3 == 0 && i > 0;
+			inCount += putPlane( in + inCount, (b3Plane){ grid ? axes[randomBits() >> 30] : b3Normalize( normal ),
+														  grid ? (float)( randomBits() >> 31 ) : randomRange( -0.2f, 1.5f ) } );
+		}
+		in[inCount++] = (float)count;
+		for ( int i = 0; i < count; ++i )
+		{
+			b3CosSin cs = b3ComputeCosSin( 6.2831853f * (float)i / (float)count );
+			b3Vec3 p = { size * cs.cosine, randomRange( -0.1f, 0.1f ), size * cs.sine };
+			if ( c % 3 == 0 )
+			{
+				p.x = (float)(int)p.x;
+				p.z = (float)(int)p.z;
+			}
+			inCount += put3( in + inCount, p );
+		}
+		outCount = clipPolygon( out, in );
 	} );
 
 	return 0;
