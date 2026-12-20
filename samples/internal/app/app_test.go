@@ -1,0 +1,96 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/dhannyell/box3d-go/samples"
+	"github.com/dhannyell/box3d-go/samples/internal/draw"
+)
+
+const frameSeconds = 1.0 / 60
+
+func newApp(t *testing.T) *App {
+	t.Helper()
+	atlas, err := draw.NewAtlas(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(atlas)
+	a.Resize(1280, 800)
+	return a
+}
+
+// Every sample shows something, and its models go away with it.
+func TestEverySampleDraws(t *testing.T) {
+	a := newApp(t)
+	models := map[*draw.Model]bool{}
+	dead := 0
+	for range a.entries {
+		a.KeyDown(KeyNext)
+		for range 5 {
+			frame := a.Frame(frameSeconds)
+			visible := 0
+			for _, batch := range frame.Batches {
+				models[batch.Model] = true
+				visible += len(batch.Instances)
+				if len(batch.Instances) > 0 && len(batch.Model.Indices) == 0 {
+					t.Errorf("%s has a model without triangles", a.entries[a.index].Name)
+				}
+			}
+			if visible == 0 {
+				t.Errorf("%s shows no shape", a.entries[a.index].Name)
+			}
+		}
+	}
+	a.sample.Destroy()
+	for _, model := range a.frame.Dead {
+		delete(models, model)
+		dead++
+	}
+	if len(models) != 0 || dead == 0 {
+		t.Errorf("%d models stay alive without a sample", len(models))
+	}
+}
+
+type stepCounter struct {
+	samples.Sample
+	steps *int
+}
+
+func (s stepCounter) Step() { *s.steps++ }
+
+// A fast screen must not make the world fast.
+func TestTimeDoesNotDependOnTheScreen(t *testing.T) {
+	for _, screenHertz := range []float64{30, 60, 144, 240} {
+		for _, worldHertz := range []int{15, 60, 240} {
+			steps := 0
+			a := newApp(t)
+			a.ctx.Settings.Hertz = float32(worldHertz)
+			a.sample = stepCounter{a.sample, &steps}
+			for range int(screenHertz) {
+				a.Frame(1 / screenHertz)
+			}
+			if steps < worldHertz-1 || steps > worldHertz+1 {
+				t.Errorf("with a screen of %v hertz got %d steps in a second, want %d", screenHertz, steps, worldHertz)
+			}
+		}
+	}
+}
+
+// The panel changes the settings, and a click on it does not reach the world.
+func TestPanelClick(t *testing.T) {
+	a := newApp(t)
+	a.Frame(frameSeconds)
+	x := a.panel.left() + 2*margin
+	firstButton := float32(margin + rowHeight + rowHeight/2)
+	a.MouseDown(x, firstButton, ButtonLeft, false)
+	a.Frame(frameSeconds)
+	a.MouseUp()
+	if !a.ctx.Settings.Paused {
+		t.Error("the pause button did not pause")
+	}
+	a.Frame(frameSeconds)
+	if !a.ctx.Settings.Paused {
+		t.Error("one click paused and then continued")
+	}
+}

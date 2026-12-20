@@ -1,0 +1,65 @@
+# Samples
+
+These scenes show what box3d-go can do. They run in a window and in a browser,
+and they are a separate module, so the library itself has no dependency.
+
+In a window (needs a C compiler):
+
+```sh
+cd samples
+go run ./cmd/native
+```
+
+In a browser with WebGPU:
+
+```sh
+cd samples
+go run ./cmd/serve
+```
+
+Then open <http://localhost:8080>.
+
+## Controls
+
+| Input | Function |
+| --- | --- |
+| Drag a body | Pull it |
+| Drag an empty place | Turn the camera |
+| Drag with the right button | Move the camera |
+| Wheel | Zoom |
+| Shift and click | Throw a ball |
+| Left and right arrows | Previous and next sample |
+| P, O | Pause, one step |
+| R, Home | Restart, restart with the first view |
+| Tab | Hide the panel |
+
+## Add a scene
+
+A scene is a function that makes a world. Put it in a file of this folder:
+
+```go
+func init() { register("Stacking", "Two Boxes", newTwoBoxes) }
+
+type twoBoxes struct{ Base }
+
+func newTwoBoxes(ctx *Context) Sample {
+	s := &twoBoxes{NewBase(ctx, View{Yaw: 30, Pitch: 15, Radius: 10})}
+	s.AddGround(10)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	box := b3.MakeCubeHull(0.5)
+	for i := range 2 {
+		bodyDef.Position.Y = 0.5 + float32(i)
+		b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, box)
+	}
+	return s
+}
+```
+
+`Base` steps the world, draws it and lets the mouse pull the bodies. Replace
+`Step`, `Render` or `Panel` when the scene needs more. The tests run every scene
+without a window.
+
+The scenes come from the samples of [Box3D](https://github.com/erincatto/box3d),
+by Erin Catto, under the MIT license.

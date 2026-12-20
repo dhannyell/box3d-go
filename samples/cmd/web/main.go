@@ -1,0 +1,154 @@
+//go:build js && wasm
+
+// Command web shows the samples in a browser. Build it to web/app.wasm.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"syscall/js"
+
+	"github.com/dhannyell/webgpu/wgpu"
+
+	"github.com/dhannyell/box3d-go/samples/internal/app"
+	"github.com/dhannyell/box3d-go/samples/internal/draw"
+	"github.com/dhannyell/box3d-go/samples/internal/render"
+)
+
+func main() {
+	if err := run(); err != nil {
+		// The page shows the reason.
+		js.Global().Call("showError", err.Error())
+	}
+}
+
+var keys = map[string]app.Key{
+	"p":          app.KeyPause,
+	"o":          app.KeyStep,
+	"r":          app.KeyRestart,
+	"ArrowLeft":  app.KeyPrevious,
+	"ArrowRight": app.KeyNext,
+	"Home":       app.KeyResetView,
+	"Tab":        app.KeyPanel,
+}
+
+func run() error {
+	window := js.Global()
+	canvas := window.Get("document").Call("getElementById", "canvas")
+	scale := max(window.Get("devicePixelRatio").Float(), 1)
+
+	instance := wgpu.CreateInstance(nil)
+	if instance == nil {
+		return errors.New("this browser has no WebGPU")
+	}
+	surface := instance.CreateSurface(&wgpu.SurfaceDescriptor{Canvas: canvas})
+	adapter, err := instance.RequestAdapter(&wgpu.RequestAdapterOptions{CompatibleSurface: surface})
+	if err != nil {
+		return fmt.Errorf("find a GPU: %w", err)
+	}
+	device, err := adapter.RequestDevice(nil)
+	if err != nil {
+		return fmt.Errorf("open the GPU: %w", err)
+	}
+	format := surface.GetCapabilities(adapter).Formats[0]
+	atlas, err := draw.NewAtlas(float32(scale))
+	if err != nil {
+		return err
+	}
+	renderer, err := render.New(device, surface, format, atlas)
+	if err != nil {
+		return err
+	}
+	a := app.New(atlas)
+
+	resize := func() error {
+		width, height := window.Get("innerWidth").Int(), window.Get("innerHeight").Int()
+		deviceWidth, deviceHeight := max(int(float64(width)*scale), 1), max(int(float64(height)*scale), 1)
+		canvas.Set("width", deviceWidth)
+		canvas.Set("height", deviceHeight)
+		surface.Configure(device, &wgpu.SurfaceConfiguration{
+			Usage: wgpu.TextureUsageRenderAttachment, Format: format,
+			Width: uint32(deviceWidth), Height: uint32(deviceHeight),
+			PresentMode: wgpu.PresentModeFifo, AlphaMode: wgpu.CompositeAlphaModeOpaque,
+		})
+		a.Resize(width, height)
+		return renderer.Resize(deviceWidth, deviceHeight)
+	}
+	if err := resize(); err != nil {
+		return err
+	}
+	connect(canvas, a)
+
+	// Nothing here releases the functions, because they work until the page
+	// closes.
+	failed := make(chan error)
+	mustResize := false
+	window.Call("addEventListener", "resize", js.FuncOf(func(js.Value, []js.Value) any {
+		mustResize = true
+		return nil
+	}))
+	last := window.Get("performance").Call("now").Float()
+	var onFrame js.Func
+	onFrame = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		now := args[0].Float()
+		var err error
+		if mustResize {
+			err = resize()
+			mustResize = false
+		}
+		if err == nil {
+			_, err = renderer.Draw(a.Frame(max(now-last, 0) / 1000))
+		}
+		last = now
+		if err != nil {
+			go func() { failed <- err }()
+			return nil
+		}
+		window.Call("requestAnimationFrame", onFrame)
+		return nil
+	})
+	window.Call("requestAnimationFrame", onFrame)
+	return <-failed
+}
+
+// connect sends the input of the page to the samples.
+func connect(canvas js.Value, a *app.App) {
+	on := func(target js.Value, name string, handle func(event js.Value)) {
+		options := map[string]any{"passive": false}
+		target.Call("addEventListener", name, js.FuncOf(func(_ js.Value, args []js.Value) any {
+			handle(args[0])
+			return nil
+		}), options)
+	}
+	at := func(event js.Value) (float32, float32) {
+		return float32(event.Get("offsetX").Float()), float32(event.Get("offsetY").Float())
+	}
+
+	on(canvas, "pointermove", func(event js.Value) { a.MouseMove(at(event)) })
+	on(canvas, "pointerdown", func(event js.Value) {
+		event.Call("preventDefault")
+		canvas.Call("setPointerCapture", event.Get("pointerId"))
+		x, y := at(event)
+		if event.Get("button").Int() == 0 {
+			a.MouseDown(x, y, app.ButtonLeft, event.Get("shiftKey").Bool())
+		} else {
+			a.MouseDown(x, y, app.ButtonRight, false)
+		}
+	})
+	on(canvas, "pointerup", func(js.Value) { a.MouseUp() })
+	on(canvas, "pointercancel", func(js.Value) { a.MouseUp() })
+	on(canvas, "contextmenu", func(event js.Value) { event.Call("preventDefault") })
+	on(canvas, "wheel", func(event js.Value) {
+		event.Call("preventDefault")
+		// One notch of a mouse is about a hundred pixels.
+		a.Wheel(float32(-event.Get("deltaY").Float() / 100))
+	})
+	on(js.Global(), "keydown", func(event js.Value) {
+		key, ok := keys[event.Get("key").String()]
+		if !ok || event.Get("repeat").Bool() || event.Get("ctrlKey").Bool() || event.Get("metaKey").Bool() {
+			return
+		}
+		event.Call("preventDefault")
+		a.KeyDown(key)
+	})
+}

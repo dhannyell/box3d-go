@@ -61,6 +61,30 @@ jobs:
             exit 1
           fi
 
+  # Windows has the compiler and the headers that the window needs.
+  samples:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: samples
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: samples/go.mod
+          cache-dependency-path: samples/go.sum
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Build for the browser
+        env:
+          CGO_ENABLED: "0"
+          GOOS: js
+          GOARCH: wasm
+        run: go vet ./... && go build -o web/app.wasm ./cmd/web
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -73,3 +97,9 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
+      - uses: golangci/golangci-lint-action@v8
+        env:
+          CGO_ENABLED: "0"
+        with:
+          version: v2.12.2
+          working-directory: samples

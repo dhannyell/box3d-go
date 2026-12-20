@@ -1,0 +1,276 @@
+// Package samples holds the visual samples of box3d-go. Each sample is a small
+// scene: it makes a world, and it can change it between the steps.
+//
+// The scenes come from the samples of Box3D, by Erin Catto (MIT license).
+//
+// The package draws nothing itself, so a test can run every scene without a
+// window. See cmd/native and cmd/web for the programs.
+package samples
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+
+	b3 "github.com/dhannyell/box3d-go"
+)
+
+// Settings are the choices that the user makes in the panel.
+type Settings struct {
+	Hertz        float32
+	SubStepCount int
+	Paused       bool
+
+	Sleep, WarmStarting, Continuous bool
+
+	Shapes, Joints, JointExtras, Bounds, Mass, Islands bool
+
+	Contacts, ContactNormals, ContactForces bool
+
+	Counters bool
+}
+
+// DefaultSettings returns the settings at the start of the program.
+func DefaultSettings() Settings {
+	return Settings{
+		Hertz:        60,
+		SubStepCount: 4,
+		Sleep:        true,
+		WarmStarting: true,
+		Continuous:   true,
+		Shapes:       true,
+	}
+}
+
+// Context is what a program gives to its samples.
+type Context struct {
+	Camera   Camera
+	Settings Settings
+
+	// Draw receives the marks of the world. Its functions can be nil.
+	Draw b3.DebugDraw
+
+	// CreateDebugShape and DestroyDebugShape go into the definition of each
+	// world. They can be nil.
+	CreateDebugShape  func(shapeId b3.ShapeId) any
+	DestroyDebugShape func(userShape any)
+
+	// Print writes a line of text on the screen. It can be nil.
+	Print func(line string)
+
+	// Ground is the shape to draw with a grid.
+	Ground b3.ShapeId
+
+	// KeepCamera is true while a sample starts again.
+	KeepCamera bool
+}
+
+// Controls is the part of the panel that belongs to the sample. Each function
+// shows a control and returns true when the user changes it.
+type Controls interface {
+	Button(label string) bool
+	Checkbox(label string, value *bool) bool
+	Slider(label string, value *float32, low, high float32) bool
+}
+
+// Sample is a scene. Embed [Base] and replace the functions that you need.
+type Sample interface {
+	// Step moves the world forward by one time step.
+	Step()
+
+	// Render draws the world.
+	Render()
+
+	// Panel shows the controls of the sample.
+	Panel(c Controls)
+
+	// Grab takes the body at a pixel, if there is a dynamic one. Drag moves it
+	// and Release lets it go.
+	Grab(x, y float32) bool
+	Drag(x, y float32)
+	Release()
+
+	// Throw shoots a ball from the camera to a pixel.
+	Throw(x, y float32)
+
+	Destroy()
+}
+
+// Entry is a sample in the list.
+type Entry struct {
+	Category, Name string
+	Create         func(ctx *Context) Sample
+}
+
+var entries []Entry
+
+// register adds a sample to the list.
+func register(category, name string, create func(ctx *Context) Sample) {
+	entries = append(entries, Entry{Category: category, Name: name, Create: create})
+}
+
+// Entries returns all the samples, by category and then by name.
+func Entries() []Entry {
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b Entry) int {
+		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))
+	})
+	return sorted
+}
+
+// Base is the part that all the samples share.
+type Base struct {
+	Context   *Context
+	World     b3.WorldId
+	StepCount int
+
+	// A grab joins the body to an invisible body that follows the mouse.
+	grabJoint    b3.MotorJointId
+	mouseBody    b3.BodyId
+	mousePoint   b3.Pos
+	grabFraction float32
+
+	lockGround b3.BodyId
+}
+
+// NewBase makes an empty world and points the camera at it.
+func NewBase(ctx *Context, view View) Base {
+	if !ctx.KeepCamera {
+		ctx.Camera.SetView(view)
+	}
+	ctx.Ground = b3.ShapeId{}
+	def := b3.DefaultWorldDef()
+	def.CreateDebugShape = ctx.CreateDebugShape
+	def.DestroyDebugShape = ctx.DestroyDebugShape
+	return Base{Context: ctx, World: b3.CreateWorld(&def)}
+}
+
+// Destroy destroys the world with everything in it.
+func (b *Base) Destroy() { b3.DestroyWorld(b.World) }
+
+// Panel shows no control.
+func (b *Base) Panel(Controls) {}
+
+// Step moves the world forward by one time step.
+func (b *Base) Step() {
+	s := &b.Context.Settings
+	b.World.EnableSleeping(s.Sleep)
+	b.World.EnableWarmStarting(s.WarmStarting)
+	b.World.EnableContinuous(s.Continuous)
+
+	timeStep := 1 / s.Hertz
+	if b.mouseBody.IsValid() {
+		target := b3.WorldTransform{P: b.mousePoint, Q: b3.QuatIdentity()}
+		b.mouseBody.SetTargetTransform(target, timeStep, true)
+	}
+	b.World.Step(timeStep, s.SubStepCount)
+	b.StepCount++
+}
+
+// Render draws the world with the options of the panel.
+func (b *Base) Render() {
+	s, draw := &b.Context.Settings, b.Context.Draw
+	draw.DrawShapes, draw.DrawBounds, draw.DrawMass = s.Shapes, s.Bounds, s.Mass
+	draw.DrawJoints, draw.DrawJointExtras, draw.DrawIslands = s.Joints, s.JointExtras, s.Islands
+	draw.DrawContacts = s.Contacts || s.ContactNormals || s.ContactForces
+	draw.DrawContactNormals, draw.DrawContactForces = s.ContactNormals, s.ContactForces
+	b.World.Draw(&draw)
+
+	if s.Counters {
+		c := b.World.GetCounters()
+		b.Print("bodies %d, shapes %d, contacts %d, joints %d, islands %d",
+			c.BodyCount, c.ShapeCount, c.ContactCount, c.JointCount, c.IslandCount)
+	}
+}
+
+// Print writes a line of text on the screen.
+func (b *Base) Print(format string, args ...any) {
+	if b.Context.Print != nil {
+		b.Context.Print(fmt.Sprintf(format, args...))
+	}
+}
+
+// AddGround makes a flat ground around the origin, with its top at zero.
+func (b *Base) AddGround(extent float32) b3.BodyId {
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Position.Y = -1
+	ground := b3.CreateBody(b.World, &bodyDef)
+	b.Context.Ground = b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(extent, 1, extent))
+	return ground
+}
+
+// LockToPlane keeps a body in its xy plane. The body can still turn around the
+// z axis. Call it after the body has its shapes.
+func (b *Base) LockToPlane(body b3.BodyId) {
+	if !b.lockGround.IsValid() {
+		bodyDef := b3.DefaultBodyDef()
+		b.lockGround = b3.CreateBody(b.World, &bodyDef)
+	}
+	def := b3.DefaultMotionLockJointDef()
+	def.BodyIdA, def.BodyIdB = b.lockGround, body
+	def.LockLinearZ, def.LockAngularXY = true, true
+	def.LocalFrameA.P = b.lockGround.GetLocalPoint(body.GetWorldCenter())
+	def.LocalFrameB.P = body.GetLocalCenter()
+	def.LocalFrameB.Q = b3.Conjugate(body.GetRotation())
+	b3.CreateMotionLockJoint(b.World, &def)
+}
+
+// Grab joins the dynamic body at a pixel to the mouse.
+func (b *Base) Grab(x, y float32) bool {
+	origin, translation := b.Context.Camera.PickRay(x, y)
+	hit := b.World.CastRayClosest(origin, translation, b3.DefaultQueryFilter())
+	if !hit.Hit || hit.ShapeId.GetBody().GetType() != b3.DynamicBody {
+		return false
+	}
+	b.Release()
+	body := hit.ShapeId.GetBody()
+	b.mousePoint, b.grabFraction = hit.Point, hit.Fraction
+
+	bodyDef := b3.DefaultBodyDef()
+	bodyDef.Type, bodyDef.Position, bodyDef.EnableSleep = b3.KinematicBody, hit.Point, false
+	b.mouseBody = b3.CreateBody(b.World, &bodyDef)
+
+	def := b3.DefaultMotorJointDef()
+	def.BodyIdA, def.BodyIdB = b.mouseBody, body
+	def.LocalFrameB.P = body.GetLocalPoint(hit.Point)
+	def.LinearHertz, def.LinearDampingRatio = 7.5, 1
+	mass := body.GetMassData()
+	weight := mass.Mass * b.World.GetGravity().Len()
+	def.MaxSpringForce = 100 * weight
+	if mass.Mass > 0 {
+		// This slows the rotation down, as a hand does.
+		trace := mass.Inertia.Cx.X + mass.Inertia.Cy.Y + mass.Inertia.Cz.Z
+		def.MaxVelocityTorque = 0.5 * float32(math.Sqrt(float64(trace/(3*mass.Mass)))) * weight
+	}
+	b.grabJoint = b3.CreateMotorJoint(b.World, &def)
+	body.SetAwake(true)
+	return true
+}
+
+// Drag moves the grabbed body to a pixel, at the same distance.
+func (b *Base) Drag(x, y float32) {
+	origin, translation := b.Context.Camera.PickRay(x, y)
+	b.mousePoint = origin.Add(translation.Mul(b.grabFraction))
+}
+
+// Release lets the grabbed body go.
+func (b *Base) Release() {
+	// A scene can destroy the grabbed body, and the joint goes with it.
+	if b.mouseBody.IsValid() {
+		b3.DestroyBody(b.mouseBody)
+	}
+	b.mouseBody, b.grabJoint = b3.BodyId{}, b3.MotorJointId{}
+}
+
+// Throw shoots a heavy ball from the camera.
+func (b *Base) Throw(x, y float32) {
+	origin, translation := b.Context.Camera.PickRay(x, y)
+	direction := translation.Normalize()
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type, bodyDef.IsBullet = b3.DynamicBody, true
+	bodyDef.Position = origin.Add(direction.Mul(2))
+	bodyDef.LinearVelocity = direction.Mul(40)
+	shapeDef.Density *= 4
+	b3.CreateSphereShape(b3.CreateBody(b.World, &bodyDef), &shapeDef, &b3.Sphere{Radius: 0.25})
+}

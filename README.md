@@ -39,6 +39,16 @@ to pure Go. It needs no cgo and has no dependencies.
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
 
+## Samples
+
+The [samples](samples) show the library at work in a window or in a browser. Pull
+the bodies with the mouse and change the settings while the world runs:
+
+```sh
+cd samples
+go run ./cmd/serve
+```
+
 ## Why another port
 
 - **The same bits as the C code.** The tests run the port on inputs that the
