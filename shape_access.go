@@ -218,11 +218,18 @@ func (id ShapeId) GetHull() *HullData { return id.mustHaveType(HullShape, "GetHu
 // type.
 func (id ShapeId) GetMesh() Mesh { return id.mustHaveType(MeshShape, "GetMesh").mesh }
 
+// GetHeightField returns the height field of the shape. It panics for another
+// type.
+func (id ShapeId) GetHeightField() *HeightFieldData {
+	return id.mustHaveType(HeightShape, "GetHeightField").heightField
+}
+
 // setGeometry replaces the geometry of a shape. The argument geometry holds
 // only the type and the geometry.
 func (w *world) setGeometry(s *shape, geometry shape) {
 	s.shapeType = geometry.shapeType
-	s.sphere, s.capsule, s.hull, s.mesh = geometry.sphere, geometry.capsule, geometry.hull, geometry.mesh
+	s.sphere, s.capsule, s.hull = geometry.sphere, geometry.capsule, geometry.hull
+	s.mesh, s.heightField = geometry.mesh, geometry.heightField
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()
 	w.resetProxy(s)

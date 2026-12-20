@@ -69,11 +69,38 @@ type meshScratch struct {
 	cull          []cullPoint
 }
 
-// meshCollision is a collision of a mesh with a sphere, a capsule or a hull. It
-// works in the frame of that shape.
+// triangleSurface is a mesh or a height field.
+type triangleSurface interface {
+	triangle(triangleIndex int) [3]Vec3
+	neighborNormal(triangleIndex, edgeIndex int) (Vec3, bool)
+	isConvexVertex(triangleIndex, corner int) bool
+	isInVertexRing(triangleIndex, corner int, normal Vec3, tolerance float32) bool
+}
+
+// surface returns the triangles of a shape that is not convex.
+func (s *shape) surface() triangleSurface {
+	if s.shapeType == HeightShape {
+		return s.heightField
+	}
+	return &s.mesh
+}
+
+// queryTriangles calls a function with each triangle near a box, in the frame of
+// the shape. It does not use triangleSurface, because the callback would then
+// allocate.
+func (s *shape) queryTriangles(bounds AABB, callback func(triangleIndex int, triangle [3]Vec3) bool) {
+	if s.shapeType == HeightShape {
+		QueryHeightField(s.heightField, bounds, callback)
+		return
+	}
+	QueryMesh(&s.mesh, bounds, callback)
+}
+
+// meshCollision is a collision of a mesh or a height field with a sphere, a
+// capsule or a hull. It works in the frame of that shape.
 type meshCollision struct {
 	*meshScratch
-	mesh  *Mesh
+	mesh  triangleSurface
 	shape *shape
 
 	// transform and matrix take the mesh to the frame of the shape.
@@ -107,7 +134,7 @@ const (
 
 // refreshTriangles finds the triangles near a shape. It does nothing while the
 // shape stays in the box of the last query.
-func (c *contact) refreshTriangles(mesh *Mesh, transform Transform, bounds AABB, s *meshScratch) {
+func (c *contact) refreshTriangles(shapeA *shape, transform Transform, bounds AABB, s *meshScratch) {
 	if AABBContains(c.queryBounds, bounds) {
 		return
 	}
@@ -116,7 +143,7 @@ func (c *contact) refreshTriangles(mesh *Mesh, transform Transform, bounds AABB,
 	// Both lists go up by triangle index. A triangle that stays keeps its cache.
 	old := c.triangleCaches
 	s.caches = s.caches[:0]
-	QueryMesh(mesh, AABBTransform(InvertTransform(transform), c.queryBounds), func(triangleIndex int, _ [3]Vec3) bool {
+	shapeA.queryTriangles(AABBTransform(InvertTransform(transform), c.queryBounds), func(triangleIndex int, _ [3]Vec3) bool {
 		for len(old) > 0 && old[0].triangleIndex < triangleIndex {
 			old = old[1:]
 		}
@@ -724,10 +751,10 @@ func (cluster *meshCluster) manifold(matrix *Mat3, offset Vec3) Manifold {
 func (c *contact) updateMeshManifolds(
 	shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, isFast bool, scratch *meshScratch,
 ) bool {
-	c.refreshTriangles(&shapeA.mesh, xfA, shapeB.aabb, scratch)
+	c.refreshTriangles(shapeA, xfA, shapeB.aabb, scratch)
 	collision := meshCollision{
 		meshScratch:  scratch,
-		mesh:         &shapeA.mesh,
+		mesh:         shapeA.surface(),
 		shape:        shapeB,
 		transform:    InvMulTransforms(xfB, xfA),
 		speculative:  c.flags&enableSpeculativePoints != 0,

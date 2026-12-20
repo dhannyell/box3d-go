@@ -3,6 +3,7 @@ package b3
 import (
 	"hash"
 	"hash/fnv"
+	"slices"
 )
 
 func mixFriction(frictionA float32, idA uint64, frictionB float32, idB uint64) float32 {
@@ -63,6 +64,9 @@ func flatAccess(worldId WorldId, id BodyId, point Vec3) []float32 {
 		case MeshShape:
 			mesh := shapeId.GetMesh()
 			hashValues(shapeHash, mesh.Scale, int32(len(mesh.Data.Triangles())))
+		case HeightShape:
+			heightField := shapeId.GetHeightField()
+			hashInts(shapeHash, heightField.CountX(), heightField.CountZ())
 		default:
 			hashValues(shapeHash, shapeId.GetHull().points)
 		}
@@ -231,13 +235,16 @@ func pushWithFluid(id ShapeId, pick int, wake bool) {
 
 // traceSurfaceSteps changes every setting of the world, the bodies and the
 // shapes between the steps, with joints and sensors.
-func traceSurfaceSteps(a *traceArgs) []float32 { return a.surfaceSteps(false) }
+func traceSurfaceSteps(a *traceArgs) []float32 { return a.surfaceSteps(false, false) }
 
 // traceMeshSteps does the same with meshes on the static and the kinematic
 // bodies, and asks queries.
-func traceMeshSteps(a *traceArgs) []float32 { return a.surfaceSteps(true) }
+func traceMeshSteps(a *traceArgs) []float32 { return a.surfaceSteps(true, false) }
 
-func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
+// traceHeightFieldSteps also puts height fields on the static bodies.
+func traceHeightFieldSteps(a *traceArgs) []float32 { return a.surfaceSteps(true, true) }
+
+func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 	settings := int(a.f())
 	worldDef := DefaultWorldDef()
 	worldId := CreateWorld(&worldDef)
@@ -265,13 +272,19 @@ func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
 			def.LinearVelocity = pickVelocity(part / 11).Mul(speed)
 			if len(bodies) == 0 {
 				def.Position.Y = -4
+				if terrain {
+					// A height field starts at the origin of its body.
+					def.Position = Vec3{X: -5, Y: -4, Z: -5}
+				}
 				shapeDef := DefaultShapeDef()
 				bodies = append(bodies, CreateBody(worldId, &def))
-				if meshes {
+				if terrain {
+					CreateHeightFieldShape(bodies[0], &shapeDef, pickHeightField(settings, 8))
+				} else if meshes {
 					// Many meshes in one place need more colors than there are.
-					createWorldMesh(bodies[0], settings)
+					createWorldMesh(bodies[0], settings, false)
 					for j := 1; j < 30 && settings%5 == 0; j++ {
-						createWorldMesh(bodies[0], settings+96*j)
+						createWorldMesh(bodies[0], settings+96*j, false)
 					}
 				} else {
 					CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
@@ -290,7 +303,7 @@ func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
 			body := CreateBody(worldId, &def)
 			switch {
 			case meshes && def.Type != DynamicBody:
-				createWorldMesh(body, part/4)
+				createWorldMesh(body, part/4, terrain && def.Type == StaticBody)
 			case part%4 == 0:
 				createSensorShape(body, part/4)
 			default:
@@ -337,7 +350,11 @@ func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
 				createTraceJoint(worldId, target, other, pick/7, part/3)
 			}
 		case kind < 12:
-			target.SetType(BodyType(part % 3))
+			bodyType := BodyType(part % 3)
+			if slices.ContainsFunc(shapeIds, func(id ShapeId) bool { return id.GetType() == HeightShape }) {
+				bodyType = StaticBody
+			}
+			target.SetType(bodyType)
 		case kind < 14:
 			if target.IsEnabled() {
 				target.Disable()
@@ -385,7 +402,7 @@ func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
 		case kind > 25:
 			out = append(out, askMeshes(worldId, target, part)...)
 		case kind == 20 && len(shapeIds) < 16 && meshes && target.GetType() != DynamicBody:
-			createWorldMesh(target, part)
+			createWorldMesh(target, part, terrain && target.GetType() == StaticBody)
 		case kind == 20 && len(shapeIds) < 16:
 			createSolverShape(target, part, 0.8, true)
 		case len(shapeIds) > 0 && kind < 23 && meshes && part%4 != 0 && target.GetType() != DynamicBody:

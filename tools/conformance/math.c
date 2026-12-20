@@ -3815,6 +3815,12 @@ static int putAccess( float* out, b3WorldId worldId, b3World* world, b3BodyId bo
 			shapeHash = digestWords( shapeHash, &mesh.scale, sizeof( b3Vec3 ) );
 			shapeHash = digestInt( shapeHash, mesh.data->triangleCount );
 		}
+		else if ( b3Shape_GetType( id ) == b3_heightShape )
+		{
+			const b3HeightFieldData* heightField = b3Shape_GetHeightField( id );
+			shapeHash = digestInt( shapeHash, heightField->columnCount );
+			shapeHash = digestInt( shapeHash, heightField->rowCount );
+		}
 		else
 		{
 			const b3HullData* hull = b3Shape_GetHull( id );
@@ -4079,7 +4085,35 @@ static b3MeshData* pickMesh( int pick, b3Vec3* scale )
 	return createTraceMesh( f, 8 );
 }
 
-static void createWorldMesh( b3BodyId bodyId, int pick )
+// Returns one of the ready or bumpy height fields. The first triangle has no hole.
+static b3HeightFieldData* pickHeightField( int pick, int least )
+{
+	int countX = least + pick / 8 % 12, countZ = least + pick / 96 % 12;
+	b3Vec3 scale = { 0.6f + 0.3f * ( pick / 5 % 4 ), 0.5f + 0.5f * ( pick / 7 % 3 ), 0.6f + 0.3f * ( pick / 11 % 4 ) };
+	// The height fields leak, because their shapes use them. The tool ends at once.
+	if ( pick % 4 == 0 )
+	{
+		return b3CreateGrid( countZ, countX, scale, pick / 4 % 2 );
+	}
+	if ( pick % 4 == 1 )
+	{
+		return b3CreateWave( countZ, countX, scale, 0.05f * ( pick / 13 % 5 ), 0.04f * ( pick / 17 % 6 ), pick / 4 % 2 );
+	}
+	float heights[1024];
+	uint8_t materials[1024];
+	for ( int i = 0; i < countX * countZ; ++i )
+	{
+		heights[i] = 0.1f * ( ( 7 * ( i / countX ) + 5 * ( i % countX ) * ( i % countX ) + pick ) % ( 1 + pick / 19 % 7 ) );
+	}
+	for ( int i = 0; i < ( countX - 1 ) * ( countZ - 1 ); ++i )
+	{
+		materials[i] = i % 9 == 5 ? B3_HEIGHT_FIELD_HOLE : (uint8_t)( ( i + pick ) % 6 );
+	}
+	b3HeightFieldDef def = { heights, materials, scale, countX, countZ, 0.05f, 0.5f, pick % 4 == 3 && pick / 4 % 3 == 0 };
+	return b3CreateHeightField( &def );
+}
+
+static void createWorldMesh( b3BodyId bodyId, int pick, bool terrain )
 {
 	b3ShapeDef def = b3DefaultShapeDef();
 	b3SurfaceMaterial materials[4];
@@ -4100,6 +4134,11 @@ static void createWorldMesh( b3BodyId bodyId, int pick )
 	def.enableContactEvents = pick % 5 != 0;
 	def.enableHitEvents = pick % 4 == 0;
 	def.enablePreSolveEvents = pick % 7 == 0;
+	if ( terrain && pick % 11 )
+	{
+		b3CreateHeightFieldShape( bodyId, &def, pickHeightField( pick / 16, 2 ) );
+		return;
+	}
 	b3Vec3 scale;
 	b3MeshData* mesh = pickMesh( pick / 16, &scale );
 	b3CreateMeshShape( bodyId, &def, mesh, scale );
@@ -4147,7 +4186,21 @@ static int askMeshes( float* out, b3WorldId worldId, b3BodyId target, int pick )
 
 // Changes every setting of the world, the bodies and the shapes between the
 // steps, with joints and sensors.
-static int surfaceSteps( float* out, const float* f, int count, bool meshes )
+static bool hasHeightField( b3BodyId bodyId )
+{
+	b3ShapeId shapeIds[64];
+	int shapeCount = b3Body_GetShapes( bodyId, shapeIds, 64 );
+	for ( int i = 0; i < shapeCount; ++i )
+	{
+		if ( b3Shape_GetType( shapeIds[i] ) == b3_heightShape )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static int surfaceSteps( float* out, const float* f, int count, bool meshes, bool terrain )
 {
 	int settings = (int)f[0];
 	b3WorldDef worldDef = b3DefaultWorldDef();
@@ -4169,15 +4222,26 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes )
 			def.isBullet = part % 6 == 0;
 			def.position = bodyCount == 0 ? (b3Vec3){ 0.0f, -4.0f, 0.0f } : pickPlace( pick / 7, 0.7f );
 			def.rotation = bodyCount == 0 ? b3Quat_identity : pickRotation( part / 7 );
+			if ( terrain && bodyCount == 0 )
+			{
+				// A height field starts at the origin of its body.
+				def.position = (b3Vec3){ -5.0f, -4.0f, -5.0f };
+			}
 			def.linearVelocity = b3MulSV( meshes && part % 3 == 0 ? 90.0f : 5.0f, pickVelocity( part / 11 ) );
 			bodies[bodyCount] = b3CreateBody( worldId, &def );
-			if ( meshes && def.type != b3_dynamicBody )
+			if ( terrain && bodyCount == 0 )
+			{
+				b3ShapeDef shapeDef = b3DefaultShapeDef();
+				b3CreateHeightFieldShape( bodies[0], &shapeDef, pickHeightField( settings, 8 ) );
+			}
+			else if ( meshes && def.type != b3_dynamicBody )
 			{
 				// Many meshes in one place need more colors than there are.
 				int meshCount = bodyCount == 0 && settings % 5 == 0 ? 30 : 1;
 				for ( int j = 0; j < meshCount; ++j )
 				{
-					createWorldMesh( bodies[bodyCount], ( bodyCount ? part / 4 : settings ) + 96 * j );
+					createWorldMesh( bodies[bodyCount], ( bodyCount ? part / 4 : settings ) + 96 * j,
+									 terrain && def.type == b3_staticBody );
 				}
 			}
 			else if ( bodyCount == 0 )
@@ -4238,7 +4302,8 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes )
 		}
 		else if ( kind < 12 )
 		{
-			b3Body_SetType( target, (b3BodyType)( part % 3 ) );
+			// The reference refuses to move a height field, and then stays locked.
+			b3Body_SetType( target, hasHeightField( target ) ? b3_staticBody : (b3BodyType)( part % 3 ) );
 		}
 		else if ( kind < 14 )
 		{
@@ -4296,7 +4361,7 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes )
 		}
 		else if ( kind == 20 && shapeCount < 16 && meshes && b3Body_GetType( target ) != b3_dynamicBody )
 		{
-			createWorldMesh( target, part );
+			createWorldMesh( target, part, terrain && b3Body_GetType( target ) == b3_staticBody );
 		}
 		else if ( kind == 20 && shapeCount < 16 )
 		{
@@ -4535,6 +4600,178 @@ static int queryTraceMesh( float* out, const float* f, int count )
 
 // Collides one mesh with a sphere or a hull. The inputs are the scale, the
 // options, the capacity, the other shape, its pose and the mesh.
+// Creates a height field. The inputs are the scale, the limits, the numbers of
+// points, the options, the heights and the materials.
+static b3HeightFieldData* createTraceHeightField( const float* f )
+{
+	int countX = (int)f[5], countZ = (int)f[6], options = (int)f[7];
+	b3Vec3 scale = { f[0], f[1], f[2] };
+	if ( options % 8 == 0 )
+	{
+		return b3CreateGrid( countZ, countX, scale, options / 8 % 2 );
+	}
+	if ( options % 8 == 1 )
+	{
+		return b3CreateWave( countZ, countX, scale, f[8], f[9], options / 8 % 2 );
+	}
+	float heights[100];
+	uint8_t materials[100];
+	int heightCount = countX * countZ;
+	float lower = f[8], upper = f[8];
+	for ( int i = 0; i < heightCount; ++i )
+	{
+		heights[i] = f[8 + i];
+		lower = b3MinFloat( lower, heights[i] );
+		upper = b3MaxFloat( upper, heights[i] );
+	}
+	for ( int i = 0; i < ( countX - 1 ) * ( countZ - 1 ); ++i )
+	{
+		materials[i] = options / 8 % 2 ? (uint8_t)f[8 + heightCount + i] : 0;
+	}
+	// The port finds the limits when there are none.
+	bool hasLimits = f[3] != 0.0f || f[4] != 0.0f;
+	b3HeightFieldDef def = { heights, materials, scale, countX, countZ, hasLimits ? f[3] : lower, hasLimits ? f[4] : upper,
+							 options / 16 % 2 };
+	return b3CreateHeightField( &def );
+}
+
+// Asks one height field every query.
+static int queryTraceHeightField( float* out, const float* f )
+{
+	b3HeightFieldData* h = createTraceHeightField( f + 19 );
+	int pick = (int)f[0];
+	b3Vec3 p1 = { f[1], f[2], f[3] }, extent = { f[4], f[5], f[6] }, translation = { f[7], f[8], f[9] };
+	b3Transform transform = { { f[10], f[11], f[12] }, { { f[13], f[14], f[15] }, f[16] } };
+	float radius = f[17], maxFraction = f[18];
+	b3Vec3 points[4] = { p1, b3Add( p1, extent ), { p1.x + extent.x, p1.y, p1.z - extent.z }, { p1.x, p1.y - extent.y, p1.z } };
+
+	int n = put6( out, h->aabb );
+	n += put6( out + n, b3ComputeHeightFieldAABB( h, transform ) );
+	b3RayCastInput ray = { p1, translation, maxFraction };
+	n += putMeshCast( out + n, b3RayCastHeightField( h, &ray ) );
+	b3ShapeProxy proxy = { points, 1 + pick % 4, radius };
+	b3ShapeCastInput cast = { proxy, translation, maxFraction, pick / 4 % 2 };
+	n += putMeshCast( out + n, b3ShapeCastHeightField( h, &cast ) );
+	out[n++] = b3OverlapHeightField( h, transform, &proxy );
+	out[n++] = b3OverlapHeightField( h, b3Transform_identity, &proxy );
+
+	b3Capsule mover = { p1, points[1], radius };
+	b3PlaneResult planes[256];
+	int planeCount = b3CollideMoverAndHeightField( planes, 256, h, &mover );
+	uint64_t digest = 14695981039346656037ull;
+	for ( int i = 0; i < planeCount; ++i )
+	{
+		digest = digestWords( digest, &planes[i].plane, sizeof( b3Plane ) );
+		digest = digestWords( digest, &planes[i].point, sizeof( b3Vec3 ) );
+		digest = digestInt( digest, planes[i].triangleIndex );
+		digest = digestInt( digest, planes[i].materialIndex );
+	}
+	out[n++] = (float)planeCount;
+	n += putBits( out + n, digest );
+
+	// The reference does not stop when the function returns false.
+	QueryTrace trace = { 14695981039346656037ull, 0, 0 };
+	b3AABB box = { b3Min( p1, points[1] ), b3Max( p1, points[1] ) };
+	b3QueryHeightField( h, box, onMeshTriangle, &trace );
+	out[n++] = (float)trace.count;
+	n += putBits( out + n, trace.digest );
+
+	// Every triangle with its neighbors.
+	int count = 0;
+	digest = 14695981039346656037ull;
+	for ( int i = 0; i < b3GetHeightFieldTriangleCount( h ); ++i )
+	{
+		int material = b3GetHeightFieldMaterial( h, i );
+		digest = digestInt( digest, material );
+		if ( material == B3_HEIGHT_FIELD_HOLE )
+		{
+			continue;
+		}
+		b3Triangle t = b3GetHeightFieldTriangle( h, i );
+		digest = digestWords( digest, t.vertices, 3 * sizeof( b3Vec3 ) );
+		for ( int k = 0; k < 3; ++k )
+		{
+			b3Vec3 normal = b3Vec3_zero;
+			count += b3GetHeightFieldNeighborNormal( h, i, k, &normal );
+			digest = digestWords( digest, &normal, sizeof( b3Vec3 ) );
+			bool isConvex = b3IsHeightFieldVertexConvex( h, i, k );
+			digest = digestInt( digest, isConvex );
+			count += 1000 * isConvex;
+		}
+	}
+	out[n++] = (float)count;
+	n += putBits( out + n, digest );
+	b3DestroyHeightField( h );
+	return n;
+}
+
+// Fills the inputs of a query and a height field. Most points and lines are
+// close to the terrain.
+static int fillHeightField( float* in, int c )
+{
+	float* h = in + 19;
+	bool isUniform = randomBits() >> 31;
+	for ( int i = 0; i < 3; ++i )
+	{
+		h[i] = isUniform ? 1.0f : randomRange( 0.3f, 2.0f );
+	}
+	int countX = 2 + (int)( randomBits() >> 8 ) % 8, countZ = 2 + (int)( randomBits() >> 8 ) % 8;
+	int options = (int)( randomBits() >> 8 ) % 32;
+	h[3] = c % 3 ? 0.0f : randomRange( -1.5f, 0.0f );
+	h[4] = c % 3 ? 0.0f : h[3] + ( c % 13 ? randomRange( 0.0f, 2.0f ) : 0.0f );
+	h[5] = (float)countX;
+	h[6] = (float)countZ;
+	h[7] = (float)options;
+	int count = 8;
+	int roughness = (int)( randomBits() >> 8 ) % 3;
+	for ( int i = 0; i < countX * countZ; ++i )
+	{
+		h[count++] = roughness == 0 ? randomRange( -1.0f, 1.0f ) : 0.5f * (float)( (int)( randomBits() >> 8 ) % ( 1 + roughness ) );
+	}
+	for ( int i = 0; i < ( countX - 1 ) * ( countZ - 1 ) && options % 8 > 1 && options / 8 % 2; ++i )
+	{
+		h[count++] = randomBits() >> 29 ? (float)( ( randomBits() >> 8 ) % 5 ) : (float)B3_HEIGHT_FIELD_HOLE;
+	}
+
+	float sizeX = h[0] * (float)( countX - 1 ), sizeZ = h[2] * (float)( countZ - 1 );
+	int pick = (int)( randomBits() >> 8 ) % 100000;
+	in[0] = (float)pick;
+	b3Vec3 p1 = { randomRange( -0.3f, 1.3f ) * sizeX, randomRange( -1.5f, 2.5f ), randomRange( -0.3f, 1.3f ) * sizeZ };
+	b3Vec3 p2 = { randomRange( 0.0f, 1.0f ) * sizeX, randomRange( -1.0f, 1.0f ), randomRange( 0.0f, 1.0f ) * sizeZ };
+	b3Vec3 translation = b3MulSV( randomRange( 0.5f, 3.0f ), b3Sub( p2, p1 ) );
+	switch ( c % 8 )
+	{
+		case 0:
+			translation.x = translation.z = 0.0f;
+			break;
+		case 1:
+			translation.x = 0.0f;
+			break;
+		case 2:
+			translation.z = 0.0f;
+			break;
+		case 3:
+			// On the lines of the grid.
+			p1.x = h[0] * (float)( (int)( randomBits() >> 8 ) % countX );
+			p1.z = h[2] * (float)( (int)( randomBits() >> 8 ) % countZ );
+			translation.x = h[0] * (float)( (int)( randomBits() >> 8 ) % 4 - 2 );
+			translation.z = h[2] * (float)( (int)( randomBits() >> 8 ) % 4 - 2 );
+			break;
+		case 4:
+			translation = c % 5 ? translation : b3Vec3_zero;
+			break;
+	}
+	put3( in + 1, p1 );
+	float reach = c % 4 ? 0.6f : 3.0f;
+	put3( in + 4, (b3Vec3){ randomRange( -reach, reach ), randomRange( -reach, reach ), randomRange( -reach, reach ) } );
+	put3( in + 7, translation );
+	b3Transform t = { { randomRange( -2.0f, 2.0f ), randomRange( -1.0f, 1.0f ), randomRange( -2.0f, 2.0f ) }, randomQuat() };
+	memcpy( in + 10, &t, sizeof( t ) );
+	in[17] = pick % 5 == 0 ? 0.0f : randomRange( 0.05f, 1.0f );
+	in[18] = pick % 7 == 0 ? 0.4f : 1.0f;
+	return 19 + count;
+}
+
 static int collideTraceMesh( float* out, const float* f, int count )
 {
 	int options = (int)f[3], capacity = (int)f[4], k = 5;
@@ -5776,7 +6013,7 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount, false );
+		outCount = surfaceSteps( out, in, inCount, false, false );
 	} );
 	CASES( "createMesh", 1500, "", {
 		inCount = fillTraceMesh( in );
@@ -5824,7 +6061,22 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount, true );
+		outCount = surfaceSteps( out, in, inCount, true, false );
+	} );
+	CASES( "queryHeightField", 3000, "", {
+		inCount = fillHeightField( in, c );
+		outCount = queryTraceHeightField( out, in );
+	} );
+	CASES( "heightFieldSteps", 120, "", {
+		inCount = 241;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 55 ? 0 : 1 + ( randomBits() >> 8 ) % 28 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = surfaceSteps( out, in, inCount, true, true );
 	} );
 	return 0;
 }

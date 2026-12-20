@@ -346,3 +346,22 @@ divergence keeps its number and gains a `Resolved` line.
   sensor when the box of its path overlaps the box of the mesh, also without a
   triangle on the path.
 - Test: TestMathConformance in conformance_test.go
+
+### D-024 A height field is a struct with slices, and a wrong use panics
+
+- File: height_field.go, height_field_query.go, shape.go and body_type.go
+  (upstream `height_field.c`)
+- Tier: T2
+- Reason: as for a mesh in D-022, the port has slices and not one block of bytes,
+  and `CreateHeightField` returns an error where the reference asserts. The
+  limits of the heights come from the heights when the definition has none. The
+  materials are optional. The flags of the edges do not cross, because no
+  function of the engine reads them. The functions for files do not cross.
+  `CreateGridHeightField` and `CreateWaveHeightField` take the points along x
+  first, as the definition does. `CreateHeightFieldShape` panics for a body that
+  is not static, where the reference returns a null id. `BodyId.SetType` panics
+  for a body with a height field that would move. The reference ignores the call
+  there, and leaves the world locked. `QueryHeightField` stops when its function
+  returns false. The reference goes on.
+- Behaviour: the same grids, queries and worlds, bit for bit.
+- Test: TestMathConformance and TestQueryHeightFieldStops

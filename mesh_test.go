@@ -179,7 +179,8 @@ func pickMesh(pick int) (*MeshData, Vec3) {
 	return args.mesh(), scale
 }
 
-func createWorldMesh(body BodyId, pick int) {
+// createWorldMesh adds a mesh. A terrain is a height field most of the time.
+func createWorldMesh(body BodyId, pick int, terrain bool) {
 	materials := make([]SurfaceMaterial, 4)
 	for i := range materials {
 		material := DefaultSurfaceMaterial()
@@ -206,6 +207,10 @@ func createWorldMesh(body BodyId, pick int) {
 	def.EnableContactEvents = pick%5 != 0
 	def.EnableHitEvents = pick%4 == 0
 	def.EnablePreSolveEvents = pick%7 == 0
+	if terrain && pick%11 != 0 {
+		CreateHeightFieldShape(body, &def, pickHeightField(pick/16, 2))
+		return
+	}
 	mesh, scale := pickMesh(pick / 16)
 	CreateMeshShape(body, &def, mesh, scale)
 }

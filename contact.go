@@ -179,7 +179,7 @@ func (c *contact) prepareRecycledContact(awakeSims, staticSims []bodySim) {
 // that each pair of types has one collide function.
 func (t ShapeType) collideRank() int {
 	switch t {
-	case MeshShape:
+	case MeshShape, HeightShape:
 		return 3
 	case HullShape:
 		return 2
@@ -225,8 +225,8 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	if shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank() {
 		shapeA, shapeB = shapeB, shapeA
 	}
-	if shapeB.shapeType == MeshShape {
-		// Two meshes do not collide.
+	if !shapeB.isConvex() {
+		// Two meshes or height fields do not collide.
 		return
 	}
 	bodyA := &w.bodies[shapeA.bodyId]
@@ -259,7 +259,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	w.addContactIndex(setIndex, c)
 
 	anyShape := shapeA.flags | shapeB.flags
-	if shapeA.shapeType == MeshShape {
+	if !shapeA.isConvex() {
 		c.flags |= simMeshContact
 	}
 	if bodyA.bodyType == StaticBody || bodyB.bodyType == StaticBody {

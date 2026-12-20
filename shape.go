@@ -57,12 +57,13 @@ type shape struct {
 	generation uint16
 	flags      shapeFlags
 
-	// shapeType selects one of these. A hull and the data of a mesh do not
-	// change, so many shapes can share them.
-	capsule Capsule
-	sphere  Sphere
-	hull    *HullData
-	mesh    Mesh
+	// shapeType selects one of these. A hull, the data of a mesh and a
+	// height field do not change, so many shapes can share them.
+	capsule     Capsule
+	sphere      Sphere
+	hull        *HullData
+	mesh        Mesh
+	heightField *HeightFieldData
 }
 
 func (w *world) shapeFromId(id ShapeId) *shape {
@@ -86,7 +87,7 @@ func (w *world) makeShapeId(s *shape) ShapeId {
 func (s *shape) computeMargin() float32 {
 	var margin float32
 	switch s.shapeType {
-	case MeshShape:
+	case MeshShape, HeightShape:
 		return MaxAABBMargin
 	case SphereShape:
 		margin = s.sphere.Radius
@@ -310,6 +311,21 @@ func CreateMeshShape(bodyId BodyId, def *ShapeDef, mesh *MeshData, scale Vec3) S
 	return createShape(bodyId, def, shape{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
 }
 
+// CreateHeightFieldShape adds a terrain to a static body: see
+// [CreateHeightField]. The first point of the terrain is at the origin of the
+// body. It is a surface without a volume, and shapes collide on one side. Many shapes can share one height field. Start the definition from
+// [DefaultShapeDef]. Its Materials are for the material indices of the height
+// field. An index without a material takes the last one.
+func CreateHeightFieldShape(bodyId BodyId, def *ShapeDef, heightField *HeightFieldData) ShapeId {
+	if heightField == nil || len(heightField.heights) == 0 {
+		panic("box3d: CreateHeightFieldShape needs a height field")
+	}
+	if _, b, _ := readBody(bodyId); b.bodyType != StaticBody {
+		panic("box3d: CreateHeightFieldShape needs a static body")
+	}
+	return createShape(bodyId, def, shape{shapeType: HeightShape, heightField: heightField})
+}
+
 func checkMesh(mesh *MeshData, scale Vec3, name string) {
 	if mesh == nil || len(mesh.triangles) == 0 {
 		panic("box3d: " + name + " needs a mesh")
@@ -319,13 +335,18 @@ func checkMesh(mesh *MeshData, scale Vec3, name string) {
 	}
 }
 
-// triangleMaterial returns the material of a triangle of a mesh. A convex shape
-// has no triangle and uses its first material.
+// triangleMaterial returns the material of a triangle of a mesh or a height
+// field. A convex shape has no triangle and uses its first material.
 func (s *shape) triangleMaterial(triangleIndex int) *SurfaceMaterial {
-	if s.shapeType != MeshShape || len(s.mesh.Data.materialIndices) == 0 {
-		return s.firstMaterial()
+	switch s.shapeType {
+	case MeshShape:
+		if len(s.mesh.Data.materialIndices) > 0 {
+			return s.meshMaterial(int(s.mesh.Data.materialIndices[triangleIndex]))
+		}
+	case HeightShape:
+		return s.meshMaterial(s.heightField.triangleMaterialIndex(triangleIndex))
 	}
-	return s.meshMaterial(int(s.mesh.Data.materialIndices[triangleIndex]))
+	return s.firstMaterial()
 }
 
 // meshMaterial returns a material by its index. An index that is too large
@@ -375,6 +396,8 @@ func (s *shape) computeAABB(transform Transform) AABB {
 		return ComputeSphereAABB(&s.sphere, transform)
 	case MeshShape:
 		return ComputeMeshAABB(&s.mesh, transform)
+	case HeightShape:
+		return ComputeHeightFieldAABB(s.heightField, transform)
 	default:
 		return AABB{LowerBound: transform.P, UpperBound: transform.P}
 	}
@@ -411,6 +434,8 @@ func (s *shape) centroid() Vec3 {
 		return s.hull.center
 	case MeshShape:
 		return AABBCenter(ComputeMeshAABB(&s.mesh, TransformIdentity()))
+	case HeightShape:
+		return AABBCenter(ComputeHeightFieldAABB(s.heightField, TransformIdentity()))
 	default:
 		return Vec3{}
 	}
@@ -446,6 +471,8 @@ func (s *shape) rayCast(transform Transform, input *RayCastInput) CastOutput {
 		output = RayCastSphere(&s.sphere, &local)
 	case MeshShape:
 		output = RayCastMesh(&s.mesh, &local)
+	case HeightShape:
+		output = RayCastHeightField(s.heightField, &local)
 	default:
 		output = RayCastHull(s.hull, &local)
 	}
@@ -465,9 +492,12 @@ func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput
 	local.Translation = InvRotateVector(transform.Q, input.Translation)
 
 	var output CastOutput
-	if s.shapeType == MeshShape {
+	switch s.shapeType {
+	case MeshShape:
 		output = ShapeCastMesh(&s.mesh, &local)
-	} else {
+	case HeightShape:
+		output = ShapeCastHeightField(s.heightField, &local)
+	default:
 		var buffer [2]Vec3
 		output = s.proxy(&buffer).cast(&local)
 	}
@@ -478,8 +508,11 @@ func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput
 
 // overlaps reports whether the shape at a pose overlaps a proxy.
 func (s *shape) overlaps(transform Transform, proxy *ShapeProxy) bool {
-	if s.shapeType == MeshShape {
+	switch s.shapeType {
+	case MeshShape:
 		return OverlapMesh(&s.mesh, transform, proxy)
+	case HeightShape:
+		return OverlapHeightField(s.heightField, transform, proxy)
 	}
 	var buffer [2]Vec3
 	return s.proxy(&buffer).overlaps(transform, proxy)
@@ -487,7 +520,7 @@ func (s *shape) overlaps(transform Transform, proxy *ShapeProxy) bool {
 
 // collideMover calls a function with each plane that keeps a mover out of the
 // shape at a pose, until the function returns false. It returns that false, or
-// true at the end. Only a mesh has more than one plane.
+// true at the end. Only a mesh and a height field have more than one plane.
 func (s *shape) collideMover(transform Transform, mover *Capsule, callback func(PlaneResult) bool) bool {
 	local := Capsule{
 		Center1: InvTransformPoint(transform, mover.Center1),
@@ -499,14 +532,17 @@ func (s *shape) collideMover(transform Transform, mover *Capsule, callback func(
 		result.Point = TransformPoint(transform, result.Point)
 		return callback(result)
 	}
+	reportTriangle := func(result PlaneResult) bool {
+		result.MaterialIndex = min(result.MaterialIndex, max(len(s.materials), 1)-1)
+		return report(result)
+	}
 	var result PlaneResult
 	var ok bool
 	switch s.shapeType {
 	case MeshShape:
-		return collideMoverAndMesh(&s.mesh, &local, func(result PlaneResult) bool {
-			result.MaterialIndex = min(result.MaterialIndex, max(len(s.materials), 1)-1)
-			return report(result)
-		})
+		return collideMoverAndMesh(&s.mesh, &local, reportTriangle)
+	case HeightShape:
+		return collideMoverAndHeightField(s.heightField, &local, reportTriangle)
 	case CapsuleShape:
 		result, ok = collideMoverAndCapsule(&s.capsule, &local)
 	case SphereShape:

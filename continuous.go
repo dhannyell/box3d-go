@@ -72,7 +72,7 @@ func (c *continuousSweep) testShape(s *shape) {
 		MaxFraction: c.fraction,
 	}
 	var output TOIOutput
-	if s.shapeType == MeshShape {
+	if !s.isConvex() {
 		output = s.meshTimeOfImpact(&input, c.shape)
 	} else {
 		input.ProxyA = s.proxy(&pointsA)
@@ -104,8 +104,8 @@ func (c *continuousSweep) testShape(s *shape) {
 	c.fraction = output.Fraction
 }
 
-// meshTimeOfImpact finds when a fast convex shape hits a mesh that does not
-// move. Without a hit, the fraction is zero.
+// meshTimeOfImpact finds when a fast convex shape hits a mesh or a height
+// field that does not move. Without a hit, the fraction is zero.
 func (s *shape) meshTimeOfImpact(input *TOIInput, fast *shape) TOIOutput {
 	sweepA, sweepB := &input.SweepA, &input.SweepB
 	meshPose := Transform{P: sweepA.C1.Sub(RotateVector(sweepA.Q1, sweepA.LocalCenter)), Q: sweepA.Q1}
@@ -125,7 +125,7 @@ func (s *shape) meshTimeOfImpact(input *TOIInput, fast *shape) TOIOutput {
 		}
 	}
 	core := [1]Vec3{fast.localCentroid}
-	QueryMesh(&s.mesh, AABBTransform(InvertTransform(meshPose), swept), func(_ int, triangle [3]Vec3) bool {
+	s.queryTriangles(AABBTransform(InvertTransform(meshPose), swept), func(_ int, triangle [3]Vec3) bool {
 		// Skip a triangle that the center starts behind, or that it only
 		// approaches.
 		normal := Cross(triangle[1].Sub(triangle[0]), triangle[2].Sub(triangle[0])).Normalize()

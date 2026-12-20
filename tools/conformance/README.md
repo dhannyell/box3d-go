@@ -76,5 +76,9 @@ and edges. It writes a hash of the tree, the triangles, the angles and the rings
 the manifolds. `meshSteps` is `surfaceSteps` with meshes on the static and the
 kinematic bodies, and with queries between the steps.
 
+`queryHeightField` asks a ready or a random height field every query, and writes
+a hash of its triangles and of their neighbors. `heightFieldSteps` is `meshSteps`
+with height fields on the static bodies.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

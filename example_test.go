@@ -713,3 +713,55 @@ func ExampleCreateMeshShape() {
 	// the ball hits stone: true
 	// the ball rests at a height of 0.5 m
 }
+
+// Make a terrain from a grid of heights. One cell is a hole, so a ball falls
+// through it.
+func ExampleCreateHeightFieldShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// Four points along x and three along z make three by two cells.
+	terrain, err := b3.CreateHeightField(&b3.HeightFieldDef{
+		Heights: []float32{
+			0, 0, 0, 2,
+			0, 0, 0, 2,
+			0, 0, 0, 2,
+		},
+		MaterialIndices: []uint8{
+			b3.HeightFieldHole, 0, 0,
+			0, 0, 0,
+		},
+		Scale:  b3.Vec3{X: 4, Y: 1, Z: 4},
+		CountX: 4,
+		CountZ: 3,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Printf("the hill is %.1f m high\n", terrain.Point(3, 1).Y)
+
+	groundDef, terrainDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateHeightFieldShape(b3.CreateBody(world, &groundDef), &terrainDef, terrain)
+
+	ballDef, ballShapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	ballDef.Type = b3.DynamicBody
+	var balls []b3.BodyId
+	for _, position := range []b3.Vec3{{X: 6, Y: 1, Z: 6}, {X: 2, Y: 1, Z: 2}} {
+		ballDef.Position = position
+		ball := b3.CreateBody(world, &ballDef)
+		b3.CreateSphereShape(ball, &ballShapeDef, &b3.Sphere{Radius: 0.5})
+		balls = append(balls, ball)
+	}
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("the first ball rests at a height of %.1f m\n", balls[0].GetPosition().Y)
+	fmt.Printf("the second ball is below the ground: %t\n", balls[1].GetPosition().Y < -1)
+	// Output:
+	// the hill is 2.0 m high
+	// the first ball rests at a height of 0.5 m
+	// the second ball is below the ground: true
+}

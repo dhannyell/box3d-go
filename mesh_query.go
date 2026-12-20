@@ -153,12 +153,7 @@ func ComputeMeshAABB(mesh *Mesh, transform Transform) AABB {
 func OverlapMesh(mesh *Mesh, transform Transform, proxy *ShapeProxy) bool {
 	proxy.mustBeValid()
 	var buffer [MaxHullVertices]Vec3
-	inverse := InvertTransform(transform)
-	matrix := MakeMatrixFromQuat(inverse.Q)
-	for i, point := range proxy.Points {
-		buffer[i] = MulMV(matrix, point).Add(inverse.P)
-	}
-	local := ShapeProxy{Points: buffer[:len(proxy.Points)], Radius: proxy.Radius}
+	local := proxy.inverseTransform(transform, &buffer)
 
 	box := mesh.unscale(MakeAABB(local.Points, local.Radius))
 	return !mesh.Data.visit(&box, func(index int) bool {
@@ -167,25 +162,14 @@ func OverlapMesh(mesh *Mesh, transform Transform, proxy *ShapeProxy) bool {
 			return true
 		}
 		corners := mesh.scaled(vertices)
-		input := DistanceInput{
-			ProxyA:    ShapeProxy{Points: corners[:]},
-			ProxyB:    local,
-			Transform: TransformIdentity(),
-			UseRadii:  true,
-		}
-		return !(ShapeDistance(&input, nil, nil).Distance < OverlapSlop)
+		return !triangleOverlapsProxy(&corners, &local)
 	})
 }
 
 // collideMoverAndMesh calls a function with the plane of each triangle that a
 // mover touches from the front, until the function returns false.
 func collideMoverAndMesh(mesh *Mesh, mover *Capsule, callback func(PlaneResult) bool) bool {
-	r := Vec3{X: mover.Radius, Y: mover.Radius, Z: mover.Radius}
-	box := mesh.unscale(AABB{
-		LowerBound: Min(mover.Center1, mover.Center2).Sub(r),
-		UpperBound: Max(mover.Center1, mover.Center2).Add(r),
-	})
-	center := Lerp(mover.Center1, mover.Center2, 0.5)
+	box := mesh.unscale(mover.aabb())
 	reflected := mesh.isReflected()
 	return mesh.Data.visit(&box, func(index int) bool {
 		vertices := mesh.vertices(index)
@@ -196,25 +180,10 @@ func collideMoverAndMesh(mesh *Mesh, mover *Capsule, callback func(PlaneResult) 
 			return true
 		}
 		corners := mesh.scaled(vertices)
-		if signedVolume(corners[0], corners[1], corners[2], center) < 0 {
-			return true
-		}
-
-		input := DistanceInput{
-			ProxyA:    ShapeProxy{Points: corners[:]},
-			ProxyB:    mover.proxy(),
-			Transform: TransformIdentity(),
-		}
-		closest := ShapeDistance(&input, nil, nil)
-		if closest.Distance == 0 || closest.Distance > mover.Radius {
-			return true
-		}
-		return callback(PlaneResult{
-			Plane:         Plane{Normal: closest.Normal, Offset: mover.Radius - closest.Distance},
-			Point:         closest.PointA,
-			TriangleIndex: index,
-			MaterialIndex: int(mesh.Data.materialIndices[index]),
-		})
+		plane, ok := collideMoverAndTriangle(&corners, mover)
+		plane.TriangleIndex = index
+		plane.MaterialIndex = int(mesh.Data.materialIndices[index])
+		return !ok || callback(plane)
 	})
 }
 
@@ -296,26 +265,14 @@ func ShapeCastMesh(mesh *Mesh, input *ShapeCastInput) CastOutput {
 			LowerBound: Min(t[0], Min(t[1], t[2])).Sub(extent),
 			UpperBound: Max(t[0], Max(t[1], t[2])).Add(extent),
 		}
-		if !boxesOverlap(&box, &line) || signedVolume(t[0], t[1], t[2], center) < 0 {
+		if !boxesOverlap(&box, &line) {
 			return maxFraction
 		}
-
-		// The cast has more precision when the triangle is at the origin.
-		origin := t[0]
-		corners := [3]Vec3{{}, t[1].Sub(origin), t[2].Sub(origin)}
-		output := ShapeCast(&ShapeCastPairInput{
-			ProxyA:       ShapeProxy{Points: corners[:]},
-			ProxyB:       input.Proxy,
-			Transform:    Transform{P: Neg(origin), Q: QuatIdentity()},
-			TranslationB: input.Translation,
-			MaxFraction:  maxFraction,
-			CanEncroach:  input.CanEncroach,
-		})
+		output := shapeCastTriangle(&t, input, center, maxFraction)
 		if !output.Hit {
 			return maxFraction
 		}
 		best = output
-		best.Point = output.Point.Add(origin)
 		best.TriangleIndex = index
 		best.MaterialIndex = int(mesh.Data.materialIndices[index])
 		return output.Fraction
