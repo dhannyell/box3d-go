@@ -68,5 +68,9 @@ surface.
 the steps, with joints, sensors, wind and water. It writes a hash of what the
 accessors return after each change.
 
+`createMesh` builds ready shapes, and random triangles that share vertices, sides
+and edges. It writes a hash of the tree, the triangles, the angles and the rings.
+`queryMesh` asks such a mesh every query, with a scale that can mirror it.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

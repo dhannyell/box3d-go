@@ -287,6 +287,15 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   - the functions that write a world or a shape to a file.
 - Order 40: the mesh, height field and compound sensors wait for `shapes2`, and
   the split between workers for the executor; see D-020.
+- `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
+  `mesh_query.go`. These parts wait:
+  - the mesh contacts, which read the normals of the neighbors and the vertex
+    rings;
+  - the mesh on a body, with the queries, the sensors and the mover of a world.
+    It lands with the mesh contacts;
+  - the height field and the compound shape.
+
+  `b3IsValidMesh` does not cross: it checks a mesh that comes from a file.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -351,7 +360,7 @@ for a stage that has no order yet.
 | `src/sensor.h`, `src/sensor.c` | `sensor.go` | T0/T2 | surface | 40 | Double-buffered overlap sets, begin and end touch events. |
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |
 | `src/name_cache.h`, `src/name_cache.c` | `name_cache.go` | T0/T2 | surface | 42 | An id-to-name map for debugging. A Go map replaces `verstable`; see finding 4. |
-| `src/mesh.c` | `mesh.go` | T3 | shapes2 | — | 3455 lines. Returns when the broadphase and the narrowphase are pinned by conformance traces. |
+| `src/mesh.c` | `mesh.go`, `mesh_edges.go`, `mesh_query.go` | T3 | shapes2 | — | 3455 lines. The tree of boxes, the welding, the angles of the edges, the vertex rings and the queries. See D-022. |
 | `src/mesh_contact.c` | `mesh_contact.go` | T3 | shapes2 | — | 2133 lines. The mesh narrowphase, with point culling and cluster reduction. Depends on `mesh.go` and `triangle_manifold.go`. |
 | `src/height_field.c` | `height_field.go` | T3 | shapes2 | — | 1836 lines. Depends on `triangle_manifold.go`. |
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. Depends on every other shape type. |

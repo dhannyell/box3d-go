@@ -8,8 +8,9 @@ A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
 > **This port is at its start.** Convex bodies collide, stack and
-> sleep, joints connect them, and queries and sensors find them. Meshes are
-> not here yet. The API can change until the first release.
+> sleep, joints connect them, and queries and sensors find them. You can query a
+> mesh on its own, but a body cannot have one yet. The API can change until the
+> first release.
 
 ## What works
 
@@ -31,7 +32,8 @@ to pure Go. It needs no cgo and has no dependencies.
 | Explosions | Done |
 | Wind and buoyancy | Done |
 | Settings of a world, a body and a shape that can change at any time | Done |
-| Meshes, height fields and compound shapes | Planned |
+| Triangle meshes on their own: build, ray casts, shape casts and overlaps | Done |
+| Meshes on a body, height fields and compound shapes | Planned |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
 

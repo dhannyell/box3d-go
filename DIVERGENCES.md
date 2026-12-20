@@ -309,3 +309,22 @@ divergence keeps its number and gains a `Resolved` line.
   filter rejects; and `BodyId.EnableHitEvents` does not make the next step
   compute the contacts again, but `ShapeId.EnableHitEvents` does.
 - Test: TestMathConformance in conformance_test.go
+
+### D-022 A mesh is a struct with slices, and a bad definition is an error
+
+- File: mesh.go, mesh_edges.go and mesh_query.go (upstream `mesh.c`)
+- Tier: T2
+- Reason: the reference packs a mesh in one block of bytes, with offsets, a
+  version and a hash, so that it can go to a file. The port has slices. The
+  vertices of a definition have no stride. `CreateMesh` returns an error where
+  the reference returns NULL or asserts, and it checks the indices. The mesh
+  itself holds the list of degenerate triangles. A `WeldTolerance` above zero
+  turns on the welding, so there is no second setting. Two parts of the reference
+  do not cross: the edge flags, which no function of the engine reads, and the
+  sort of the triangles after the build, because the build already writes them
+  in the order of the leaves. `Height` counts the levels of the tree. The
+  `treeHeight` of the reference counts in another way. The half of the angle
+  table that follows from the symmetry does not cross.
+- Behaviour: the same nodes, triangles, angles and rings, bit for bit, and the
+  same results of the queries.
+- Test: TestMathConformance in conformance_test.go

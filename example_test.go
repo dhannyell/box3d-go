@@ -636,3 +636,31 @@ func ExampleBodyId_Disable() {
 	// disabled: falls 0 m
 	// enabled: falls 5 m
 }
+
+// Find the height of a ramp with a ray. The mesh is two triangles with their
+// front up.
+func ExampleCreateMesh() {
+	ramp, err := b3.CreateMesh(&b3.MeshDef{
+		Vertices: []b3.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 0, Y: 0, Z: 4},
+			{X: 4, Y: 2, Z: 4},
+			{X: 4, Y: 2, Z: 0},
+		},
+		Indices:       []int32{0, 1, 2, 2, 3, 0},
+		IdentifyEdges: true,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	mesh := b3.Mesh{Data: ramp, Scale: b3.Vec3{X: 1, Y: 1, Z: 1}}
+	hit := b3.RayCastMesh(&mesh, &b3.RayCastInput{
+		Origin:      b3.Vec3{X: 2, Y: 10, Z: 2},
+		Translation: b3.Vec3{Y: -20},
+		MaxFraction: 1,
+	})
+	fmt.Printf("hit %t at a height of %.1f m\n", hit.Hit, hit.Point.Y)
+	// Output: hit true at a height of 1.0 m
+}

@@ -398,6 +398,8 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"sensorSteps":     traceSensorSteps,
 	"submerged":       traceSubmerged,
 	"surfaceSteps":    traceSurfaceSteps,
+	"createMesh":      traceCreateMesh,
+	"queryMesh":       traceQueryMesh,
 	"updateContact":   traceUpdateContact,
 }
 

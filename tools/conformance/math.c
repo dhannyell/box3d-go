@@ -4187,6 +4187,241 @@ static b3Plane pickSurface( const float* f, b3Vec3 axis, float reach )
 	return (b3Plane){ normal, reach * f[4] };
 }
 
+// Creates a mesh: a ready shape, or triangles on a coarse grid that overlap and
+// share vertices.
+static b3MeshData* createTraceMesh( const float* f, int count )
+{
+	int kind = (int)f[0], pick = (int)f[1];
+	b3Vec3 size = { f[2], f[3], f[4] }, center = { f[5], f[6], f[7] };
+	int xCount = 1 + pick % 7, zCount = 1 + pick / 7 % 5;
+	switch ( kind )
+	{
+		case 0:
+			return b3CreateGridMesh( xCount, zCount, size.x, 1 + pick / 35 % 4, pick / 140 % 2 );
+		case 1:
+			return b3CreateWaveMesh( xCount, zCount, size.x, size.y, 0.5f * size.z, 0.3f * size.y );
+		case 2:
+			return b3CreateTorusMesh( 2 + xCount, 2 + zCount, 1.0f + size.x, size.y );
+		case 3:
+			return b3CreateBoxMesh( center, size, pick % 2 );
+		case 4:
+			return b3CreateHollowBoxMesh( center, size );
+		case 5:
+			return b3CreatePlatformMesh( center, size.x, size.y, size.z );
+		default:
+			break;
+	}
+
+	b3Vec3 vertices[64];
+	int indices[256];
+	uint8_t materials[64];
+	int vertexCount = 3 + pick % 22;
+	int triangleCount = ( count - 8 - 3 * vertexCount ) / 4;
+	const float* g = f + 8;
+	for ( int i = 0; i < vertexCount; ++i, g += 3 )
+	{
+		vertices[i] = (b3Vec3){ g[0], g[1], g[2] };
+	}
+	for ( int i = 0; i < triangleCount; ++i, g += 4 )
+	{
+		indices[3 * i + 0] = (int)g[0] % vertexCount;
+		indices[3 * i + 1] = (int)g[1] % vertexCount;
+		indices[3 * i + 2] = (int)g[2] % vertexCount;
+		materials[i] = (uint8_t)( (int)g[3] % 9 );
+	}
+	b3MeshDef def = { 0 };
+	def.vertices = vertices;
+	def.indices = indices;
+	def.vertexCount = vertexCount;
+	def.triangleCount = triangleCount;
+	def.materialIndices = pick / 22 % 2 ? materials : NULL;
+	def.weldVertices = pick / 44 % 3 != 0;
+	def.weldTolerance = pick / 44 % 3 == 1 ? 0.01f : 0.5f;
+	def.useMedianSplit = pick / 132 % 2;
+	def.identifyEdges = pick / 264 % 4 != 0;
+	def.clockWiseWinding = pick / 1056 % 2;
+	return b3CreateMesh( &def, NULL, 0 );
+}
+
+static int fillTraceMesh( float* in )
+{
+	in[0] = (float)( ( randomBits() >> 8 ) % 12 );
+	in[1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+	for ( int i = 2; i < 5; ++i )
+	{
+		in[i] = 0.1f + 0.1f * (float)( ( randomBits() >> 8 ) % 15 );
+	}
+	for ( int i = 5; i < 8; ++i )
+	{
+		in[i] = randomRange( -2.0f, 2.0f );
+	}
+	if ( in[0] < 6.0f )
+	{
+		return 8;
+	}
+	if ( randomBits() >> 30 == 0 )
+	{
+		// Three vertices give triangles with the same center, which have no split.
+		in[1] -= (float)( (int)in[1] % 22 );
+	}
+	int vertexCount = 3 + (int)in[1] % 22;
+	int triangleCount = 1 + (int)( randomBits() >> 8 ) % 40;
+	int n = 8;
+	for ( int i = 0; i < vertexCount; ++i )
+	{
+		// Some vertices are almost the previous one: the mesh can weld them, or
+		// get triangles with almost no area.
+		bool repeat = i > 0 && randomBits() >> 30 == 0;
+		float step = randomBits() >> 31 ? 0.004f : 0.0002f;
+		for ( int k = 0; k < 3; ++k, ++n )
+		{
+			float jitter = randomBits() >> 31 ? 0.0f : step * (float)( randomBits() >> 30 );
+			float place = 0.5f * (float)( (int)( ( randomBits() >> 8 ) % 9 ) - 4 );
+			in[n] = ( repeat ? in[n - 3] : place ) + jitter;
+		}
+	}
+	for ( int i = 0; i < 4 * triangleCount; ++i )
+	{
+		in[n++] = (float)( ( randomBits() >> 8 ) % 1000 );
+	}
+	return n;
+}
+
+// Writes the numbers of a mesh, and a digest of its arrays.
+static int putMesh( float* out, const b3MeshData* m )
+{
+	if ( m == NULL )
+	{
+		return 1;
+	}
+	int n = put6( out, m->bounds );
+	out[n++] = m->surfaceArea;
+	out[n++] = (float)b3GetHeight( m );
+	out[n++] = (float)m->materialCount;
+	out[n++] = (float)m->degenerateCount;
+	out[n++] = (float)m->nodeCount;
+	out[n++] = (float)m->vertexCount;
+	out[n++] = (float)m->triangleCount;
+
+	uint64_t digest = 14695981039346656037ull;
+	digest = digestWords( digest, b3GetMeshNodes( m ), m->nodeCount * (int)sizeof( b3MeshNode ) );
+	digest = digestWords( digest, b3GetMeshVertices( m ), m->vertexCount * (int)sizeof( b3Vec3 ) );
+	digest = digestWords( digest, b3GetMeshTriangles( m ), m->triangleCount * (int)sizeof( b3MeshTriangle ) );
+	digest = digestWords( digest, b3GetMeshMaterialIndices( m ), m->triangleCount );
+	n += putBits( out + n, digest );
+
+	digest = 14695981039346656037ull;
+	if ( m->edgeAngleOffset != 0 )
+	{
+		digest = digestWords( digest, b3GetMeshEdgeAngles( m ), 3 * m->triangleCount );
+		digest = digestWords( digest, b3GetMeshVertexFlags( m ), m->vertexCount );
+		const int* starts = (const int*)( (intptr_t)m + m->vertexRingOffset );
+		for ( int i = 0; i <= m->vertexCount; ++i )
+		{
+			digest = digestInt( digest, ( starts[i] - starts[0] ) / 2 );
+		}
+		digest = digestWords( digest, (const uint8_t*)m + starts[0], starts[m->vertexCount] - starts[0] );
+	}
+	return n + putBits( out + n, digest );
+}
+
+typedef struct QueryTrace
+{
+	uint64_t digest;
+	int count;
+	int limit;
+} QueryTrace;
+
+static bool onMeshTriangle( b3Vec3 a, b3Vec3 b, b3Vec3 c, int triangleIndex, void* context )
+{
+	QueryTrace* trace = context;
+	b3Vec3 triangle[] = { a, b, c };
+	trace->digest = digestInt( trace->digest, triangleIndex );
+	trace->digest = digestWords( trace->digest, triangle, sizeof( triangle ) );
+	trace->count += 1;
+	return trace->count != trace->limit;
+}
+
+static int putMeshCast( float* out, b3CastOutput o )
+{
+	out[0] = o.hit;
+	out[1] = o.fraction;
+	out[2] = (float)o.triangleIndex;
+	out[3] = (float)o.materialIndex;
+	int n = 4;
+	n += put3( out + n, o.point );
+	return n + put3( out + n, o.normal );
+}
+
+// Asks one mesh every query. The inputs before the mesh are the scale, the
+// shape, the pose and the movement.
+static int queryTraceMesh( float* out, const float* f, int count )
+{
+	b3MeshData* data = createTraceMesh( f + 24, count - 24 );
+	if ( data == NULL )
+	{
+		return 1;
+	}
+	b3Mesh mesh = { data, { f[0], f[1], f[2] } };
+	int pick = (int)f[3];
+	b3Vec3 p1 = { f[4], f[5], f[6] }, extent = { f[7], f[8], f[9] }, translation = { f[10], f[11], f[12] };
+	b3Transform transform = { { f[13], f[14], f[15] }, { { f[16], f[17], f[18] }, f[19] } };
+	float radius = f[20], maxFraction = f[21];
+	b3Vec3 points[4] = { p1, b3Add( p1, extent ), { p1.x + extent.x, p1.y, p1.z - extent.z }, { p1.x, p1.y - extent.y, p1.z } };
+
+	int n = put6( out, b3ComputeMeshAABB( data, transform, mesh.scale ) );
+	b3RayCastInput ray = { p1, translation, maxFraction };
+	n += putMeshCast( out + n, b3RayCastMesh( &mesh, &ray ) );
+
+	b3ShapeProxy proxy = { points, 1 + pick % 4, radius };
+	b3ShapeCastInput cast = { proxy, translation, maxFraction, pick / 4 % 2 };
+	n += putMeshCast( out + n, b3ShapeCastMesh( &mesh, &cast ) );
+	out[n++] = b3OverlapMesh( &mesh, transform, &proxy );
+	out[n++] = b3OverlapMesh( &mesh, b3Transform_identity, &proxy );
+
+	b3Capsule mover = { p1, points[1], radius };
+	b3PlaneResult planes[256];
+	int planeCount = b3CollideMoverAndMesh( planes, 256, &mesh, &mover );
+	uint64_t digest = 14695981039346656037ull;
+	for ( int i = 0; i < planeCount; ++i )
+	{
+		digest = digestWords( digest, &planes[i].plane, sizeof( b3Plane ) );
+		digest = digestWords( digest, &planes[i].point, sizeof( b3Vec3 ) );
+		digest = digestInt( digest, planes[i].triangleIndex );
+		digest = digestInt( digest, planes[i].materialIndex );
+	}
+	out[n++] = (float)planeCount;
+	n += putBits( out + n, digest );
+
+	QueryTrace trace = { 14695981039346656037ull, 0, pick / 8 % 2 ? 1000 : 2 };
+	b3AABB box = { b3Min( p1, points[1] ), b3Max( p1, points[1] ) };
+	b3QueryMesh( &mesh, box, onMeshTriangle, &trace );
+	out[n++] = (float)trace.count;
+	n += putBits( out + n, trace.digest );
+
+	// The normals around a triangle, for the contacts.
+	int triangleIndex = pick / 16 % data->triangleCount;
+	b3MeshTriangle t = b3GetMeshTriangles( data )[triangleIndex];
+	const b3Vec3* v = b3GetMeshVertices( data );
+	b3Vec3 faceNormal = b3MakeNormalFromPoints( b3Mul( mesh.scale, v[t.index1] ), b3Mul( mesh.scale, v[t.index2] ),
+												b3Mul( mesh.scale, v[t.index3] ) );
+	faceNormal = mesh.scale.x * mesh.scale.y * mesh.scale.z < 0.0f ? b3Neg( faceNormal ) : faceNormal;
+	b3Vec3 tilted = b3Normalize( b3Add( faceNormal, b3MulSV( 0.3f, b3Normalize( translation ) ) ) );
+	for ( int k = 0; k < 3; ++k )
+	{
+		b3Vec3 normal = b3Vec3_zero;
+		out[n++] = b3GetMeshNeighborNormal( &mesh, triangleIndex, k, &normal );
+		n += put3( out + n, normal );
+		out[n++] = ( b3GetMeshVertexFlag( &mesh, triangleIndex, k ) & ( b3_flatVertex | b3_concaveVertex ) ) == 0;
+		out[n++] = b3IsInMeshVertexRing( &mesh, triangleIndex, k, faceNormal, 0.01f );
+		out[n++] = b3IsInMeshVertexRing( &mesh, triangleIndex, k, tilted, 0.01f );
+		out[n++] = b3IsInMeshVertexRing( &mesh, triangleIndex, k, tilted, 0.2f );
+		out[n++] = b3IsInMeshVertexRing( &mesh, triangleIndex, k, b3Neg( faceNormal ), 0.2f );
+	}
+	b3DestroyMesh( data );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -5285,6 +5520,39 @@ int main( void )
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
 		outCount = surfaceSteps( out, in, inCount );
+	} );
+	CASES( "createMesh", 1500, "", {
+		inCount = fillTraceMesh( in );
+		b3MeshData* mesh = createTraceMesh( in, inCount );
+		outCount = putMesh( out, mesh );
+		if ( mesh != NULL )
+		{
+			b3DestroyMesh( mesh );
+		}
+	} );
+	CASES( "queryMesh", 2500, "", {
+		int scaleKind = (int)( randomBits() >> 8 ) % 4;
+		float scale = randomRange( 0.5f, 2.0f );
+		for ( int i = 0; i < 3; ++i )
+		{
+			in[i] = scaleKind == 0 ? 1.0f : scaleKind == 1 ? scale : randomRange( 0.5f, 2.0f );
+			in[i] = scaleKind != 0 && randomBits() >> 30 == 0 ? -in[i] : in[i];
+		}
+		in[3] = (float)( ( randomBits() >> 8 ) % 100000 );
+		for ( int i = 4; i < 13; ++i )
+		{
+			in[i] = randomRange( i < 10 ? -2.5f : -6.0f, i < 10 ? 2.5f : 6.0f );
+		}
+		if ( randomBits() >> 31 )
+		{
+			in[10 + (int)in[3] % 3] = 0.0f;
+		}
+		b3Transform t = { { randomRange( -2.0f, 2.0f ), randomRange( -2.0f, 2.0f ), randomRange( -2.0f, 2.0f ) }, randomQuat() };
+		memcpy( in + 13, &t, sizeof( t ) );
+		in[20] = (int)in[3] % 5 == 0 ? 0.0f : randomRange( 0.05f, 1.0f );
+		in[21] = (int)in[3] % 7 == 0 ? 0.4f : 1.0f;
+		inCount = 24 + fillTraceMesh( in + 24 );
+		outCount = queryTraceMesh( out, in, inCount );
 	} );
 	return 0;
 }
