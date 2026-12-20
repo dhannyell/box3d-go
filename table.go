@@ -2,19 +2,23 @@ package b3
 
 import "math/bits"
 
-// shapePower is the number of bits of a shape id in a pair key. The low bits
-// of the key are for the child of a compound shape.
-const shapePower = 22
+// A pair key has shapePower bits for each shape id. The low bits are for the
+// child index, when one of the shapes is a compound.
+const (
+	shapePower = 22
+	childPower = 64 - 2*shapePower
+)
 
 // shapePairKey returns the same key for both orders of two shape ids.
-func shapePairKey(shapeId1, shapeId2 int) uint64 {
+func shapePairKey(shapeId1, shapeId2, childIndex int) uint64 {
 	low, high := min(shapeId1, shapeId2), max(shapeId1, shapeId2)
-	return uint64(low)<<(64-shapePower) | uint64(high)<<(64-2*shapePower)
+	return uint64(low)<<(64-shapePower) | uint64(high)<<childPower | uint64(childIndex)
 }
 
-// shapePairIds returns the two shape ids of a key, the lower one first.
-func shapePairIds(key uint64) (shapeIdA, shapeIdB int) {
-	return int(key >> (64 - shapePower)), int(key >> (64 - 2*shapePower) & (maxShapes - 1))
+// splitPairKey returns the two shape ids of a key, the lower one first, and the
+// child index.
+func splitPairKey(key uint64) (shapeIdA, shapeIdB, childIndex int) {
+	return int(key >> (64 - shapePower)), int(key >> childPower & (maxShapes - 1)), int(key & (maxChildShapes - 1))
 }
 
 type pairItem struct {

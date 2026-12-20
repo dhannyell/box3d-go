@@ -187,14 +187,14 @@ func traceCollideTriangleAndHull(a *traceArgs) []float32 {
 
 // createGeometry adds a sphere, a capsule or a hull to a body.
 func (a *traceArgs) createGeometry(body BodyId, options int) {
-	var geometry shape
+	var g geometry
 	switch a.f() {
 	case 0:
-		geometry = shape{shapeType: SphereShape, sphere: *a.sphere()}
+		g = geometry{shapeType: SphereShape, sphere: *a.sphere()}
 	case 1:
-		geometry = shape{shapeType: CapsuleShape, capsule: *a.capsule()}
+		g = geometry{shapeType: CapsuleShape, capsule: *a.capsule()}
 	default:
-		geometry = shape{shapeType: HullShape, hull: a.convex()}
+		g = geometry{shapeType: HullShape, hull: a.convex()}
 	}
 	def := DefaultShapeDef()
 	def.BaseMaterial.Friction = a.f()
@@ -208,13 +208,13 @@ func (a *traceArgs) createGeometry(body BodyId, options int) {
 		def.Materials = []SurfaceMaterial{def.BaseMaterial, DefaultSurfaceMaterial()}
 		def.BaseMaterial.Friction = 9
 	}
-	switch geometry.shapeType {
+	switch g.shapeType {
 	case SphereShape:
-		CreateSphereShape(body, &def, &geometry.sphere)
+		CreateSphereShape(body, &def, &g.sphere)
 	case CapsuleShape:
-		CreateCapsuleShape(body, &def, &geometry.capsule)
+		CreateCapsuleShape(body, &def, &g.capsule)
 	default:
-		CreateHullShape(body, &def, geometry.hull)
+		CreateHullShape(body, &def, g.hull)
 	}
 }
 
@@ -260,7 +260,7 @@ func traceUpdateContact(a *traceArgs) []float32 {
 	for i := range sims {
 		sims[i] = w.bodySim(&w.bodies[i])
 	}
-	w.createContact(&w.shapes[1], &w.shapes[0])
+	w.createContact(&w.shapes[1], &w.shapes[0], 0)
 	c := &w.contacts[0]
 	simA, simB := sims[c.edges[0].bodyId], sims[c.edges[1].bodyId]
 
@@ -369,7 +369,7 @@ func TestUpdateContactDoesNotAllocate(t *testing.T) {
 	for range 2 {
 		CreateHullShape(CreateBody(worldId, &bodyDef), &shapeDef, MakeCubeHull(0.5))
 	}
-	w.createContact(&w.shapes[0], &w.shapes[1])
+	w.createContact(&w.shapes[0], &w.shapes[1], 0)
 	a, b := w.bodySim(&w.bodies[0]), w.bodySim(&w.bodies[1])
 	if n := testing.AllocsPerRun(10, func() {
 		for _, height := range []float32{0.99, 2} {

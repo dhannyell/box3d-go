@@ -7,9 +7,10 @@
 A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
-> **This port is at its start.** Convex bodies collide, stack and
-> sleep, joints connect them, and queries and sensors find them. Meshes are
-> not here yet. The API can change until the first release.
+> **This port is at its start.** Convex bodies collide with each other, with
+> triangle meshes, height fields and compounds, stack and sleep. Joints connect
+> them, and queries and sensors find them. The API can change until the first
+> release.
 
 ## What works
 
@@ -29,7 +30,11 @@ to pure Go. It needs no cgo and has no dependencies.
 | World queries: ray casts, shape casts and overlaps | Done |
 | Character mover without a body | Done |
 | Explosions | Done |
-| Meshes, height fields and compound shapes | Planned |
+| Wind and buoyancy | Done |
+| Settings of a world, a body and a shape that can change at any time | Done |
+| Triangle meshes: build, contacts, queries and a material for each triangle | Done |
+| Height fields for terrain, with holes and a material for each cell | Done |
+| Compound shapes: one static shape with thousands of parts | Done |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
 

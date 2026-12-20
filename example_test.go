@@ -553,3 +553,245 @@ func ExampleWorldId_GetSensorEvents() {
 	// open the door for the player
 	// close the door
 }
+
+// Raise an elevator with a crate on it. A kinematic body has no mass, so the
+// crate cannot stop it.
+func ExampleBodyId_SetTargetTransform() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.KinematicBody
+	elevator := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(elevator, &shapeDef, b3.MakeBoxHull(2, 0.5, 2))
+
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 1
+	crate := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	const timeStep = 1.0 / 60
+	target := elevator.GetTransform()
+	for range 120 {
+		target.P.Y += 2 * timeStep
+		elevator.SetTargetTransform(target, timeStep, true)
+		world.Step(timeStep, 4)
+	}
+	fmt.Printf("elevator at %.1f m, crate at %.1f m\n", elevator.GetPosition().Y, crate.GetPosition().Y)
+	// Output: elevator at 4.0 m, crate at 5.0 m
+}
+
+// Float a wooden crate. Its density is half the density of the water, so half
+// of it stays below the surface.
+func ExampleShapeId_ApplyBuoyancy() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 2
+	crate := b3.CreateBody(world, &bodyDef)
+	shapeDef.Density = 500
+	shape := b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	sea := b3.Water{
+		Normal:      b3.Vec3{Y: 1},
+		Density:     1000,
+		LinearDrag:  3,
+		AngularDrag: 3,
+	}
+	for range 600 {
+		shape.ApplyBuoyancy(&sea, true)
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("the center is %.1f m from the surface\n", b3.AbsFloat(crate.GetPosition().Y))
+	// Output: the center is 0.0 m from the surface
+}
+
+// Freeze a crate in the air, and let it fall later.
+func ExampleBodyId_Disable() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	crate := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	fall := func() float32 {
+		start := crate.GetPosition().Y
+		for range 60 {
+			world.Step(1.0/60, 4)
+		}
+		return start - crate.GetPosition().Y
+	}
+	crate.Disable()
+	fmt.Printf("disabled: falls %.0f m\n", fall())
+	crate.Enable()
+	fmt.Printf("enabled: falls %.0f m\n", fall())
+	// Output:
+	// disabled: falls 0 m
+	// enabled: falls 5 m
+}
+
+// Find the height of a ramp with a ray. The mesh is two triangles with their
+// front up.
+func ExampleCreateMesh() {
+	ramp, err := b3.CreateMesh(&b3.MeshDef{
+		Vertices: []b3.Vec3{
+			{X: 0, Y: 0, Z: 0},
+			{X: 0, Y: 0, Z: 4},
+			{X: 4, Y: 2, Z: 4},
+			{X: 4, Y: 2, Z: 0},
+		},
+		Indices:       []int32{0, 1, 2, 2, 3, 0},
+		IdentifyEdges: true,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	mesh := b3.Mesh{Data: ramp, Scale: b3.Vec3{X: 1, Y: 1, Z: 1}}
+	hit := b3.RayCastMesh(&mesh, &b3.RayCastInput{
+		Origin:      b3.Vec3{X: 2, Y: 10, Z: 2},
+		Translation: b3.Vec3{Y: -20},
+		MaxFraction: 1,
+	})
+	fmt.Printf("hit %t at a height of %.1f m\n", hit.Hit, hit.Point.Y)
+	// Output: hit true at a height of 1.0 m
+}
+
+// Use a mesh as the ground of a level. Each triangle has a material, and the
+// events tell which one a body hits.
+func ExampleCreateMeshShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// The left square is grass, and the right one is stone.
+	const grass, stone = 1, 2
+	mesh, err := b3.CreateMesh(&b3.MeshDef{
+		Vertices: []b3.Vec3{
+			{X: -4, Z: -2}, {X: -4, Z: 2}, {X: 0, Z: 2}, {X: 0, Z: -2},
+			{X: 4, Z: 2}, {X: 4, Z: -2},
+		},
+		Indices:         []int32{0, 1, 2, 2, 3, 0, 3, 2, 4, 4, 5, 3},
+		MaterialIndices: []uint8{0, 0, 1, 1},
+		IdentifyEdges:   true,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	groundDef := b3.DefaultBodyDef()
+	meshDef := b3.DefaultShapeDef()
+	meshDef.Materials = []b3.SurfaceMaterial{b3.DefaultSurfaceMaterial(), b3.DefaultSurfaceMaterial()}
+	meshDef.Materials[0].UserMaterialId = grass
+	meshDef.Materials[1].UserMaterialId = stone
+	b3.CreateMeshShape(b3.CreateBody(world, &groundDef), &meshDef, mesh, b3.Vec3{X: 1, Y: 1, Z: 1})
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.Position = b3.Vec3{X: 2, Y: 3}
+	ball := b3.CreateBody(world, &ballDef)
+	ballShapeDef := b3.DefaultShapeDef()
+	ballShapeDef.EnableHitEvents = true
+	b3.CreateSphereShape(ball, &ballShapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+		for _, hit := range world.GetContactEvents().HitEvents {
+			fmt.Printf("the ball hits stone: %t\n", hit.UserMaterialIdA == stone)
+		}
+	}
+	fmt.Printf("the ball rests at a height of %.1f m\n", ball.GetPosition().Y)
+	// Output:
+	// the ball hits stone: true
+	// the ball rests at a height of 0.5 m
+}
+
+// Make a terrain from a grid of heights. One cell is a hole, so a ball falls
+// through it.
+func ExampleCreateHeightFieldShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// Four points along x and three along z make three by two cells.
+	terrain, err := b3.CreateHeightField(&b3.HeightFieldDef{
+		Heights: []float32{
+			0, 0, 0, 2,
+			0, 0, 0, 2,
+			0, 0, 0, 2,
+		},
+		MaterialIndices: []uint8{
+			b3.HeightFieldHole, 0, 0,
+			0, 0, 0,
+		},
+		Scale:  b3.Vec3{X: 4, Y: 1, Z: 4},
+		CountX: 4,
+		CountZ: 3,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Printf("the hill is %.1f m high\n", terrain.Point(3, 1).Y)
+
+	groundDef, terrainDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateHeightFieldShape(b3.CreateBody(world, &groundDef), &terrainDef, terrain)
+
+	ballDef, ballShapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	ballDef.Type = b3.DynamicBody
+	var balls []b3.BodyId
+	for _, position := range []b3.Vec3{{X: 6, Y: 1, Z: 6}, {X: 2, Y: 1, Z: 2}} {
+		ballDef.Position = position
+		ball := b3.CreateBody(world, &ballDef)
+		b3.CreateSphereShape(ball, &ballShapeDef, &b3.Sphere{Radius: 0.5})
+		balls = append(balls, ball)
+	}
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("the first ball rests at a height of %.1f m\n", balls[0].GetPosition().Y)
+	fmt.Printf("the second ball is below the ground: %t\n", balls[1].GetPosition().Y < -1)
+	// Output:
+	// the hill is 2.0 m high
+	// the first ball rests at a height of 0.5 m
+	// the second ball is below the ground: true
+}
+
+func ExampleCreateBakedCompoundShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// A stair with three steps. Each step is one child.
+	step, stone := b3.MakeBoxHull(1, 0.25, 2), b3.DefaultSurfaceMaterial()
+	var def b3.CompoundDef
+	for i := range 3 {
+		position := b3.Vec3{X: 2 * float32(i), Y: 0.5 * float32(i)}
+		def.Hulls = append(def.Hulls, b3.CompoundHullDef{
+			Hull:      step,
+			Transform: b3.Transform{P: position, Q: b3.QuatIdentity()},
+			Material:  stone,
+		})
+	}
+	stair, err := b3.CreateCompound(&def)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	groundDef, stairDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateBakedCompoundShape(b3.CreateBody(world, &groundDef), &stairDef, stair)
+
+	// Look down on the last step.
+	hit := world.CastRayClosest(b3.Vec3{X: 4, Y: 10}, b3.Vec3{Y: -20}, b3.DefaultQueryFilter())
+	fmt.Printf("the ray hits child %d at a height of %.1f m\n", hit.ChildIndex, hit.Point.Y)
+	// Output: the ray hits child 2 at a height of 1.2 m
+}

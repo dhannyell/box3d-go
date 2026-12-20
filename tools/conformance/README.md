@@ -61,5 +61,30 @@ explosions. It writes a hash of what each callback receives.
 `sensorSteps` moves bodies through sensors, and changes the shapes between the
 steps. It writes a hash of the events and of the overlaps of each sensor.
 
+`submerged` measures the part of a sphere, of a capsule and of a box below a
+surface.
+
+`surfaceSteps` changes the settings of a world, its bodies and its shapes between
+the steps, with joints, sensors, wind and water. It writes a hash of what the
+accessors return after each change.
+
+`createMesh` builds ready shapes, and random triangles that share vertices, sides
+and edges. It writes a hash of the tree, the triangles, the angles and the rings.
+`queryMesh` asks such a mesh every query, with a scale that can mirror it.
+
+`collideMesh` puts a sphere or a hull close to a triangle of a mesh, and writes
+the manifolds. `meshSteps` is `surfaceSteps` with meshes on the static and the
+kinematic bodies, and with queries between the steps.
+
+`queryHeightField` asks a ready or a random height field every query, and writes
+a hash of its triangles and of their neighbors. `heightFieldSteps` is `meshSteps`
+with height fields on the static bodies.
+
+`queryCompound` makes a compound of spheres, capsules, boxes and meshes, and asks
+it every query. It writes the id of a material, because the port has other
+indices. `compoundSteps` is `meshSteps` with compounds on the static bodies. The
+spheres and the capsules have no tangent velocity there, and the pre-solve
+callback reads no point and no normal: see D-025.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

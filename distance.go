@@ -862,7 +862,7 @@ func (p ShapeProxy) cast(input *ShapeCastInput) CastOutput {
 }
 
 // TriangleFeature is the part of a triangle that holds a point.
-type TriangleFeature int
+type TriangleFeature uint8
 
 const (
 	FeatureNone TriangleFeature = iota

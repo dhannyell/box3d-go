@@ -351,7 +351,9 @@ func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
 		// The upper limit pushes back, so the signs change.
 		if c := d.upperTranslation - translation; c < nearby {
 			bias, soft := j.limit(c, step)
-			apply(-addPushOnly(&d.upperImpulse, soft.impulse(mass, -speed(), bias, d.upperImpulse)))
+			old := d.upperImpulse
+			addPushOnly(&d.upperImpulse, soft.impulse(mass, -speed(), bias, old))
+			apply(old - d.upperImpulse)
 		} else {
 			d.upperImpulse = 0
 		}

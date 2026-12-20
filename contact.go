@@ -33,6 +33,9 @@ const (
 	simEnableHitEvent       contactFlags = 0x00100000
 	simEnablePreSolveEvents contactFlags = 0x00200000
 
+	// simMeshContact marks a contact whose shape A is a mesh.
+	simMeshContact contactFlags = 0x00400000
+
 	// relativeTransformValid marks a contact with a pose to compare the next
 	// one with.
 	relativeTransformValid contactFlags = 0x00800000
@@ -71,6 +74,9 @@ type contact struct {
 	shapeIdA int
 	shapeIdB int
 
+	// childIndex is the child of shape A, when it is a compound.
+	childIndex int
+
 	// These come from encodeBodySimIndex.
 	encodedBodySimA int
 	encodedBodySimB int
@@ -96,6 +102,11 @@ type contact struct {
 	// The shapes select which cache the contact uses.
 	simplexCache SimplexCache
 	satCache     SATCache
+
+	// triangleCaches holds the triangles of a mesh that overlap queryBounds. The
+	// slot keeps the memory for its next contact.
+	triangleCaches []triangleCache
+	queryBounds    AABB
 
 	// generation grows when the slot is used again, so that an old id stops
 	// working.
@@ -171,6 +182,8 @@ func (c *contact) prepareRecycledContact(awakeSims, staticSims []bodySim) {
 // that each pair of types has one collide function.
 func (t ShapeType) collideRank() int {
 	switch t {
+	case MeshShape, HeightShape, CompoundShape:
+		return 3
 	case HullShape:
 		return 2
 	case CapsuleShape:
@@ -211,9 +224,13 @@ func (w *world) unlinkContact(c *contact, edgeIndex int) {
 //
 // The solver depends on the order of the contacts, so the caller must create
 // them in the same order in every run.
-func (w *world) createContact(shapeA, shapeB *shape) {
+func (w *world) createContact(shapeA, shapeB *shape, childIndex int) {
 	if shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank() {
 		shapeA, shapeB = shapeB, shapeA
+	}
+	if !shapeB.isConvex() {
+		// Two surfaces, for example two meshes, do not collide.
+		return
 	}
 	bodyA := &w.bodies[shapeA.bodyId]
 	bodyB := &w.bodies[shapeB.bodyId]
@@ -236,14 +253,19 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 		islandIndex:     nullIndex,
 		shapeIdA:        shapeA.id,
 		shapeIdB:        shapeB.id,
+		childIndex:      childIndex,
 		encodedBodySimA: bodyA.encodeBodySimIndex(),
 		encodedBodySimB: bodyB.encodeBodySimIndex(),
 		manifolds:       c.manifolds[:0],
+		triangleCaches:  c.triangleCaches[:0],
 		generation:      c.generation + 1,
 	}
 	w.addContactIndex(setIndex, c)
 
 	anyShape := shapeA.flags | shapeB.flags
+	if shapeA.hasTriangles(childIndex) {
+		c.flags |= simMeshContact
+	}
 	if bodyA.bodyType == StaticBody || bodyB.bodyType == StaticBody {
 		c.flags |= contactStaticFlag
 	}
@@ -263,7 +285,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 
 	w.linkContact(c, 0, bodyA)
 	w.linkContact(c, 1, bodyB)
-	w.pairs.add(shapePairKey(c.shapeIdA, c.shapeIdB))
+	w.pairs.add(shapePairKey(c.shapeIdA, c.shapeIdB, childIndex))
 
 	// Until the shapes touch, a hull does not count as round.
 	c.rollingResistance = float32(
@@ -274,7 +296,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 // destroyContact removes a contact. With wakeBodies, it wakes the bodies if
 // the shapes touch.
 func (w *world) destroyContact(c *contact, wakeBodies bool) {
-	w.pairs.remove(shapePairKey(c.shapeIdA, c.shapeIdB))
+	w.pairs.remove(shapePairKey(c.shapeIdA, c.shapeIdB, c.childIndex))
 
 	touching := c.flags&contactTouchingFlag != 0
 	if touching {
@@ -304,12 +326,38 @@ func (w *world) destroyContact(c *contact, wakeBodies bool) {
 }
 
 // destroyBodyContacts destroys the contacts of a body.
-func (w *world) destroyBodyContacts(b *body) {
+func (w *world) destroyBodyContacts(b *body, wakeBodies bool) {
 	for key := b.headContactKey; key != nullIndex; {
 		c := &w.contacts[key>>1]
 		key = c.edges[key&1].nextKey
-		w.destroyContact(c, true)
+		w.destroyContact(c, wakeBodies)
 	}
+}
+
+// invalidateRecycling makes the next step compute the contacts of a shape
+// again, even when the bodies do not move.
+func (w *world) invalidateRecycling(s *shape) {
+	for key := w.bodies[s.bodyId].headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		key = c.edges[key&1].nextKey
+		if c.shapeIdA == s.id || c.shapeIdB == s.id {
+			c.flags &^= relativeTransformValid
+		}
+	}
+}
+
+// touchingContacts returns the contacts of a body whose shapes touch. With a
+// shapeId, it returns only the ones of that shape.
+func (w *world) touchingContacts(b *body, shapeId int) []ContactData {
+	var contacts []ContactData
+	for key := b.headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		key = c.edges[key&1].nextKey
+		if c.flags&contactTouchingFlag != 0 && (shapeId == nullIndex || c.shapeIdA == shapeId || c.shapeIdB == shapeId) {
+			contacts = append(contacts, w.makeContactId(c).GetData())
+		}
+	}
+	return contacts
 }
 
 // destroyShapeContacts destroys the contacts of one shape of a body.
@@ -375,6 +423,7 @@ func (c *contact) updateConvexManifold(shapeA *shape, xfA WorldTransform, shapeB
 		p.AnchorB = p.AnchorA.Add(originOffset)
 		p.Separation = source.Separation
 		p.FeatureId = source.Pair.id()
+		p.TriangleIndex = nullIndex
 		p.NormalVelocity = 0
 		p.NormalImpulse = 0
 		p.TotalNormalImpulse = 0
@@ -401,6 +450,66 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 	xfA, xfB := bodySimA.transform, bodySimB.transform
 
 	c.flags &^= simTouchingFlag
+	fast := (bodySimA.flags|bodySimB.flags)&isFast != 0
+	touching := false
+	switch {
+	case shapeA.shapeType == CompoundShape:
+		touching = w.updateCompoundContact(c, shapeA, xfA, shapeB, xfB, fast)
+	case c.flags&simMeshContact != 0:
+		touching = w.updateMeshContact(c, shapeA, xfA, shapeB, xfB, fast)
+	default:
+		touching = w.updateConvexContact(c, shapeA, xfA, shapeB, xfB)
+	}
+	if !touching {
+		return false
+	}
+
+	c.flags &^= simEnableHitEvent
+	if (shapeA.flags|shapeB.flags)&enableHitEvents != 0 {
+		c.flags |= simEnableHitEvent
+	}
+
+	// The solver needs the anchors relative to the centers of mass.
+	centerA := RotateVector(xfA.Q, bodySimA.localCenter)
+	centerB := RotateVector(xfB.Q, bodySimB.localCenter)
+	for i := range c.manifolds {
+		manifold := &c.manifolds[i]
+		for j := range manifold.PointCount {
+			p := &manifold.Points[j]
+			p.AnchorA = p.AnchorA.Sub(centerA)
+			p.AnchorB = p.AnchorB.Sub(centerB)
+		}
+	}
+	c.flags |= simTouchingFlag
+	return true
+}
+
+// updateMeshContact does the part of updateContact for a mesh or a height field.
+func (w *world) updateMeshContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool) bool {
+	if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, &w.meshScratch) {
+		c.flags &^= simEnableHitEvent
+		return false
+	}
+	w.mixMeshMaterials(c, shapeA, xfA, shapeB, xfB)
+	return true
+}
+
+// flip makes a manifold of B and A from the one of A and B.
+func (m *Manifold) flip() {
+	m.Normal = Neg(m.Normal)
+	for i := range m.PointCount {
+		p := &m.Points[i]
+		p.AnchorA, p.AnchorB = p.AnchorB, p.AnchorA
+	}
+}
+
+// updateConvexContact does the part of updateContact for two convex shapes.
+func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform) bool {
+	// Only the child of a compound can have the lower rank.
+	flipped := shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank()
+	if flipped {
+		shapeA, xfA, shapeB, xfB = shapeB, xfB, shapeA, xfA
+	}
 	if !c.updateConvexManifold(shapeA, xfA, shapeB, xfB) {
 		return false
 	}
@@ -415,6 +524,11 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 		c.rollingResistance = float32(MaxFloat(a.RollingResistance, b.RollingResistance) *
 			MaxFloat(shapeA.rollingRadius(), shapeB.rollingRadius()))
 	}
+	if flipped {
+		manifold.flip()
+		shapeA, xfA, shapeB, xfB = shapeB, xfB, shapeA, xfA
+		a, b = b, a
+	}
 	c.tangentVelocity = RotateVector(xfA.Q, a.TangentVelocity).Sub(RotateVector(xfB.Q, b.TangentVelocity))
 
 	if w.preSolveCallback != nil && c.flags&simEnablePreSolveEvents != 0 {
@@ -426,20 +540,5 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 			return false
 		}
 	}
-
-	c.flags &^= simEnableHitEvent
-	if (shapeA.flags|shapeB.flags)&enableHitEvents != 0 {
-		c.flags |= simEnableHitEvent
-	}
-
-	// The solver needs the anchors relative to the centers of mass.
-	centerA := RotateVector(xfA.Q, bodySimA.localCenter)
-	centerB := RotateVector(xfB.Q, bodySimB.localCenter)
-	for i := range manifold.PointCount {
-		p := &manifold.Points[i]
-		p.AnchorA = p.AnchorA.Sub(centerA)
-		p.AnchorB = p.AnchorB.Sub(centerB)
-	}
-	c.flags |= simTouchingFlag
 	return true
 }

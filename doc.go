@@ -11,8 +11,18 @@
 // shape on a line, and [WorldId.OverlapShape] finds the shapes in an area. A
 // sensor is a shape that watches an area: see [WorldId.GetSensorEvents].
 //
-// The port is at its start. Convex bodies collide, stack and sleep, and meshes
-// are not here yet. See PORTING.md for the order of the work.
+// A world, a body and a shape can change between two steps. [BodyId.SetType]
+// turns a static body into a dynamic one, for example, and [BodyId.Disable]
+// takes a body out of the simulation. [ShapeId.ApplyWind] and
+// [ShapeId.ApplyBuoyancy] push a body with air and water.
+//
+// [CreateMesh] makes a level from triangles, and [CreateMeshShape] puts it on a
+// static body. Each triangle can have its own material. For a terrain,
+// [CreateHeightField] needs only the heights of a grid, and
+// [CreateHeightFieldShape] puts it on a static body. [CreateCompound] joins many
+// parts in one shape, and [CreateBakedCompoundShape] puts it on a static body.
+//
+// The port is at its start. See PORTING.md for the order of the work.
 //
 // # Scalars
 //

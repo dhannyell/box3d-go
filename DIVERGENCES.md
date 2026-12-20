@@ -287,3 +287,106 @@ divergence keeps its number and gains a `Resolved` line.
   finds at most eight sensors in one step, and a sensor that moves fast can miss
   a shape.
 - Test: TestMathConformance in conformance_test.go
+
+### D-021 The settings and the counters have the shape of Go
+
+- File: world_settings.go, body_access.go, body_type.go, shape_access.go and
+  fluid.go (upstream the accessors of `physics_world.c`, `body.c` and `shape.c`)
+- Tier: T2
+- Reason: `ApplyBuoyancy` takes a `Water` struct. The reference has eight
+  arguments, and three of them are vectors. `GetContactData` returns a slice, so
+  the functions that return a capacity do not cross. `Counters` leaves out the
+  counts of bytes, of workers, of tasks and of calls to the narrow phase, which
+  the port does not have. `SetHull` compares the points and the edges of two
+  hulls, because the port has no hull map; see D-009. `EnableSpeculative` does
+  not cross, because no step of the reference reads the setting. A setter with a
+  value that is not valid panics.
+- Behaviour: the same numbers, bit for bit, except that `RecycledContactCount` is
+  zero after a step without an awake contact. The reference keeps the old count.
+  These parts look wrong in the reference, and the port keeps them: a sleeping
+  set whose last body is disabled stays empty until a joint wakes it or the world
+  ends; `SetFilter` without `updateContacts` leaves the contacts that the new
+  filter rejects; and `BodyId.EnableHitEvents` does not make the next step
+  compute the contacts again, but `ShapeId.EnableHitEvents` does.
+- Test: TestMathConformance in conformance_test.go
+
+### D-022 A mesh is a struct with slices, and a bad definition is an error
+
+- File: mesh.go, mesh_edges.go and mesh_query.go (upstream `mesh.c`)
+- Tier: T2
+- Reason: the reference packs a mesh in one block of bytes, with offsets, a
+  version and a hash, so that it can go to a file. The port has slices. The
+  vertices of a definition have no stride. `CreateMesh` returns an error where
+  the reference returns NULL or asserts, and it checks the indices. The mesh
+  itself holds the list of degenerate triangles. A `WeldTolerance` above zero
+  turns on the welding, so there is no second setting. Two parts of the reference
+  do not cross: the edge flags, which no function of the engine reads, and the
+  sort of the triangles after the build, because the build already writes them
+  in the order of the leaves. `Height` counts the levels of the tree. The
+  `treeHeight` of the reference counts in another way. The half of the angle
+  table that follows from the symmetry does not cross.
+- Behaviour: the same nodes, triangles, angles and rings, bit for bit, and the
+  same results of the queries.
+- Test: TestMathConformance in conformance_test.go
+
+### D-023 The mesh contacts use memory that grows
+
+- File: mesh_contact.go, mesh_cull.go, contact.go, shape.go and query.go
+  (upstream `mesh_contact.c`)
+- Tier: T2
+- Reason: the reference takes its buffers from an arena and from the stack. The
+  port has one set of slices in the world, so a step does not
+  allocate after the first ones. The executor will need one set for each worker.
+  `CollideMeshAndHull` and `CollideMeshAndSphere` return a slice in place of a
+  buffer with a capacity. `WorldId.CollideMover` calls back once for each plane,
+  and not once for each shape with a list of planes. `ShapeId.GetClosestPoint`
+  panics for a mesh, where the reference asserts.
+- Behaviour: the same manifolds and worlds, bit for bit. One part looks wrong in
+  the reference, and the port keeps it: a fast body begins to touch a mesh
+  sensor when the box of its path overlaps the box of the mesh, also without a
+  triangle on the path.
+- Test: TestMathConformance in conformance_test.go
+
+### D-024 A height field is a struct with slices, and a wrong use panics
+
+- File: height_field.go, height_field_query.go, shape.go and body_type.go
+  (upstream `height_field.c`)
+- Tier: T2
+- Reason: as for a mesh in D-022, the port has slices and not one block of bytes,
+  and `CreateHeightField` returns an error where the reference asserts. The
+  limits of the heights come from the heights when the definition has none. The
+  materials are optional. The flags of the edges do not cross, because no
+  function of the engine reads them. The functions for files do not cross.
+  `CreateGridHeightField` and `CreateWaveHeightField` take the points along x
+  first, as the definition does. `CreateHeightFieldShape` panics for a body that
+  is not static, where the reference returns a null id. `BodyId.SetType` panics
+  for a body with a height field that would move. The reference ignores the call
+  there, and leaves the world locked. `QueryHeightField` stops when its function
+  returns false. The reference goes on.
+- Behaviour: the same grids, queries and worlds, bit for bit.
+- Test: TestMathConformance and TestQueryHeightFieldStops
+
+### D-025 A compound is a struct with slices, and a belt moves forward
+
+- File: compound.go, contact.go, broad_phase.go and shape.go (upstream
+  `compound.c` and `contact.c`)
+- Tier: T2
+- Reason: the port has slices and not one block of bytes, so the conversion to
+  bytes does not cross. A compound keeps the hulls and the meshes of its
+  definition, and does not copy them. Equal materials are not shared, so a
+  `MaterialIndex` is not the one of the reference, but it selects the same
+  material. `CreateCompound` returns an error where the reference asserts, and a
+  capsule that is too short becomes a sphere. `CreateBakedCompoundShape` panics
+  for a sensor and for a body that is not static, and `BodyId.SetType` panics for
+  a body with a compound that would move. The materials of a compound cannot
+  change: these calls panic.
+
+  The reference turns the two shapes around when the other shape has more
+  features than the child, for example a box on a capsule. It then does not turn
+  everything back. The tangent velocity has the wrong sign, so a belt moves a box
+  backward. The pre-solve callback gets the two shapes in the other order, the
+  normal of that order and a point that is not on the contact. The port always
+  gives the compound first, with the correct point, normal and tangent velocity.
+- Behaviour: the same compounds, queries and worlds, bit for bit, except for the
+  belts of capsules and spheres and for what the pre-solve callback receives.
+- Test: TestMathConformance and TestCompoundBeltsMoveForward

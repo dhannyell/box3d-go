@@ -52,7 +52,7 @@ func (id WorldId) Explode(def *ExplosionDef) {
 }
 
 func (w *world) explodeShape(s *shape, def *ExplosionDef) {
-	if s.explosionScale == 0 {
+	if s.explosionScale == 0 || !s.isConvex() {
 		return
 	}
 	b := &w.bodies[s.bodyId]

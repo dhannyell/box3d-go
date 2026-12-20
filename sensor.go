@@ -61,7 +61,7 @@ func (w *world) reportSensorEnd(s *shape, v visitor) {
 
 // canVisit applies the filters of a sensor to a shape.
 func (w *world) canVisit(sensorShape, s *shape) bool {
-	if s.flags&enableSensorEvents == 0 || s.bodyId == sensorShape.bodyId ||
+	if !s.isConvex() || s.flags&enableSensorEvents == 0 || s.bodyId == sensorShape.bodyId ||
 		!shouldShapesCollide(&sensorShape.filter, &s.filter) {
 		return false
 	}
@@ -166,10 +166,7 @@ func (id ShapeId) IsSensor() bool {
 func (id ShapeId) EnableSensorEvents(enable bool) {
 	w, s := readShape(id)
 	w.mustBeUnlocked()
-	s.flags &^= enableSensorEvents
-	if enable {
-		s.flags |= enableSensorEvents
-	}
+	s.setFlag(enableSensorEvents, enable)
 }
 
 // AreSensorEventsEnabled reports whether the shape has sensor events.

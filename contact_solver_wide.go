@@ -108,8 +108,7 @@ var (
 // prepareColor loads the contacts of a color.
 func prepareColor(color *graphColor, context *stepContext) {
 	for i := range color.constraints {
-		contactIds := color.contacts[laneCount*i:]
-		context.prepareContactsW(&color.constraints[i], contactIds[:min(len(contactIds), laneCount)])
+		context.prepareContactsW(&color.constraints[i], color.group(i))
 	}
 }
 

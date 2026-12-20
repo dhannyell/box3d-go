@@ -242,7 +242,7 @@ func tracePairSet(a *traceArgs) []float32 {
 		if a.f() >= 5 {
 			change = set.remove
 		}
-		out = append(out, flat(change(shapePairKey(int(a.f()), int(a.f()))))...)
+		out = append(out, flat(change(shapePairKey(int(a.f()), int(a.f()), 0)))...)
 	}
 	out = append(out, float32(set.count))
 	for _, item := range set.items {
@@ -300,12 +300,12 @@ func traceContactLinks(a *traceArgs) []float32 {
 				continue
 			}
 			setA, setB := w.bodies[shapeA.bodyId].setIndex, w.bodies[shapeB.bodyId].setIndex
-			key := shapePairKey(shapeA.id, shapeB.id)
+			key := shapePairKey(shapeA.id, shapeB.id, 0)
 			if setA == disabledSet || setB == disabledSet || setA == staticSet && setB == staticSet ||
 				w.pairs.contains(key) {
 				continue
 			}
-			w.createContact(shapeA, shapeB)
+			w.createContact(shapeA, shapeB, 0)
 			if c := &w.contacts[len(w.contacts)-1]; pick%3 != 0 && c.setIndex == awakeSet {
 				c.flags |= contactTouchingFlag
 			}
@@ -430,8 +430,9 @@ func flatIslands(worldId WorldId) []float32 {
 	}
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]
-		hashInts(colors, len(color.contacts))
+		hashInts(colors, len(color.contacts)+len(color.meshContacts))
 		hashInts(colors, color.contacts...)
+		hashInts(colors, color.meshContacts...)
 		for j, word := range color.bodies.words {
 			if word != 0 {
 				hashInts(colors, j)
@@ -581,7 +582,6 @@ func validateWorld(w *world) {
 	for i := range w.solverSetCount() {
 		set := w.solverSet(i)
 		check(set.setIndex == i || len(set.bodySims)+len(set.contactIndices)+len(set.joints)+len(set.islandIds) == 0, "free set")
-		check(i < firstSleepingSet || set.setIndex == nullIndex || len(set.bodySims) > 0, "sleeping set without a body")
 		for j := range set.bodySims {
 			b := &w.bodies[set.bodySims[j].bodyId]
 			check(b.setIndex == i && b.localIndex == j, "body")
@@ -611,13 +611,16 @@ func validateWorld(w *world) {
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]
 		bitCount := 0
-		for j, contactId := range color.contacts {
-			c := &w.contacts[contactId]
-			check(c.setIndex == awakeSet && c.colorIndex == i && c.localIndex == j && len(c.manifolds) > 0, "contact of a color")
-			for _, edge := range c.edges {
-				if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
-					check(color.bodies.get(edge.bodyId), "body of a color")
-					bitCount++
+		for list, contacts := range [2][]int{color.contacts, color.meshContacts} {
+			for j, contactId := range contacts {
+				c := &w.contacts[contactId]
+				check(c.setIndex == awakeSet && c.colorIndex == i && c.localIndex == j && len(c.manifolds) > 0, "contact of a color")
+				check(i == overflowIndex || (c.flags&simMeshContact != 0) == (list == 1), "list of a color")
+				for _, edge := range c.edges {
+					if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
+						check(color.bodies.get(edge.bodyId), "body of a color")
+						bitCount++
+					}
 				}
 			}
 		}
@@ -635,7 +638,7 @@ func validateWorld(w *world) {
 			bitCount -= bits.OnesCount64(word)
 		}
 		check(bitCount == 0, "bits of a color")
-		contactCount += len(color.contacts)
+		contactCount += len(color.contacts) + len(color.meshContacts)
 		jointCount += len(color.joints)
 	}
 	check(jointCount == w.jointIdPool.nextIndex-len(w.jointIdPool.freeIds), "joint count")
@@ -1022,7 +1025,7 @@ func TestOldIdsStopWorking(t *testing.T) {
 	newContact := func() ContactId {
 		ball := CreateBody(worldId, &bodyDef)
 		CreateSphereShape(ball, &shapeDef, &Sphere{Radius: 1})
-		w.createContact(&w.shapes[0], &w.shapes[1])
+		w.createContact(&w.shapes[0], &w.shapes[1], 0)
 		return w.makeContactId(&w.contacts[0])
 	}
 	oldContact := newContact()
@@ -1088,6 +1091,24 @@ func TestInvalidCallsPanic(t *testing.T) {
 	expectPanic(t, "a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
 	expectPanic(t, "a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
 
+	shape := CreateSphereShape(body, &shapeDef, sphere)
+	expectPanic(t, "a gravity that is not a number", func() { worldId.SetGravity(Vec3{Y: nan}) })
+	expectPanic(t, "a threshold that is not a number", func() { worldId.SetHitEventThreshold(nan) })
+	expectPanic(t, "negative iterations", func() { worldId.SetRestitutionIterations(-1) })
+	expectPanic(t, "a speed limit of zero", func() { worldId.SetMaximumLinearSpeed(0) })
+	expectPanic(t, "an unknown body type", func() { body.SetType(BodyTypeCount) })
+	expectPanic(t, "a negative damping", func() { body.SetLinearDamping(-1) })
+	expectPanic(t, "a target that is not a pose", func() { body.SetTargetTransform(WorldTransform{}, 1.0/60, true) })
+	expectPanic(t, "an impulse that is not a number", func() { body.ApplyLinearImpulse(Vec3{X: nan}, Pos{}, true) })
+	expectPanic(t, "a negative density", func() { shape.SetDensity(-1, true) })
+	expectPanic(t, "a negative friction", func() { shape.SetFriction(-1) })
+	expectPanic(t, "a negative radius", func() { shape.SetSphere(&Sphere{Radius: -1}) })
+	expectPanic(t, "a change to a zero hull", func() { shape.SetHull(&HullData{}) })
+	expectPanic(t, "the hull of a sphere", func() { shape.GetHull() })
+	expectPanic(t, "a wind that is not a number", func() { shape.ApplyWind(Vec3{X: nan}, 1, 1, true) })
+	expectPanic(t, "water without a normal", func() { shape.ApplyBuoyancy(&Water{}, true) })
+	DestroyShape(shape, true)
+
 	tree := NewDynamicTree(0)
 	tree.DestroyProxy(tree.CreateProxy(AABB{}, 1, 0))
 	expectPanic(t, "an inverted box", func() { tree.CreateProxy(AABB{LowerBound: Vec3{X: 1}}, 1, 0) })
@@ -1100,6 +1121,7 @@ func TestInvalidCallsPanic(t *testing.T) {
 	expectPanic(t, "a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
 	expectPanic(t, "a query in a locked world", func() { worldId.CastRayClosest(Vec3{}, Vec3AxisX(), DefaultQueryFilter()) })
 	expectPanic(t, "a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
+	expectPanic(t, "a type change in a locked world", func() { body.SetType(DynamicBody) })
 	w.locked = false
 
 	if len(w.bodies) != 1 || len(body.GetShapes()) != 0 {

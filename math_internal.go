@@ -143,6 +143,17 @@ func deltaQuatToRotation(q, target Quat) Vec3 {
 // scalarTripleProduct returns dot(a, cross(b, c)).
 func scalarTripleProduct(a, b, c Vec3) float32 { return a.Dot(Cross(b, c)) }
 
+// component returns X, Y or Z for an axis of 0, 1 or 2.
+func component(v Vec3, axis int) float32 {
+	switch axis {
+	case 0:
+		return v.X
+	case 1:
+		return v.Y
+	}
+	return v.Z
+}
+
 // majorAxis returns the index of the largest component of v.
 func majorAxis(v Vec3) int {
 	if v.X < v.Y {

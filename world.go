@@ -72,6 +72,7 @@ type world struct {
 	splitParents    []int
 	awakeIslands    bitSet
 	bullets         []int
+	meshScratch     meshScratch
 
 	wideConstraints     []contactConstraintW
 	wideManifolds       []manifoldConstraintW
@@ -89,6 +90,12 @@ type world struct {
 	// an impulse of a joint into a force.
 	invH float32
 
+	// invDt is 1 / dt in the last step, or zero when its time was zero.
+	invDt float32
+
+	recycledContactCount int
+	maxCapacity          Capacity
+
 	gravity                      Vec3
 	hitEventThreshold            float32
 	restitutionThreshold         float32
@@ -99,6 +106,7 @@ type world struct {
 	contactSpeed                 float32
 	contactHertz                 float32
 	contactDampingRatio          float32
+	contactRecycleDistance       float32
 
 	frictionCallback     FrictionCallback
 	restitutionCallback  RestitutionCallback
@@ -243,8 +251,7 @@ func CreateWorld(def *WorldDef) WorldId {
 		contactSpeed:                 def.ContactSpeed,
 		contactHertz:                 def.ContactHertz,
 		contactDampingRatio:          def.ContactDampingRatio,
-		frictionCallback:             def.FrictionCallback,
-		restitutionCallback:          def.RestitutionCallback,
+		contactRecycleDistance:       ContactRecycleDistance,
 		userData:                     def.UserData,
 		enableSleep:                  def.EnableSleep,
 		enableContinuous:             def.EnableContinuous,
@@ -265,15 +272,15 @@ func CreateWorld(def *WorldDef) WorldId {
 	w.fixedSets[awakeSet].bodyStates = make([]bodyState, 0, awakeCapacity)
 	w.fixedSets[awakeSet].contactIndices = make([]int, 0, contactCapacity)
 
-	if w.frictionCallback == nil {
-		w.frictionCallback = defaultFrictionCallback
-	}
-	if w.restitutionCallback == nil {
-		w.restitutionCallback = defaultRestitutionCallback
-	}
+	id := w.makeWorldId()
+	id.SetFrictionCallback(def.FrictionCallback)
+	id.SetRestitutionCallback(def.RestitutionCallback)
+	return id
+}
 
-	// The index starts at one, so that the zero id is null.
-	return WorldId{index1: uint16(worldId) + 1, generation: w.generation}
+// makeWorldId starts the index at one, so that the zero id is null.
+func (w *world) makeWorldId() WorldId {
+	return WorldId{index1: w.worldId + 1, generation: w.generation}
 }
 
 // DestroyWorld destroys a world with its bodies, its shapes and its joints. Every id of
