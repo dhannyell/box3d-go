@@ -517,3 +517,39 @@ func ExampleWorldId_Explode() {
 	fmt.Printf("%.1f m/s\n", crate.GetLinearVelocity().X)
 	// Output: 4.0 m/s
 }
+
+// Open a door when a player comes near. A sensor watches the area in front of
+// the door, and both shapes ask for sensor events.
+func ExampleWorldId_GetSensorEvents() {
+	worldDef := b3.DefaultWorldDef()
+	worldDef.Gravity = b3.Vec3{}
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	areaDef, sensorDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	areaDef.Position.X = 5
+	sensorDef.IsSensor = true
+	sensorDef.EnableSensorEvents = true
+	b3.CreateHullShape(b3.CreateBody(world, &areaDef), &sensorDef, b3.MakeCubeHull(1))
+
+	playerDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	playerDef.Type = b3.DynamicBody
+	playerDef.LinearVelocity.X = 5
+	playerDef.Name = "player"
+	shapeDef.EnableSensorEvents = true
+	b3.CreateSphereShape(b3.CreateBody(world, &playerDef), &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+		events := world.GetSensorEvents()
+		for _, event := range events.BeginEvents {
+			fmt.Println("open the door for the", event.VisitorShapeId.GetBody().GetName())
+		}
+		for range events.EndEvents {
+			fmt.Println("close the door")
+		}
+	}
+	// Output:
+	// open the door for the player
+	// close the door
+}

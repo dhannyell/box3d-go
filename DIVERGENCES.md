@@ -271,3 +271,19 @@ divergence keeps its number and gains a `Resolved` line.
   sphere and of a capsule, but the closest point of a shape does not.
 - Test: TestMathConformance in conformance_test.go and the tests in
   query_test.go
+
+### D-020 A sensor reports its events as soon as it finds them
+
+- File: sensor.go and continuous.go (upstream `sensor.c`, and the sensor hits of
+  `solver.c`)
+- Tier: T2
+- Reason: the reference finds the overlaps on several workers, marks the sensors
+  that changed, and writes the events later on one thread. The port has one
+  worker, so it writes the events of each sensor at once, and a fast body gives
+  its hits to the sensor directly. This splits again with the executor.
+  `GetSensorOverlaps` returns a slice. The reference calls it `GetSensorData`,
+  with a capacity.
+- Behaviour: the same events, in the same order. As in the reference, a fast body
+  finds at most eight sensors in one step, and a sensor that moves fast can miss
+  a shape.
+- Test: TestMathConformance in conformance_test.go

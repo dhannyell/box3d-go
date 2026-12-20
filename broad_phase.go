@@ -153,7 +153,10 @@ func (w *world) addPair(a, b *treeNode) {
 // the search always starts in the dynamic tree.
 func (w *world) shouldCreatePair(shapeIdA, shapeIdB int) bool {
 	a, b := &w.shapes[shapeIdA], &w.shapes[shapeIdB]
-	if a.bodyId == b.bodyId || !shouldShapesCollide(&a.filter, &b.filter) {
+	if a.bodyId == b.bodyId || a.sensorIndex != nullIndex || b.sensorIndex != nullIndex {
+		return false
+	}
+	if !shouldShapesCollide(&a.filter, &b.filter) {
 		return false
 	}
 	if !w.jointAllowsContact(&w.bodies[a.bodyId], &w.bodies[b.bodyId]) {

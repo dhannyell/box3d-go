@@ -265,6 +265,29 @@ type BodyEvents struct {
 	MoveEvents []BodyMoveEvent
 }
 
+// SensorBeginTouchEvent reports that a shape entered a sensor.
+type SensorBeginTouchEvent struct {
+	SensorShapeId  ShapeId
+	VisitorShapeId ShapeId
+}
+
+// SensorEndTouchEvent reports that a shape left a sensor. Either shape can be
+// gone, so check the ids with IsValid.
+type SensorEndTouchEvent struct {
+	SensorShapeId  ShapeId
+	VisitorShapeId ShapeId
+}
+
+// SensorEvents holds the sensor events of the last step. The slices are valid
+// until the next step.
+type SensorEvents struct {
+	BeginEvents []SensorBeginTouchEvent
+
+	// EndEvents also has the overlaps that ended before the step, because a
+	// sensor was destroyed.
+	EndEvents []SensorEndTouchEvent
+}
+
 // ContactBeginTouchEvent reports that two shapes started touching.
 type ContactBeginTouchEvent struct {
 	ShapeIdA ShapeId
@@ -471,7 +494,8 @@ type ShapeDef struct {
 
 	// IsSensor makes a shape that reports overlaps and never collides. It has
 	// no continuous collision, and it still adds to the mass of the body. It
-	// reports nothing until EnableSensorEvents is set.
+	// reports nothing until EnableSensorEvents is set. A query of the world
+	// also finds a sensor, unless its filter skips it.
 	IsSensor bool
 
 	// EnableSensorEvents reports overlaps between this shape and a sensor.

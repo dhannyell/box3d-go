@@ -58,5 +58,8 @@ the events of the joints.
 `worldQueries` asks a world every kind of query, between steps, moves and
 explosions. It writes a hash of what each callback receives.
 
+`sensorSteps` moves bodies through sensors, and changes the shapes between the
+steps. It writes a hash of the events and of the overlaps of each sensor.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

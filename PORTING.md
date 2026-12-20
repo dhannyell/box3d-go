@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 and 41 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38, 40 and 41 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -238,13 +238,12 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 and 41 have landed, with these gaps:
   does not cross either; see D-009.
 - Orders 10 and 11: the submerged volumes land with the public surface.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
-  and the material. The sensor events, the counters and debug draw land with the
-  functions that use them.
+  and the material. The counters and debug draw land with the functions that use
+  them.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
   - the functions that enable, disable or change the type of a body, and with
     them the move of a joint between two sets;
-  - the sensors, so `CreateSphereShape` and the others refuse a sensor;
   - the mesh, height field and compound shapes, at `shapes2`;
   - the rest of the accessors, at `surface`.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
@@ -287,6 +286,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 and 41 have landed, with these gaps:
     thread call during a step. They wait for the executor;
   - the recording of a query;
   - the rest of the public surface.
+- Order 40: the mesh, height field and compound sensors wait for `shapes2`, and
+  the split between workers for the executor; see D-020.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -295,7 +296,7 @@ The whole of `distance.c` landed at order 22, with the shape cast and the time
 of impact of order 38. The contact manifolds need its simplex solver, and the
 file has no other dependency. The rest of order 38, the continuous stage, is in
 `continuous.go`. `usedFallback` of `b3TOIOutput` lands with the mesh shapes, the
-only ones that set it. The hits of a sensor land with the sensors.
+only ones that set it.
 
 The broad phase, the islands and the graph landed before the solver, because no
 contact touches without them. Orders 36 and 37, the joints, have landed.

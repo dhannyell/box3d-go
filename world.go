@@ -50,12 +50,15 @@ type world struct {
 	jointIdPool idPool
 	joints      []joint
 
+	sensors            []sensor
+	sensorBeginEvents  []SensorBeginTouchEvent
 	contactBeginEvents []ContactBeginTouchEvent
 	contactHitEvents   []ContactHitEvent
 
-	// contactEndEvents has two buffers. A step empties one, so that the events
+	// The end events have two buffers. A step empties one, so that the events
 	// between two steps stay until the end of the next step.
 	contactEndEvents [2][]ContactEndTouchEvent
+	sensorEndEvents  [2][]SensorEndTouchEvent
 	endEventIndex    int
 
 	// bodyMoveEvents has one event for each body of the last step.

@@ -55,6 +55,7 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w := getWorldFromId(id).mustBeUnlocked()
 
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
+	w.sensorBeginEvents = w.sensorBeginEvents[:0]
 	w.contactBeginEvents = w.contactBeginEvents[:0]
 	w.contactHitEvents = w.contactHitEvents[:0]
 	w.jointEvents = w.jointEvents[:0]
@@ -67,7 +68,9 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		w.invH = context.invH
 		w.solve(&context)
 	}
+	w.updateSensors()
 	w.endEventIndex = 1 - w.endEventIndex
+	w.sensorEndEvents[w.endEventIndex] = w.sensorEndEvents[w.endEventIndex][:0]
 	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
 	w.locked = false
 }

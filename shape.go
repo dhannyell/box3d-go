@@ -30,6 +30,9 @@ type shape struct {
 	// is disabled.
 	proxyKey int
 
+	// sensorIndex is nullIndex when the shape is not a sensor.
+	sensorIndex int
+
 	shapeType      ShapeType
 	density        float32
 	explosionScale float32
@@ -116,9 +119,6 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	if !isValidMaterial(&def.BaseMaterial) {
 		panic("box3d: ShapeDef.BaseMaterial is not valid")
 	}
-	if def.IsSensor {
-		panic("box3d: ShapeDef.IsSensor is not supported yet")
-	}
 	w := getWorld(bodyId.world0).mustBeUnlocked()
 	b := w.bodyFromId(bodyId)
 	if len(w.shapes) == maxShapes && len(w.shapeIdPool.freeIds) == 0 {
@@ -138,6 +138,7 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	s.id = shapeId
 	s.bodyId = b.id
 	s.proxyKey = nullIndex
+	s.sensorIndex = nullIndex
 	s.density = def.Density
 	s.explosionScale = def.ExplosionScale
 	s.filter = def.Filter
@@ -180,6 +181,10 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	s.nextShapeId = b.headShapeId
 	b.headShapeId = shapeId
 	b.shapeCount++
+
+	if def.IsSensor {
+		w.createSensor(s)
+	}
 
 	if def.UpdateBodyMass {
 		w.updateBodyMassData(b)
@@ -239,9 +244,12 @@ func CreateTransformedHullShape(bodyId BodyId, def *ShapeDef, hull *HullData, tr
 	return CreateHullShape(bodyId, def, baked), nil
 }
 
-// freeShape removes the proxy and gives the slot back. The slot keeps its
+// freeShape removes the proxy and the sensor and gives the slot back. The slot keeps its
 // generation and drops the references of the user.
 func (w *world) freeShape(s *shape) {
+	if s.sensorIndex != nullIndex {
+		w.destroySensor(s)
+	}
 	w.broadPhase.destroyShapeProxy(s)
 	w.shapeIdPool.free(s.id)
 	*s = shape{id: nullIndex, generation: s.generation}

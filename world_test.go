@@ -1081,11 +1081,6 @@ func TestInvalidCallsPanic(t *testing.T) {
 	expectPanic(t, "a negative inertia", func() {
 		body.SetMassData(MassData{Mass: 1, Inertia: makeDiagonalMatrix(-1, 1, 1)})
 	})
-	expectPanic(t, "a sensor", func() {
-		sensorDef := shapeDef
-		sensorDef.IsSensor = true
-		CreateSphereShape(body, &sensorDef, sphere)
-	})
 
 	nan := float32(math.NaN())
 	expectPanic(t, "a negative time step", func() { worldId.Step(-1, 4) })
@@ -1118,6 +1113,7 @@ func TestStepDoesNotAllocate(t *testing.T) {
 	worldId := createTestWorld(t)
 	groundDef, bodyDef, shapeDef := DefaultBodyDef(), DefaultBodyDef(), DefaultShapeDef()
 	bodyDef.Type = DynamicBody
+	shapeDef.EnableSensorEvents = true
 	for range 3 {
 		CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
 	}
@@ -1126,6 +1122,8 @@ func TestStepDoesNotAllocate(t *testing.T) {
 	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 0.1})
 
 	ground := CreateBody(worldId, &groundDef)
+	shapeDef.IsSensor = true
+	CreateSphereShape(ground, &shapeDef, &Sphere{Radius: 1000})
 	for pick := range 13 {
 		createTraceJoint(worldId, ground, CreateBody(worldId, &bodyDef), pick, 0)
 	}
