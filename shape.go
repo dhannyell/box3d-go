@@ -33,7 +33,6 @@ type shape struct {
 	// sensorIndex is nullIndex when the shape is not a sensor.
 	sensorIndex int
 
-	shapeType      ShapeType
 	density        float32
 	explosionScale float32
 	aabbMargin     float32
@@ -57,13 +56,20 @@ type shape struct {
 	generation uint16
 	flags      shapeFlags
 
-	// shapeType selects one of these. A hull, the data of a mesh and a
-	// height field do not change, so many shapes can share them.
+	geometry
+}
+
+// geometry is the part that a shape and the child of a compound share.
+type geometry struct {
+	// shapeType selects one of the next fields. The data behind the pointers
+	// does not change, so many shapes can share it.
+	shapeType   ShapeType
 	capsule     Capsule
 	sphere      Sphere
 	hull        *HullData
 	mesh        Mesh
 	heightField *HeightFieldData
+	compound    *CompoundData
 }
 
 func (w *world) shapeFromId(id ShapeId) *shape {
@@ -84,19 +90,19 @@ func (w *world) makeShapeId(s *shape) ShapeId {
 	return ShapeId{index1: int32(s.id) + 1, world0: w.worldId, generation: s.generation}
 }
 
-func (s *shape) computeMargin() float32 {
+func (g *geometry) computeMargin() float32 {
 	var margin float32
-	switch s.shapeType {
-	case MeshShape, HeightShape:
+	switch g.shapeType {
+	case MeshShape, HeightShape, CompoundShape:
 		return MaxAABBMargin
 	case SphereShape:
-		margin = s.sphere.Radius
+		margin = g.sphere.Radius
 	case CapsuleShape:
-		margin = float32(0.5*s.capsule.Center2.Distance(s.capsule.Center1)) + s.capsule.Radius
+		margin = float32(0.5*g.capsule.Center2.Distance(g.capsule.Center1)) + g.capsule.Radius
 	case HullShape:
 		var maxExtentSqr float32
-		for _, p := range s.hull.points {
-			maxExtentSqr = MaxFloat(maxExtentSqr, p.DistanceSq(s.hull.center))
+		for _, p := range g.hull.points {
+			maxExtentSqr = MaxFloat(maxExtentSqr, p.DistanceSq(g.hull.center))
 		}
 		margin = sqrt(maxExtentSqr)
 	}
@@ -120,21 +126,37 @@ func isValidMaterial(m *SurfaceMaterial) bool {
 		isValidNonNegative(m.RollingResistance) && IsValidVec3(m.TangentVelocity)
 }
 
+func isValidSphere(sphere *Sphere) bool {
+	return IsValidVec3(sphere.Center) && isValidNonNegative(sphere.Radius)
+}
+
+func isValidCapsule(capsule *Capsule) bool {
+	return IsValidVec3(capsule.Center1) && IsValidVec3(capsule.Center2) && isValidNonNegative(capsule.Radius)
+}
+
 func checkSphere(sphere *Sphere, name string) {
-	if !IsValidVec3(sphere.Center) || !isValidNonNegative(sphere.Radius) {
+	if !isValidSphere(sphere) {
 		panic("box3d: " + name + " needs a valid sphere")
 	}
 }
 
 func checkCapsule(capsule *Capsule, name string) {
-	if !IsValidVec3(capsule.Center1) || !IsValidVec3(capsule.Center2) || !isValidNonNegative(capsule.Radius) {
+	if !isValidCapsule(capsule) {
 		panic("box3d: " + name + " needs a valid capsule")
 	}
 }
 
-// createShape adds a shape to a body. The argument geometry holds only the
-// type and the geometry.
-func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
+// capsuleGeometry makes a sphere from a capsule that is too short.
+func capsuleGeometry(capsule *Capsule) geometry {
+	if capsule.Center1.DistanceSq(capsule.Center2) <= LinearSlop*LinearSlop {
+		sphere := Sphere{Center: Lerp(capsule.Center1, capsule.Center2, 0.5), Radius: capsule.Radius}
+		return geometry{shapeType: SphereShape, sphere: sphere}
+	}
+	return geometry{shapeType: CapsuleShape, capsule: *capsule}
+}
+
+// createShape adds a shape to a body.
+func createShape(bodyId BodyId, def *ShapeDef, g geometry) ShapeId {
 	checkDef(def.internalValue)
 	if !isValidNonNegative(def.Density) {
 		panic("box3d: ShapeDef.Density is negative or not valid")
@@ -154,8 +176,7 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 		w.fatAABBs = append(w.fatAABBs, AABB{})
 	}
 	s := &w.shapes[shapeId]
-	geometry.generation = s.generation + 1
-	*s = geometry
+	*s = shape{geometry: g, generation: s.generation + 1}
 	w.fatAABBs[shapeId] = AABB{}
 
 	s.id = shapeId
@@ -178,17 +199,19 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()
 
-	switch len(def.Materials) {
-	case 0:
+	switch {
+	case g.shapeType == CompoundShape:
+		s.materials = append([]SurfaceMaterial(nil), g.compound.materials...)
+	case len(def.Materials) == 0:
 		s.material = def.BaseMaterial
-	case 1:
+	case len(def.Materials) == 1:
 		s.material = def.Materials[0]
 	default:
 		s.materials = append([]SurfaceMaterial(nil), def.Materials...)
 	}
 
 	if b.setIndex != disabledSet {
-		w.createShapeProxy(s, b.bodyType, w.bodySim(b).transform, def.InvokeContactCreation)
+		w.createShapeProxy(s, b.bodyType, w.bodySim(b).transform, def.InvokeContactCreation && g.shapeType != CompoundShape)
 	}
 
 	// Link the shape at the head of the list of the body.
@@ -217,18 +240,14 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 // [DefaultShapeDef]. The package keeps neither the definition nor the sphere.
 func CreateSphereShape(bodyId BodyId, def *ShapeDef, sphere *Sphere) ShapeId {
 	checkSphere(sphere, "CreateSphereShape")
-	return createShape(bodyId, def, shape{shapeType: SphereShape, sphere: *sphere})
+	return createShape(bodyId, def, geometry{shapeType: SphereShape, sphere: *sphere})
 }
 
 // CreateCapsuleShape adds a capsule to a body. A capsule shorter than
 // [LinearSlop] becomes a sphere. Start the definition from [DefaultShapeDef].
 func CreateCapsuleShape(bodyId BodyId, def *ShapeDef, capsule *Capsule) ShapeId {
 	checkCapsule(capsule, "CreateCapsuleShape")
-	if capsule.Center1.DistanceSq(capsule.Center2) <= LinearSlop*LinearSlop {
-		sphere := Sphere{Center: Lerp(capsule.Center1, capsule.Center2, 0.5), Radius: capsule.Radius}
-		return createShape(bodyId, def, shape{shapeType: SphereShape, sphere: sphere})
-	}
-	return createShape(bodyId, def, shape{shapeType: CapsuleShape, capsule: *capsule})
+	return createShape(bodyId, def, capsuleGeometry(capsule))
 }
 
 // CreateHullShape adds a convex hull to a body, for example one from
@@ -238,7 +257,7 @@ func CreateHullShape(bodyId BodyId, def *ShapeDef, hull *HullData) ShapeId {
 	if hull == nil || len(hull.points) == 0 {
 		panic("box3d: CreateHullShape needs a hull")
 	}
-	return createShape(bodyId, def, shape{shapeType: HullShape, hull: hull})
+	return createShape(bodyId, def, geometry{shapeType: HullShape, hull: hull})
 }
 
 // CreateTransformedHullShape adds a copy of a hull to a body, scaled first and
@@ -308,12 +327,13 @@ func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 // index without a material takes the last one.
 func CreateMeshShape(bodyId BodyId, def *ShapeDef, mesh *MeshData, scale Vec3) ShapeId {
 	checkMesh(mesh, scale, "CreateMeshShape")
-	return createShape(bodyId, def, shape{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
+	return createShape(bodyId, def, geometry{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
 }
 
 // CreateHeightFieldShape adds a terrain to a static body: see
 // [CreateHeightField]. The first point of the terrain is at the origin of the
-// body. It is a surface without a volume, and shapes collide on one side. Many shapes can share one height field. Start the definition from
+// body. It is a surface without a volume, and shapes collide on one side. Many
+// shapes can share one height field. Start the definition from
 // [DefaultShapeDef]. Its Materials are for the material indices of the height
 // field. An index without a material takes the last one.
 func CreateHeightFieldShape(bodyId BodyId, def *ShapeDef, heightField *HeightFieldData) ShapeId {
@@ -323,7 +343,26 @@ func CreateHeightFieldShape(bodyId BodyId, def *ShapeDef, heightField *HeightFie
 	if _, b, _ := readBody(bodyId); b.bodyType != StaticBody {
 		panic("box3d: CreateHeightFieldShape needs a static body")
 	}
-	return createShape(bodyId, def, shape{shapeType: HeightShape, heightField: heightField})
+	return createShape(bodyId, def, geometry{shapeType: HeightShape, heightField: heightField})
+}
+
+// CreateBakedCompoundShape adds a group of shapes to a static body as one shape:
+// see [CreateCompound]. Many shapes can share one compound. Start the definition
+// from [DefaultShapeDef]. The compound has its own materials, so the definition
+// does not need any. It cannot be a sensor.
+//
+// A body that moves takes several shapes, and not a compound.
+func CreateBakedCompoundShape(bodyId BodyId, def *ShapeDef, compound *CompoundData) ShapeId {
+	if compound == nil || len(compound.children) == 0 {
+		panic("box3d: CreateBakedCompoundShape needs a compound")
+	}
+	if def.IsSensor {
+		panic("box3d: a compound cannot be a sensor")
+	}
+	if _, b, _ := readBody(bodyId); b.bodyType != StaticBody {
+		panic("box3d: CreateBakedCompoundShape needs a static body")
+	}
+	return createShape(bodyId, def, geometry{shapeType: CompoundShape, compound: compound})
 }
 
 func checkMesh(mesh *MeshData, scale Vec3, name string) {
@@ -335,18 +374,36 @@ func checkMesh(mesh *MeshData, scale Vec3, name string) {
 	}
 }
 
-// triangleMaterial returns the material of a triangle of a mesh or a height
-// field. A convex shape has no triangle and uses its first material.
-func (s *shape) triangleMaterial(triangleIndex int) *SurfaceMaterial {
-	switch s.shapeType {
+// triangleMaterialIndex returns the material index of a triangle. It is zero for
+// a convex shape.
+func (g *geometry) triangleMaterialIndex(triangleIndex int) int {
+	switch g.shapeType {
 	case MeshShape:
-		if len(s.mesh.Data.materialIndices) > 0 {
-			return s.meshMaterial(int(s.mesh.Data.materialIndices[triangleIndex]))
-		}
+		return int(g.mesh.Data.materialIndices[triangleIndex])
 	case HeightShape:
-		return s.meshMaterial(s.heightField.triangleMaterialIndex(triangleIndex))
+		return g.heightField.triangleMaterialIndex(triangleIndex)
+	default:
+		return 0
 	}
-	return s.firstMaterial()
+}
+
+// triangleMaterial returns the material of a triangle. The child index is only
+// for a compound.
+func (s *shape) triangleMaterial(childIndex, triangleIndex int) *SurfaceMaterial {
+	if s.shapeType == CompoundShape {
+		child := &s.compound.children[childIndex]
+		return s.meshMaterial(child.materialIndex(child.triangleMaterialIndex(triangleIndex)))
+	}
+	return s.meshMaterial(s.triangleMaterialIndex(triangleIndex))
+}
+
+// hasTriangles reports whether a contact with the shape is one with triangles.
+// The child index is only for a compound.
+func (s *shape) hasTriangles(childIndex int) bool {
+	if s.shapeType == CompoundShape {
+		return s.compound.children[childIndex].shapeType == MeshShape
+	}
+	return !s.isConvex()
 }
 
 // meshMaterial returns a material by its index. An index that is too large
@@ -367,75 +424,75 @@ func (s *shape) firstMaterial() *SurfaceMaterial {
 }
 
 // radius is zero for a hull.
-func (s *shape) radius() float32 {
-	switch s.shapeType {
+func (g *geometry) radius() float32 {
+	switch g.shapeType {
 	case SphereShape:
-		return s.sphere.Radius
+		return g.sphere.Radius
 	case CapsuleShape:
-		return s.capsule.Radius
+		return g.capsule.Radius
 	default:
 		return 0
 	}
 }
 
 // rollingRadius is how round the shape is for the rolling resistance.
-func (s *shape) rollingRadius() float32 {
-	if s.shapeType == HullShape {
-		return float32(0.25 * s.hull.innerRadius)
+func (g *geometry) rollingRadius() float32 {
+	if g.shapeType == HullShape {
+		return float32(0.25 * g.hull.innerRadius)
 	}
-	return s.radius()
+	return g.radius()
 }
 
-func (s *shape) computeAABB(transform Transform) AABB {
-	switch s.shapeType {
+func (g *geometry) computeAABB(transform Transform) AABB {
+	switch g.shapeType {
 	case CapsuleShape:
-		return ComputeCapsuleAABB(&s.capsule, transform)
+		return ComputeCapsuleAABB(&g.capsule, transform)
 	case HullShape:
-		return ComputeHullAABB(s.hull, transform)
+		return ComputeHullAABB(g.hull, transform)
 	case SphereShape:
-		return ComputeSphereAABB(&s.sphere, transform)
+		return ComputeSphereAABB(&g.sphere, transform)
 	case MeshShape:
-		return ComputeMeshAABB(&s.mesh, transform)
+		return ComputeMeshAABB(&g.mesh, transform)
 	case HeightShape:
-		return ComputeHeightFieldAABB(s.heightField, transform)
+		return ComputeHeightFieldAABB(g.heightField, transform)
+	case CompoundShape:
+		return ComputeCompoundAABB(g.compound, transform)
 	default:
 		return AABB{LowerBound: transform.P, UpperBound: transform.P}
 	}
 }
 
 // computeSweptAABB returns a box around a convex shape at two poses.
-func (s *shape) computeSweptAABB(start, end Transform) AABB {
-	switch s.shapeType {
+func (g *geometry) computeSweptAABB(start, end Transform) AABB {
+	switch g.shapeType {
 	case CapsuleShape:
-		return computeSweptCapsuleAABB(&s.capsule, start, end)
+		return computeSweptCapsuleAABB(&g.capsule, start, end)
 	case SphereShape:
-		return computeSweptSphereAABB(&s.sphere, start, end)
+		return computeSweptSphereAABB(&g.sphere, start, end)
 	default:
-		return computeSweptHullAABB(s.hull, start, end)
+		return computeSweptHullAABB(g.hull, start, end)
 	}
 }
 
 // isConvex reports whether the distance functions can use the shape.
-func (s *shape) isConvex() bool {
-	return s.shapeType == SphereShape || s.shapeType == CapsuleShape || s.shapeType == HullShape
+func (g *geometry) isConvex() bool {
+	return g.shapeType == SphereShape || g.shapeType == CapsuleShape || g.shapeType == HullShape
 }
 
-func (s *shape) computeFatAABB(transform WorldTransform, extra float32) AABB {
-	return AABBInflate(s.computeAABB(transform), extra)
+func (g *geometry) computeFatAABB(transform WorldTransform, extra float32) AABB {
+	return AABBInflate(g.computeAABB(transform), extra)
 }
 
-func (s *shape) centroid() Vec3 {
-	switch s.shapeType {
+func (g *geometry) centroid() Vec3 {
+	switch g.shapeType {
 	case CapsuleShape:
-		return Lerp(s.capsule.Center1, s.capsule.Center2, 0.5)
+		return Lerp(g.capsule.Center1, g.capsule.Center2, 0.5)
 	case SphereShape:
-		return s.sphere.Center
+		return g.sphere.Center
 	case HullShape:
-		return s.hull.center
-	case MeshShape:
-		return AABBCenter(ComputeMeshAABB(&s.mesh, TransformIdentity()))
-	case HeightShape:
-		return AABBCenter(ComputeHeightFieldAABB(s.heightField, TransformIdentity()))
+		return g.hull.center
+	case MeshShape, HeightShape, CompoundShape:
+		return AABBCenter(g.computeAABB(TransformIdentity()))
 	default:
 		return Vec3{}
 	}
@@ -443,41 +500,119 @@ func (s *shape) centroid() Vec3 {
 
 // proxy returns a convex shape for the distance functions. A sphere and a
 // capsule keep their points in the buffer.
-func (s *shape) proxy(buffer *[2]Vec3) ShapeProxy {
-	switch s.shapeType {
+func (g *geometry) proxy(buffer *[2]Vec3) ShapeProxy {
+	switch g.shapeType {
 	case CapsuleShape:
-		buffer[0], buffer[1] = s.capsule.Center1, s.capsule.Center2
-		return ShapeProxy{Points: buffer[:], Radius: s.capsule.Radius}
+		buffer[0], buffer[1] = g.capsule.Center1, g.capsule.Center2
+		return ShapeProxy{Points: buffer[:], Radius: g.capsule.Radius}
 	case SphereShape:
-		buffer[0] = s.sphere.Center
-		return ShapeProxy{Points: buffer[:1], Radius: s.sphere.Radius}
+		buffer[0] = g.sphere.Center
+		return ShapeProxy{Points: buffer[:1], Radius: g.sphere.Radius}
 	default:
-		return ShapeProxy{Points: s.hull.points}
+		return ShapeProxy{Points: g.hull.points}
 	}
 }
 
-// rayCast casts a ray against the shape at a pose.
-func (s *shape) rayCast(transform Transform, input *RayCastInput) CastOutput {
-	local := RayCastInput{
+// localRay takes a ray to the frame of a transform.
+func localRay(transform Transform, input *RayCastInput) RayCastInput {
+	return RayCastInput{
 		Origin:      InvTransformPoint(transform, input.Origin),
 		Translation: InvRotateVector(transform.Q, input.Translation),
 		MaxFraction: input.MaxFraction,
 	}
-	var output CastOutput
-	switch s.shapeType {
-	case CapsuleShape:
-		output = RayCastCapsule(&s.capsule, &local)
-	case SphereShape:
-		output = RayCastSphere(&s.sphere, &local)
-	case MeshShape:
-		output = RayCastMesh(&s.mesh, &local)
-	case HeightShape:
-		output = RayCastHeightField(s.heightField, &local)
-	default:
-		output = RayCastHull(s.hull, &local)
+}
+
+// localMover takes a mover to the frame of a transform.
+func localMover(transform Transform, mover *Capsule) Capsule {
+	return Capsule{
+		Center1: InvTransformPoint(transform, mover.Center1),
+		Center2: InvTransformPoint(transform, mover.Center2),
+		Radius:  mover.Radius,
 	}
-	output.Point = TransformPoint(transform, output.Point)
-	output.Normal = RotateVector(transform.Q, output.Normal)
+}
+
+func (o *CastOutput) transform(transform Transform) {
+	o.Point = TransformPoint(transform, o.Point)
+	o.Normal = RotateVector(transform.Q, o.Normal)
+}
+
+func (r *PlaneResult) transform(transform Transform) {
+	r.Plane.Normal = RotateVector(transform.Q, r.Plane.Normal)
+	r.Point = TransformPoint(transform, r.Point)
+}
+
+// The queries of a geometry work in its own frame. They do not know compounds,
+// because the child of a compound is never a compound.
+
+func (g *geometry) rayCast(input *RayCastInput) CastOutput {
+	switch g.shapeType {
+	case CapsuleShape:
+		return RayCastCapsule(&g.capsule, input)
+	case SphereShape:
+		return RayCastSphere(&g.sphere, input)
+	case MeshShape:
+		return RayCastMesh(&g.mesh, input)
+	case HeightShape:
+		return RayCastHeightField(g.heightField, input)
+	default:
+		return RayCastHull(g.hull, input)
+	}
+}
+
+func (g *geometry) shapeCast(input *ShapeCastInput) CastOutput {
+	switch g.shapeType {
+	case MeshShape:
+		return ShapeCastMesh(&g.mesh, input)
+	case HeightShape:
+		return ShapeCastHeightField(g.heightField, input)
+	}
+	var buffer [2]Vec3
+	return g.proxy(&buffer).cast(input)
+}
+
+// overlaps reports whether the geometry at a pose overlaps a proxy.
+func (g *geometry) overlaps(transform Transform, proxy *ShapeProxy) bool {
+	switch g.shapeType {
+	case MeshShape:
+		return OverlapMesh(&g.mesh, transform, proxy)
+	case HeightShape:
+		return OverlapHeightField(g.heightField, transform, proxy)
+	}
+	var buffer [2]Vec3
+	return g.proxy(&buffer).overlaps(transform, proxy)
+}
+
+// collideMover calls a function with each plane that keeps a mover out, until
+// the function returns false. It returns that false, or true at the end. Only a
+// mesh and a height field have more than one plane.
+func (g *geometry) collideMover(mover *Capsule, callback func(PlaneResult) bool) bool {
+	var result PlaneResult
+	var ok bool
+	switch g.shapeType {
+	case MeshShape:
+		return collideMoverAndMesh(&g.mesh, mover, callback)
+	case HeightShape:
+		return collideMoverAndHeightField(g.heightField, mover, callback)
+	case CapsuleShape:
+		result, ok = collideMoverAndCapsule(&g.capsule, mover)
+	case SphereShape:
+		result, ok = collideMoverAndSphere(&g.sphere, mover)
+	default:
+		result, ok = collideMoverAndHull(g.hull, mover)
+	}
+	return !ok || callback(result)
+}
+
+// rayCast casts a ray against the shape at a pose.
+func (s *shape) rayCast(transform Transform, input *RayCastInput) CastOutput {
+	local := localRay(transform, input)
+	var output CastOutput
+	if s.shapeType == CompoundShape {
+		output = RayCastCompound(s.compound, &local)
+	} else {
+		output = s.geometry.rayCast(&local)
+	}
+	output.transform(transform)
 	return output
 }
 
@@ -492,80 +627,52 @@ func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput
 	local.Translation = InvRotateVector(transform.Q, input.Translation)
 
 	var output CastOutput
-	switch s.shapeType {
-	case MeshShape:
-		output = ShapeCastMesh(&s.mesh, &local)
-	case HeightShape:
-		output = ShapeCastHeightField(s.heightField, &local)
-	default:
-		var buffer [2]Vec3
-		output = s.proxy(&buffer).cast(&local)
+	if s.shapeType == CompoundShape {
+		output = ShapeCastCompound(s.compound, &local)
+	} else {
+		output = s.geometry.shapeCast(&local)
 	}
-	output.Point = TransformPoint(transform, output.Point)
-	output.Normal = RotateVector(transform.Q, output.Normal)
+	output.transform(transform)
 	return output
 }
 
 // overlaps reports whether the shape at a pose overlaps a proxy.
 func (s *shape) overlaps(transform Transform, proxy *ShapeProxy) bool {
-	switch s.shapeType {
-	case MeshShape:
-		return OverlapMesh(&s.mesh, transform, proxy)
-	case HeightShape:
-		return OverlapHeightField(s.heightField, transform, proxy)
+	if s.shapeType == CompoundShape {
+		return OverlapCompound(s.compound, transform, proxy)
 	}
-	var buffer [2]Vec3
-	return s.proxy(&buffer).overlaps(transform, proxy)
+	return s.geometry.overlaps(transform, proxy)
 }
 
-// collideMover calls a function with each plane that keeps a mover out of the
-// shape at a pose, until the function returns false. It returns that false, or
-// true at the end. Only a mesh and a height field have more than one plane.
+// collideMover does the same as the one of geometry, for the shape at a pose.
+// It limits the material index to the materials of the shape.
 func (s *shape) collideMover(transform Transform, mover *Capsule, callback func(PlaneResult) bool) bool {
-	local := Capsule{
-		Center1: InvTransformPoint(transform, mover.Center1),
-		Center2: InvTransformPoint(transform, mover.Center2),
-		Radius:  mover.Radius,
-	}
+	local := localMover(transform, mover)
+	last := max(len(s.materials), 1) - 1
 	report := func(result PlaneResult) bool {
-		result.Plane.Normal = RotateVector(transform.Q, result.Plane.Normal)
-		result.Point = TransformPoint(transform, result.Point)
+		result.transform(transform)
+		result.MaterialIndex = min(result.MaterialIndex, last)
 		return callback(result)
 	}
-	reportTriangle := func(result PlaneResult) bool {
-		result.MaterialIndex = min(result.MaterialIndex, max(len(s.materials), 1)-1)
-		return report(result)
+	if s.shapeType == CompoundShape {
+		return collideMoverAndCompound(s.compound, &local, report)
 	}
-	var result PlaneResult
-	var ok bool
-	switch s.shapeType {
-	case MeshShape:
-		return collideMoverAndMesh(&s.mesh, &local, reportTriangle)
-	case HeightShape:
-		return collideMoverAndHeightField(s.heightField, &local, reportTriangle)
-	case CapsuleShape:
-		result, ok = collideMoverAndCapsule(&s.capsule, &local)
-	case SphereShape:
-		result, ok = collideMoverAndSphere(&s.sphere, &local)
-	default:
-		result, ok = collideMoverAndHull(s.hull, &local)
-	}
-	return !ok || report(result)
+	return s.geometry.collideMover(&local, report)
 }
 
 // projectedArea returns the area of the shadow of the shape along a local
 // direction.
-func (s *shape) projectedArea(direction Vec3) float32 {
-	switch s.shapeType {
+func (g *geometry) projectedArea(direction Vec3) float32 {
+	switch g.shapeType {
 	case CapsuleShape:
-		radius := s.capsule.Radius
-		axis := s.capsule.Center2.Sub(s.capsule.Center1)
+		radius := g.capsule.Radius
+		axis := g.capsule.Center2.Sub(g.capsule.Center1)
 		cylinder := float32(2 * radius * Cross(axis, direction).Len())
 		return float32(Pi*radius*radius) + cylinder
 	case SphereShape:
-		return float32(Pi * s.sphere.Radius * s.sphere.Radius)
+		return float32(Pi * g.sphere.Radius * g.sphere.Radius)
 	case HullShape:
-		return computeHullProjectedArea(s.hull, direction)
+		return computeHullProjectedArea(g.hull, direction)
 	default:
 		return 0
 	}
@@ -584,23 +691,23 @@ func (s *shape) computeMass() MassData {
 	}
 }
 
-func (s *shape) computeExtent(localCenter Vec3) shapeExtent {
-	switch s.shapeType {
+func (g *geometry) computeExtent(localCenter Vec3) shapeExtent {
+	switch g.shapeType {
 	case CapsuleShape:
-		radius := s.capsule.Radius
-		c1 := Abs(s.capsule.Center1.Sub(localCenter))
-		c2 := Abs(s.capsule.Center2.Sub(localCenter))
+		radius := g.capsule.Radius
+		c1 := Abs(g.capsule.Center1.Sub(localCenter))
+		c2 := Abs(g.capsule.Center2.Sub(localCenter))
 		r := Vec3{X: radius, Y: radius, Z: radius}
 		return shapeExtent{minExtent: radius, maxExtent: Max(c1, c2).Add(r)}
 	case SphereShape:
-		radius := s.sphere.Radius
+		radius := g.sphere.Radius
 		r := Vec3{X: radius, Y: radius, Z: radius}
-		return shapeExtent{minExtent: radius, maxExtent: Abs(s.sphere.Center.Sub(localCenter)).Add(r)}
+		return shapeExtent{minExtent: radius, maxExtent: Abs(g.sphere.Center.Sub(localCenter)).Add(r)}
 	case HullShape:
-		return computeHullExtent(s.hull, localCenter)
+		return computeHullExtent(g.hull, localCenter)
 	case MeshShape:
 		// A kinematic mesh needs it to sleep.
-		bounds := ComputeMeshAABB(&s.mesh, TransformIdentity())
+		bounds := ComputeMeshAABB(&g.mesh, TransformIdentity())
 		return shapeExtent{
 			minExtent: MinFloat(bounds.LowerBound.Sub(localCenter).Len(), bounds.UpperBound.Sub(localCenter).Len()),
 			maxExtent: Abs(farthestPointOnAABB(bounds, localCenter).Sub(localCenter)),

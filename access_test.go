@@ -67,6 +67,8 @@ func flatAccess(worldId WorldId, id BodyId, point Vec3) []float32 {
 		case HeightShape:
 			heightField := shapeId.GetHeightField()
 			hashInts(shapeHash, heightField.CountX(), heightField.CountZ())
+		case CompoundShape:
+			hashInts(shapeHash, shapeId.GetCompound().ChildCount())
 		default:
 			hashValues(shapeHash, shapeId.GetHull().points)
 		}
@@ -235,21 +237,62 @@ func pushWithFluid(id ShapeId, pick int, wake bool) {
 
 // traceSurfaceSteps changes every setting of the world, the bodies and the
 // shapes between the steps, with joints and sensors.
-func traceSurfaceSteps(a *traceArgs) []float32 { return a.surfaceSteps(false, false) }
+func traceSurfaceSteps(a *traceArgs) []float32 { return a.surfaceSteps(plainGround) }
 
 // traceMeshSteps does the same with meshes on the static and the kinematic
 // bodies, and asks queries.
-func traceMeshSteps(a *traceArgs) []float32 { return a.surfaceSteps(true, false) }
+func traceMeshSteps(a *traceArgs) []float32 { return a.surfaceSteps(meshGround) }
 
 // traceHeightFieldSteps also puts height fields on the static bodies.
-func traceHeightFieldSteps(a *traceArgs) []float32 { return a.surfaceSteps(true, true) }
+func traceHeightFieldSteps(a *traceArgs) []float32 { return a.surfaceSteps(terrainGround) }
 
-func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
+// traceCompoundSteps also puts compounds on the static bodies.
+func traceCompoundSteps(a *traceArgs) []float32 { return a.surfaceSteps(compoundGround) }
+
+// traceGround is what the static bodies of surfaceSteps have.
+type traceGround int
+
+const (
+	plainGround traceGround = iota
+	meshGround
+	terrainGround
+	compoundGround
+)
+
+// groundOf returns the ground for a body. Only a mesh can move.
+func (g traceGround) of(bodyType BodyType) traceGround {
+	if bodyType == StaticBody {
+		return g
+	}
+	return meshGround
+}
+
+// stopBelts skips the belts of the bodies in a world with compounds. The
+// reference turns some of them around: see D-025.
+func (g traceGround) stopBelts(body BodyId) {
+	if g != compoundGround {
+		return
+	}
+	for _, id := range body.GetShapes() {
+		if id.GetType() != CompoundShape {
+			material := id.GetSurfaceMaterial()
+			material.TangentVelocity = Vec3{}
+			id.SetSurfaceMaterial(material)
+		}
+	}
+}
+
+func (a *traceArgs) surfaceSteps(ground traceGround) []float32 {
+	meshes, terrain := ground != plainGround, ground == terrainGround
 	settings := int(a.f())
 	worldDef := DefaultWorldDef()
 	worldId := CreateWorld(&worldDef)
 	defer DestroyWorld(worldId)
 	worldId.SetPreSolveCallback(func(shapeIdA, shapeIdB ShapeId, point Pos, normal Vec3) bool {
+		if ground == compoundGround {
+			// The reference gives a wrong point here: see D-025.
+			return (shapeIdA.index1+shapeIdB.index1)%5 != 0
+		}
 		return (shapeIdA.index1+3*shapeIdB.index1)%5 != 0 || point.X+normal.Y > 0.5
 	})
 	worldId.SetCustomFilterCallback(func(shapeIdA, shapeIdB ShapeId) bool {
@@ -278,15 +321,18 @@ func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 				}
 				shapeDef := DefaultShapeDef()
 				bodies = append(bodies, CreateBody(worldId, &def))
-				if terrain {
+				switch ground {
+				case terrainGround:
 					CreateHeightFieldShape(bodies[0], &shapeDef, pickHeightField(settings, 8))
-				} else if meshes {
+				case compoundGround:
+					CreateBakedCompoundShape(bodies[0], &shapeDef, pickCompound(settings, 60, 1.2))
+				case meshGround:
 					// Many meshes in one place need more colors than there are.
-					createWorldMesh(bodies[0], settings, false)
+					createWorldMesh(bodies[0], settings, meshGround)
 					for j := 1; j < 30 && settings%5 == 0; j++ {
-						createWorldMesh(bodies[0], settings+96*j, false)
+						createWorldMesh(bodies[0], settings+96*j, meshGround)
 					}
-				} else {
+				default:
 					CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
 				}
 				continue
@@ -303,11 +349,12 @@ func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 			body := CreateBody(worldId, &def)
 			switch {
 			case meshes && def.Type != DynamicBody:
-				createWorldMesh(body, part/4, terrain && def.Type == StaticBody)
+				createWorldMesh(body, part/4, ground.of(def.Type))
 			case part%4 == 0:
 				createSensorShape(body, part/4)
 			default:
 				createSolverShape(body, part/4, 0.7, true)
+				ground.stopBelts(body)
 			}
 			bodies = append(bodies, body)
 			continue
@@ -319,6 +366,7 @@ func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 		if len(shapeIds) > 0 {
 			shapeId = shapeIds[pick/64%len(shapeIds)]
 		}
+		isCompound := len(shapeIds) > 0 && shapeId.GetType() == CompoundShape
 		switch {
 		case kind < 8:
 			timeStep := float32(1.0 / 60)
@@ -351,7 +399,9 @@ func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 			}
 		case kind < 12:
 			bodyType := BodyType(part % 3)
-			if slices.ContainsFunc(shapeIds, func(id ShapeId) bool { return id.GetType() == HeightShape }) {
+			if slices.ContainsFunc(shapeIds, func(id ShapeId) bool {
+				return id.GetType() == HeightShape || id.GetType() == CompoundShape
+			}) {
 				bodyType = StaticBody
 			}
 			target.SetType(bodyType)
@@ -402,24 +452,31 @@ func (a *traceArgs) surfaceSteps(meshes, terrain bool) []float32 {
 		case kind > 25:
 			out = append(out, askMeshes(worldId, target, part)...)
 		case kind == 20 && len(shapeIds) < 16 && meshes && target.GetType() != DynamicBody:
-			createWorldMesh(target, part, terrain && target.GetType() == StaticBody)
+			createWorldMesh(target, part, ground.of(target.GetType()))
 		case kind == 20 && len(shapeIds) < 16:
 			createSolverShape(target, part, 0.8, true)
-		case len(shapeIds) > 0 && kind < 23 && meshes && part%4 != 0 && target.GetType() != DynamicBody:
+			ground.stopBelts(target)
+		case len(shapeIds) > 0 && kind < 23 && !isCompound && meshes && part%4 != 0 && target.GetType() != DynamicBody:
 			shapeId.SetMesh(pickMesh(part / 4))
-		case len(shapeIds) > 0 && kind < 23:
+		case len(shapeIds) > 0 && kind < 23 && !isCompound:
 			changeTraceGeometry(shapeId, part)
 			if part%2 != 0 {
 				target.ApplyMassFromShapes()
 			}
 		case len(shapeIds) > 0:
-			if count := shapeId.GetMeshMaterialCount(); meshes && part/10%2 != 0 && count > 0 {
+			change := part % 10
+			if isCompound && change < 4 {
+				// The materials of a compound cannot change.
+				change = 0
+			}
+			if count := shapeId.GetMeshMaterialCount(); meshes && part/10%2 != 0 && count > 0 && !isCompound {
 				material := shapeId.GetMeshSurfaceMaterial(part / 20 % count)
 				material.Friction = pickNumber(part, 100, 4, 0, 0.4)
 				material.Restitution = pickNumber(part, 400, 3, 0, 0.4)
 				shapeId.SetMeshMaterial(material, part/20%count)
 			}
-			changeTraceShape(shapeId, part%10, part/10)
+			changeTraceShape(shapeId, change, part/10)
+			ground.stopBelts(target)
 		}
 		out = append(out, flatAccess(worldId, target, pickPlace(part, 0.3))...)
 	}

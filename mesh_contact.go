@@ -67,6 +67,9 @@ type meshScratch struct {
 	clusters      []meshCluster
 	clusterPoints []meshPoint
 	cull          []cullPoint
+
+	// child is the child of a compound, as a shape.
+	child shape
 }
 
 // triangleSurface is a mesh or a height field.
@@ -78,22 +81,22 @@ type triangleSurface interface {
 }
 
 // surface returns the triangles of a shape that is not convex.
-func (s *shape) surface() triangleSurface {
-	if s.shapeType == HeightShape {
-		return s.heightField
+func (g *geometry) surface() triangleSurface {
+	if g.shapeType == HeightShape {
+		return g.heightField
 	}
-	return &s.mesh
+	return &g.mesh
 }
 
 // queryTriangles calls a function with each triangle near a box, in the frame of
 // the shape. It does not use triangleSurface, because the callback would then
 // allocate.
-func (s *shape) queryTriangles(bounds AABB, callback func(triangleIndex int, triangle [3]Vec3) bool) {
-	if s.shapeType == HeightShape {
-		QueryHeightField(s.heightField, bounds, callback)
+func (g *geometry) queryTriangles(bounds AABB, callback func(triangleIndex int, triangle [3]Vec3) bool) {
+	if g.shapeType == HeightShape {
+		QueryHeightField(g.heightField, bounds, callback)
 		return
 	}
-	QueryMesh(&s.mesh, bounds, callback)
+	QueryMesh(&g.mesh, bounds, callback)
 }
 
 // meshCollision is a collision of a mesh or a height field with a sphere, a
@@ -101,7 +104,7 @@ func (s *shape) queryTriangles(bounds AABB, callback func(triangleIndex int, tri
 type meshCollision struct {
 	*meshScratch
 	mesh  triangleSurface
-	shape *shape
+	shape *geometry
 
 	// transform and matrix take the mesh to the frame of the shape.
 	transform Transform
@@ -755,7 +758,7 @@ func (c *contact) updateMeshManifolds(
 	collision := meshCollision{
 		meshScratch:  scratch,
 		mesh:         shapeA.surface(),
-		shape:        shapeB,
+		shape:        &shapeB.geometry,
 		transform:    InvMulTransforms(xfB, xfA),
 		speculative:  c.flags&enableSpeculativePoints != 0,
 		handleGhosts: true,
@@ -816,7 +819,7 @@ func (w *world) mixMeshMaterials(c *contact, shapeA *shape, xfA WorldTransform, 
 	for i := range c.manifolds {
 		manifold := &c.manifolds[i]
 		for j := range manifold.PointCount {
-			a := shapeA.triangleMaterial(manifold.Points[j].TriangleIndex)
+			a := shapeA.triangleMaterial(0, manifold.Points[j].TriangleIndex)
 			friction += w.frictionCallback(a.Friction, a.UserMaterialId, b.Friction, b.UserMaterialId)
 			restitution += w.restitutionCallback(a.Restitution, a.UserMaterialId, b.Restitution, b.UserMaterialId)
 			tangentVelocity = tangentVelocity.Add(a.TangentVelocity)
@@ -839,7 +842,7 @@ func (w *world) mixMeshMaterials(c *contact, shapeA *shape, xfA WorldTransform, 
 
 // collideMesh computes the manifolds of a mesh and a shape without a world.
 func collideMesh(
-	mesh *Mesh, s *shape, transformBtoA Transform, enableSpeculative, handleGhosts bool, capacity int,
+	mesh *Mesh, s *geometry, transformBtoA Transform, enableSpeculative, handleGhosts bool, capacity int,
 ) []Manifold {
 	bounds := s.computeFatAABB(transformBtoA, SpeculativeDistance)
 	var caches []triangleCache
@@ -872,10 +875,10 @@ func collideMesh(
 // [SpeculativeDistance]. With handleGhosts, the hull does not catch on the edges
 // between two triangles. The world always does that.
 func CollideMeshAndHull(mesh *Mesh, hull *HullData, transformBtoA Transform, enableSpeculative, handleGhosts bool) []Manifold {
-	return collideMesh(mesh, &shape{shapeType: HullShape, hull: hull}, transformBtoA, enableSpeculative, handleGhosts, maxManifolds)
+	return collideMesh(mesh, &geometry{shapeType: HullShape, hull: hull}, transformBtoA, enableSpeculative, handleGhosts, maxManifolds)
 }
 
 // CollideMeshAndSphere works as [CollideMeshAndHull], for a sphere.
 func CollideMeshAndSphere(mesh *Mesh, sphere *Sphere, transformBtoA Transform, enableSpeculative, handleGhosts bool) []Manifold {
-	return collideMesh(mesh, &shape{shapeType: SphereShape, sphere: *sphere}, transformBtoA, enableSpeculative, handleGhosts, maxManifolds)
+	return collideMesh(mesh, &geometry{shapeType: SphereShape, sphere: *sphere}, transformBtoA, enableSpeculative, handleGhosts, maxManifolds)
 }

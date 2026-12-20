@@ -765,3 +765,33 @@ func ExampleCreateHeightFieldShape() {
 	// the first ball rests at a height of 0.5 m
 	// the second ball is below the ground: true
 }
+
+func ExampleCreateBakedCompoundShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// A stair with three steps. Each step is one child.
+	step, stone := b3.MakeBoxHull(1, 0.25, 2), b3.DefaultSurfaceMaterial()
+	var def b3.CompoundDef
+	for i := range 3 {
+		position := b3.Vec3{X: 2 * float32(i), Y: 0.5 * float32(i)}
+		def.Hulls = append(def.Hulls, b3.CompoundHullDef{
+			Hull:      step,
+			Transform: b3.Transform{P: position, Q: b3.QuatIdentity()},
+			Material:  stone,
+		})
+	}
+	stair, err := b3.CreateCompound(&def)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	groundDef, stairDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateBakedCompoundShape(b3.CreateBody(world, &groundDef), &stairDef, stair)
+
+	// Look down on the last step.
+	hit := world.CastRayClosest(b3.Vec3{X: 4, Y: 10}, b3.Vec3{Y: -20}, b3.DefaultQueryFilter())
+	fmt.Printf("the ray hits child %d at a height of %.1f m\n", hit.ChildIndex, hit.Point.Y)
+	// Output: the ray hits child 2 at a height of 1.2 m
+}

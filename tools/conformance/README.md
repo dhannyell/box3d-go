@@ -80,5 +80,11 @@ kinematic bodies, and with queries between the steps.
 a hash of its triangles and of their neighbors. `heightFieldSteps` is `meshSteps`
 with height fields on the static bodies.
 
+`queryCompound` makes a compound of spheres, capsules, boxes and meshes, and asks
+it every query. It writes the id of a material, because the port has other
+indices. `compoundSteps` is `meshSteps` with compounds on the static bodies. The
+spheres and the capsules have no tangent velocity there, and the pre-solve
+callback reads no point and no normal: see D-025.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

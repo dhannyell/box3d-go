@@ -19,10 +19,10 @@
 // [CreateMesh] makes a level from triangles, and [CreateMeshShape] puts it on a
 // static body. Each triangle can have its own material. For a terrain,
 // [CreateHeightField] needs only the heights of a grid, and
-// [CreateHeightFieldShape] puts it on a static body.
+// [CreateHeightFieldShape] puts it on a static body. [CreateCompound] joins many
+// parts in one shape, and [CreateBakedCompoundShape] puts it on a static body.
 //
-// The port is at its start. Compound shapes are missing. See
-// PORTING.md for the order of the work.
+// The port is at its start. See PORTING.md for the order of the work.
 //
 // # Scalars
 //

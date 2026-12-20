@@ -3,6 +3,7 @@
 // See README.md for the build and the format.
 #include "aabb.h"
 #include "body.h"
+#include "compound.h"
 #include "constraint_graph.h"
 #include "contact.h"
 #include "dynamic_tree.h"
@@ -3821,6 +3822,11 @@ static int putAccess( float* out, b3WorldId worldId, b3World* world, b3BodyId bo
 			shapeHash = digestInt( shapeHash, heightField->columnCount );
 			shapeHash = digestInt( shapeHash, heightField->rowCount );
 		}
+		else if ( b3Shape_GetType( id ) == b3_compoundShape )
+		{
+			const b3CompoundData* c = b3Shape_GetCompound( id );
+			shapeHash = digestInt( shapeHash, c->capsuleCount + c->hullCount + c->meshCount + c->sphereCount );
+		}
 		else
 		{
 			const b3HullData* hull = b3Shape_GetHull( id );
@@ -4077,6 +4083,15 @@ static b3MeshData* createTraceMesh( const float* f, int count )
 	return b3CreateMesh( &def, NULL, 0 );
 }
 
+// What the static bodies of surfaceSteps have.
+enum
+{
+	plainGround,
+	meshGround,
+	terrainGround,
+	compoundGround,
+};
+
 static b3MeshData* pickMesh( int pick, b3Vec3* scale )
 {
 	float f[8] = { (float)( pick % 6 ), (float)( pick / 6 ), 1.0f + 0.2f * ( pick / 3 % 3 ), 0.4f, 0.6f };
@@ -4113,11 +4128,9 @@ static b3HeightFieldData* pickHeightField( int pick, int least )
 	return b3CreateHeightField( &def );
 }
 
-static void createWorldMesh( b3BodyId bodyId, int pick, bool terrain )
+static void pickMaterials( b3SurfaceMaterial* materials, int count, int pick )
 {
-	b3ShapeDef def = b3DefaultShapeDef();
-	b3SurfaceMaterial materials[4];
-	for ( int i = 0; i < 4; ++i )
+	for ( int i = 0; i < count; ++i )
 	{
 		materials[i] = b3DefaultSurfaceMaterial();
 		materials[i].friction = 0.3f * ( ( pick + i ) % 4 );
@@ -4126,6 +4139,59 @@ static void createWorldMesh( b3BodyId bodyId, int pick, bool terrain )
 		materials[i].tangentVelocity = ( pick + i ) % 6 == 0 ? (b3Vec3){ 2.0f, 0.0f, 1.0f } : b3Vec3_zero;
 		materials[i].userMaterialId = (uint64_t)( 10 + ( pick + i ) % 80 );
 	}
+}
+
+// Returns a group of spheres, capsules, boxes and meshes.
+static b3CompoundData* pickCompound( int pick, int count, float spacing )
+{
+	static b3CompoundCapsuleDef capsules[64];
+	static b3CompoundHullDef hulls[64];
+	static b3CompoundMeshDef meshes[64];
+	static b3CompoundSphereDef spheres[64];
+	static b3SurfaceMaterial materials[64][16];
+	static b3BoxHull boxes[64];
+	b3CompoundDef def = { capsules, 0, hulls, 0, meshes, 0, spheres, 0 };
+	for ( int i = 0; i < count; ++i )
+	{
+		int part = ( pick + 7919 * i ) % 1000000;
+		b3Vec3 place = pickPlace( part / 8, spacing );
+		b3Transform transform = { place, pickRotation( part / 11 ) };
+		float size = pickNumber( part, 3, 4, 0.3f, 0.3f );
+		pickMaterials( materials[i], 16, part );
+		if ( part % 8 < 3 )
+		{
+			// The reference turns the velocity of a belt around here, see D-025.
+			materials[i][0].tangentVelocity = b3Vec3_zero;
+		}
+		if ( part % 8 == 0 )
+		{
+			spheres[def.sphereCount++] = (b3CompoundSphereDef){ { place, size }, materials[i][0] };
+		}
+		else if ( part % 8 < 3 )
+		{
+			b3Vec3 end = b3Add( place, b3RotateVector( transform.q, (b3Vec3){ 2.0f * size, 0.0f, 0.0f } ) );
+			capsules[def.capsuleCount++] = (b3CompoundCapsuleDef){ { place, end, size }, materials[i][0] };
+		}
+		else if ( part % 8 < 6 )
+		{
+			boxes[i] = b3MakeBoxHull( size, 0.4f, 1.5f * size );
+			hulls[def.hullCount++] = (b3CompoundHullDef){ &boxes[i].base, transform, materials[i][0] };
+		}
+		else
+		{
+			b3Vec3 scale;
+			b3MeshData* mesh = pickMesh( part / 16, &scale );
+			meshes[def.meshCount++] = (b3CompoundMeshDef){ mesh, transform, scale, materials[i], mesh->materialCount };
+		}
+	}
+	return b3CreateCompound( &def );
+}
+
+static void createWorldMesh( b3BodyId bodyId, int pick, int ground )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	b3SurfaceMaterial materials[4];
+	pickMaterials( materials, 4, pick );
 	def.materials = pick % 3 ? materials : NULL;
 	def.materialCount = pick % 3 ? 1 + pick / 3 % 4 : 0;
 	def.baseMaterial = materials[1];
@@ -4134,7 +4200,13 @@ static void createWorldMesh( b3BodyId bodyId, int pick, bool terrain )
 	def.enableContactEvents = pick % 5 != 0;
 	def.enableHitEvents = pick % 4 == 0;
 	def.enablePreSolveEvents = pick % 7 == 0;
-	if ( terrain && pick % 11 )
+	if ( ground == compoundGround && pick % 11 )
+	{
+		def.isSensor = false;
+		b3CreateBakedCompoundShape( bodyId, &def, pickCompound( pick / 16, 1 + pick % 24, 0.6f ) );
+		return;
+	}
+	if ( ground == terrainGround && pick % 11 )
 	{
 		b3CreateHeightFieldShape( bodyId, &def, pickHeightField( pick / 16, 2 ) );
 		return;
@@ -4184,15 +4256,14 @@ static int askMeshes( float* out, b3WorldId worldId, b3BodyId target, int pick )
 	return n + putLog( out + n, &log );
 }
 
-// Changes every setting of the world, the bodies and the shapes between the
-// steps, with joints and sensors.
-static bool hasHeightField( b3BodyId bodyId )
+static bool staysStatic( b3BodyId bodyId )
 {
 	b3ShapeId shapeIds[64];
 	int shapeCount = b3Body_GetShapes( bodyId, shapeIds, 64 );
 	for ( int i = 0; i < shapeCount; ++i )
 	{
-		if ( b3Shape_GetType( shapeIds[i] ) == b3_heightShape )
+		b3ShapeType type = b3Shape_GetType( shapeIds[i] );
+		if ( type == b3_heightShape || type == b3_compoundShape )
 		{
 			return true;
 		}
@@ -4200,13 +4271,39 @@ static bool hasHeightField( b3BodyId bodyId )
 	return false;
 }
 
-static int surfaceSteps( float* out, const float* f, int count, bool meshes, bool terrain )
+// The reference turns the velocity of some belts around, see D-025.
+static void stopBelts( b3BodyId bodyId, bool compounds )
 {
+	b3ShapeId shapeIds[64];
+	int shapeCount = compounds ? b3Body_GetShapes( bodyId, shapeIds, 64 ) : 0;
+	for ( int i = 0; i < shapeCount; ++i )
+	{
+		b3SurfaceMaterial material = b3Shape_GetSurfaceMaterial( shapeIds[i] );
+		if ( b3Shape_GetType( shapeIds[i] ) != b3_compoundShape )
+		{
+			material.tangentVelocity = b3Vec3_zero;
+			b3Shape_SetSurfaceMaterial( shapeIds[i], material );
+		}
+	}
+}
+
+// The reference gives a wrong point for some compounds, see D-025.
+static bool pickHitPair( b3ShapeId shapeIdA, b3ShapeId shapeIdB, b3Pos point, b3Vec3 normal, void* context )
+{
+	(void)point, (void)normal, (void)context;
+	return ( shapeIdA.index1 + shapeIdB.index1 ) % 5 != 0;
+}
+
+// Changes every setting of the world, the bodies and the shapes between the
+// steps, with joints and sensors.
+static int surfaceSteps( float* out, const float* f, int count, int ground )
+{
+	bool meshes = ground != plainGround, terrain = ground == terrainGround, compounds = ground == compoundGround;
 	int settings = (int)f[0];
 	b3WorldDef worldDef = b3DefaultWorldDef();
 	b3WorldId worldId = b3CreateWorld( &worldDef );
 	b3World* world = b3GetWorldFromId( worldId );
-	b3World_SetPreSolveCallback( worldId, pickHit, NULL );
+	b3World_SetPreSolveCallback( worldId, compounds ? pickHitPair : pickHit, NULL );
 	b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
 	b3BodyId bodies[64];
 	int bodyCount = 0, n = 0;
@@ -4234,6 +4331,11 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 				b3ShapeDef shapeDef = b3DefaultShapeDef();
 				b3CreateHeightFieldShape( bodies[0], &shapeDef, pickHeightField( settings, 8 ) );
 			}
+			else if ( compounds && bodyCount == 0 )
+			{
+				b3ShapeDef shapeDef = b3DefaultShapeDef();
+				b3CreateBakedCompoundShape( bodies[0], &shapeDef, pickCompound( settings, 60, 1.2f ) );
+			}
 			else if ( meshes && def.type != b3_dynamicBody )
 			{
 				// Many meshes in one place need more colors than there are.
@@ -4241,7 +4343,7 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 				for ( int j = 0; j < meshCount; ++j )
 				{
 					createWorldMesh( bodies[bodyCount], ( bodyCount ? part / 4 : settings ) + 96 * j,
-									 terrain && def.type == b3_staticBody );
+									 def.type == b3_staticBody ? ground : meshGround );
 				}
 			}
 			else if ( bodyCount == 0 )
@@ -4257,6 +4359,7 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 			else
 			{
 				createSolverShape( bodies[bodyCount], part / 4, 0.7f, true );
+				stopBelts( bodies[bodyCount], compounds );
 			}
 			bodyCount += 1;
 			continue;
@@ -4265,6 +4368,7 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 		b3ShapeId shapeIds[64];
 		int shapeCount = b3Body_GetShapes( target, shapeIds, 64 );
 		b3ShapeId shapeId = shapeCount ? shapeIds[pick / 64 % shapeCount] : b3_nullShapeId;
+		bool isCompound = shapeCount > 0 && b3Shape_GetType( shapeId ) == b3_compoundShape;
 		if ( kind < 8 )
 		{
 			float timeStep = pick % 20 == 0 ? 0.0f : 1.0f / 60.0f;
@@ -4302,8 +4406,8 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 		}
 		else if ( kind < 12 )
 		{
-			// The reference refuses to move a height field, and then stays locked.
-			b3Body_SetType( target, hasHeightField( target ) ? b3_staticBody : (b3BodyType)( part % 3 ) );
+			// The reference refuses to move these, and then stays locked.
+			b3Body_SetType( target, staysStatic( target ) ? b3_staticBody : (b3BodyType)( part % 3 ) );
 		}
 		else if ( kind < 14 )
 		{
@@ -4361,19 +4465,20 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 		}
 		else if ( kind == 20 && shapeCount < 16 && meshes && b3Body_GetType( target ) != b3_dynamicBody )
 		{
-			createWorldMesh( target, part, terrain && b3Body_GetType( target ) == b3_staticBody );
+			createWorldMesh( target, part, b3Body_GetType( target ) == b3_staticBody ? ground : meshGround );
 		}
 		else if ( kind == 20 && shapeCount < 16 )
 		{
 			createSolverShape( target, part, 0.8f, true );
+			stopBelts( target, compounds );
 		}
-		else if ( shapeCount > 0 && kind < 23 && meshes && part % 4 && b3Body_GetType( target ) != b3_dynamicBody )
+		else if ( shapeCount > 0 && kind < 23 && !isCompound && meshes && part % 4 && b3Body_GetType( target ) != b3_dynamicBody )
 		{
 			b3Vec3 scale;
 			b3MeshData* mesh = pickMesh( part / 4, &scale );
 			b3Shape_SetMesh( shapeId, mesh, scale );
 		}
-		else if ( shapeCount > 0 && kind < 23 )
+		else if ( shapeCount > 0 && kind < 23 && !isCompound )
 		{
 			changeGeometry( shapeId, part );
 			if ( part % 2 )
@@ -4383,7 +4488,7 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 		}
 		else if ( shapeCount > 0 )
 		{
-			int materialCount = b3Shape_GetMeshMaterialCount( shapeId );
+			int materialCount = isCompound ? 0 : b3Shape_GetMeshMaterialCount( shapeId );
 			if ( meshes && part / 10 % 2 && materialCount > 0 )
 			{
 				b3SurfaceMaterial material = b3Shape_GetMeshSurfaceMaterial( shapeId, part / 20 % materialCount );
@@ -4391,7 +4496,9 @@ static int surfaceSteps( float* out, const float* f, int count, bool meshes, boo
 				material.restitution = pickNumber( part, 400, 3, 0.0f, 0.4f );
 				b3Shape_SetMeshMaterial( shapeId, material, part / 20 % materialCount );
 			}
-			changeShape( shapeId, part % 10, part / 10 );
+			int change = part % 10;
+			changeShape( shapeId, isCompound && change < 4 ? 0 : change, part / 10 );
+			stopBelts( target, compounds );
 		}
 		n += putAccess( out + n, worldId, world, target, pickPlace( part, 0.3f ) );
 	}
@@ -4602,6 +4709,65 @@ static int queryTraceMesh( float* out, const float* f, int count )
 // options, the capacity, the other shape, its pose and the mesh.
 // Creates a height field. The inputs are the scale, the limits, the numbers of
 // points, the options, the heights and the materials.
+static int putCompoundCast( float* out, const b3CompoundData* c, b3CastOutput o )
+{
+	int n = putMeshCast( out, o );
+	// The port does not share equal materials, so the index is not the same.
+	out[3] = (float)b3GetCompoundMaterials( c )[o.materialIndex].userMaterialId * o.hit;
+	out[n++] = (float)o.childIndex;
+	return n;
+}
+
+static bool onChild( const b3CompoundData* compound, int childIndex, void* context )
+{
+	(void)compound;
+	uint64_t* digest = context;
+	*digest = digestInt( *digest, childIndex );
+	return true;
+}
+
+// Asks one compound every query.
+static int queryTraceCompound( float* out, const float* f )
+{
+	int pick = (int)f[0];
+	const b3CompoundData* c = pickCompound( pick, 1 + pick % 40, 0.8f );
+	b3Vec3 p1 = { f[1], f[2], f[3] }, p2 = { f[4], f[5], f[6] };
+	b3Transform transform = { { f[7], f[8], f[9] }, { { f[10], f[11], f[12] }, f[13] } };
+	b3Vec3 points[4] = { p1, b3Lerp( p1, p2, 0.1f ), { p1.x + 0.3f, p1.y, p1.z - 0.4f }, { p1.x, p1.y - 0.5f, p1.z } };
+	b3Vec3 translation = b3Sub( p2, p1 );
+	float maxFraction = pick % 7 == 0 ? 0.4f : 1.0f;
+
+	int n = put6( out, c->bounds );
+	n += put6( out + n, b3ComputeCompoundAABB( c, transform ) );
+	b3RayCastInput ray = { p1, translation, maxFraction };
+	n += putCompoundCast( out + n, c, b3RayCastCompound( c, &ray ) );
+	b3ShapeProxy proxy = { points, 1 + pick % 4, f[14] };
+	b3ShapeCastInput cast = { proxy, translation, maxFraction, pick / 4 % 2 };
+	n += putCompoundCast( out + n, c, b3ShapeCastCompound( c, &cast ) );
+	out[n++] = b3OverlapCompound( c, transform, &proxy );
+	out[n++] = b3OverlapCompound( c, b3Transform_identity, &proxy );
+
+	b3Capsule mover = { p1, points[1], f[14] };
+	b3PlaneResult planes[256];
+	int planeCount = b3CollideMoverAndCompound( planes, 256, c, &mover );
+	uint64_t digest = 14695981039346656037ull;
+	for ( int i = 0; i < planeCount; ++i )
+	{
+		digest = digestWords( digest, &planes[i].plane, sizeof( b3Plane ) );
+		digest = digestWords( digest, &planes[i].point, sizeof( b3Vec3 ) );
+		digest = digestInt( digest, planes[i].triangleIndex );
+		digest = digestInt( digest, planes[i].childIndex );
+		digest = digestInt( digest, (int)b3GetCompoundMaterials( c )[planes[i].materialIndex].userMaterialId );
+	}
+	out[n++] = (float)planeCount;
+	n += putBits( out + n, digest );
+
+	digest = 14695981039346656037ull;
+	b3AABB box = { b3Min( p1, p2 ), b3Max( p1, p2 ) };
+	b3QueryCompound( c, box, onChild, &digest );
+	return n + putBits( out + n, digest );
+}
+
 static b3HeightFieldData* createTraceHeightField( const float* f )
 {
 	int countX = (int)f[5], countZ = (int)f[6], options = (int)f[7];
@@ -6013,7 +6179,7 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount, false, false );
+		outCount = surfaceSteps( out, in, inCount, plainGround );
 	} );
 	CASES( "createMesh", 1500, "", {
 		inCount = fillTraceMesh( in );
@@ -6061,7 +6227,7 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount, true, false );
+		outCount = surfaceSteps( out, in, inCount, meshGround );
 	} );
 	CASES( "queryHeightField", 3000, "", {
 		inCount = fillHeightField( in, c );
@@ -6076,7 +6242,30 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount, true, true );
+		outCount = surfaceSteps( out, in, inCount, terrainGround );
+	} );
+	CASES( "queryCompound", 2000, "", {
+		inCount = 15;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < 7; ++i )
+		{
+			in[i] = randomRange( -4.0f, 4.0f );
+		}
+		b3Transform t = { { randomRange( -2.0f, 2.0f ), randomRange( -1.0f, 1.0f ), randomRange( -2.0f, 2.0f ) }, randomQuat() };
+		memcpy( in + 7, &t, sizeof( t ) );
+		in[14] = randomRange( 0.0f, 0.8f );
+		outCount = queryTraceCompound( out, in );
+	} );
+	CASES( "compoundSteps", 120, "", {
+		inCount = 241;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 55 ? 0 : 1 + ( randomBits() >> 8 ) % 28 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = surfaceSteps( out, in, inCount, compoundGround );
 	} );
 	return 0;
 }

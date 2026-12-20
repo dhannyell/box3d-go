@@ -531,14 +531,14 @@ func (id ShapeId) RayCast(origin Pos, translation Vec3) CastOutput {
 }
 
 // GetClosestPoint returns the point of the shape that is closest to target. The
-// shape cannot be a mesh.
+// shape must be a sphere, a capsule or a hull.
 func (id ShapeId) GetClosestPoint(target Pos) Pos {
 	if !IsValidVec3(target) {
 		panic("box3d: GetClosestPoint needs a valid target")
 	}
 	w, s := readShape(id)
 	if !s.isConvex() {
-		panic("box3d: GetClosestPoint does not work for a mesh")
+		panic("box3d: GetClosestPoint needs a sphere, a capsule or a hull")
 	}
 	transform := w.bodySim(&w.bodies[s.bodyId]).transform
 	targets := [1]Vec3{target}

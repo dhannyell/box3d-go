@@ -39,7 +39,8 @@ func (w *world) createBodyProxies(b *body) {
 }
 
 // SetType changes the type of the body, and computes its mass from the shapes.
-// It costs almost as much as a new body. A body with a height field stays static.
+// It costs almost as much as a new body. A body with a height field or
+// a compound stays static.
 func (id BodyId) SetType(bodyType BodyType) {
 	if bodyType < 0 || BodyTypeCount <= bodyType {
 		panic("box3d: SetType needs a valid type")
@@ -50,8 +51,8 @@ func (id BodyId) SetType(bodyType BodyType) {
 		return
 	}
 	for shapeId := b.headShapeId; shapeId != nullIndex && bodyType != StaticBody; shapeId = w.shapes[shapeId].nextShapeId {
-		if w.shapes[shapeId].shapeType == HeightShape {
-			panic("box3d: SetType cannot move a body with a height field")
+		if t := w.shapes[shapeId].shapeType; t == HeightShape || t == CompoundShape {
+			panic("box3d: SetType cannot move a body with a height field or a compound")
 		}
 	}
 	setType := func() {

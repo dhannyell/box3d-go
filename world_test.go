@@ -242,7 +242,7 @@ func tracePairSet(a *traceArgs) []float32 {
 		if a.f() >= 5 {
 			change = set.remove
 		}
-		out = append(out, flat(change(shapePairKey(int(a.f()), int(a.f()))))...)
+		out = append(out, flat(change(shapePairKey(int(a.f()), int(a.f()), 0)))...)
 	}
 	out = append(out, float32(set.count))
 	for _, item := range set.items {
@@ -300,12 +300,12 @@ func traceContactLinks(a *traceArgs) []float32 {
 				continue
 			}
 			setA, setB := w.bodies[shapeA.bodyId].setIndex, w.bodies[shapeB.bodyId].setIndex
-			key := shapePairKey(shapeA.id, shapeB.id)
+			key := shapePairKey(shapeA.id, shapeB.id, 0)
 			if setA == disabledSet || setB == disabledSet || setA == staticSet && setB == staticSet ||
 				w.pairs.contains(key) {
 				continue
 			}
-			w.createContact(shapeA, shapeB)
+			w.createContact(shapeA, shapeB, 0)
 			if c := &w.contacts[len(w.contacts)-1]; pick%3 != 0 && c.setIndex == awakeSet {
 				c.flags |= contactTouchingFlag
 			}
@@ -1025,7 +1025,7 @@ func TestOldIdsStopWorking(t *testing.T) {
 	newContact := func() ContactId {
 		ball := CreateBody(worldId, &bodyDef)
 		CreateSphereShape(ball, &shapeDef, &Sphere{Radius: 1})
-		w.createContact(&w.shapes[0], &w.shapes[1])
+		w.createContact(&w.shapes[0], &w.shapes[1], 0)
 		return w.makeContactId(&w.contacts[0])
 	}
 	oldContact := newContact()

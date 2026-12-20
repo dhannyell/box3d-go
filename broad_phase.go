@@ -64,8 +64,8 @@ func (w *world) updatePairs() {
 	// The order of the contacts must not depend on the shape of the trees.
 	slices.Sort(bp.pairKeys)
 	for _, key := range bp.pairKeys {
-		shapeIdA, shapeIdB := shapePairIds(key)
-		w.createContact(&w.shapes[shapeIdA], &w.shapes[shapeIdB])
+		shapeIdA, shapeIdB, childIndex := splitPairKey(key)
+		w.createContact(&w.shapes[shapeIdA], &w.shapes[shapeIdB], childIndex)
 	}
 
 	static.clearMoved(rootNode)
@@ -143,9 +143,34 @@ func (w *world) collideLeaf(leaf *treeNode, nodes []treeNode, pair int) {
 // addPair keeps the pair of two leaves, if it needs a new contact.
 func (w *world) addPair(a, b *treeNode) {
 	shapeIdA, shapeIdB := int(a.heightOrShape), int(b.heightOrShape)
-	key := shapePairKey(shapeIdA, shapeIdB)
+	if compound := &w.shapes[shapeIdA]; compound.shapeType == CompoundShape {
+		w.addChildPairs(compound, shapeIdB, &b.aabb)
+		return
+	}
+	if compound := &w.shapes[shapeIdB]; compound.shapeType == CompoundShape {
+		w.addChildPairs(compound, shapeIdA, &a.aabb)
+		return
+	}
+	key := shapePairKey(shapeIdA, shapeIdB, 0)
 	if !w.pairs.contains(key) && w.shouldCreatePair(min(shapeIdA, shapeIdB), max(shapeIdA, shapeIdB)) {
 		w.broadPhase.pairKeys = append(w.broadPhase.pairKeys, key)
+	}
+}
+
+// addChildPairs keeps one pair for each child that overlaps the box of the
+// other shape. The filters see the two shapes only once.
+func (w *world) addChildPairs(compound *shape, otherId int, box *AABB) {
+	bp := &w.broadPhase
+	count := len(bp.pairKeys)
+	toCompound := InvertTransform(w.bodySim(&w.bodies[compound.bodyId]).transform)
+	QueryCompound(compound.compound, AABBTransform(toCompound, *box), func(childIndex int) bool {
+		if key := shapePairKey(compound.id, otherId, childIndex); !w.pairs.contains(key) {
+			bp.pairKeys = append(bp.pairKeys, key)
+		}
+		return true
+	})
+	if len(bp.pairKeys) > count && !w.shouldCreatePair(compound.id, otherId) {
+		bp.pairKeys = bp.pairKeys[:count]
 	}
 }
 

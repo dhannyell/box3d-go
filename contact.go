@@ -74,6 +74,9 @@ type contact struct {
 	shapeIdA int
 	shapeIdB int
 
+	// childIndex is the child of shape A, when it is a compound.
+	childIndex int
+
 	// These come from encodeBodySimIndex.
 	encodedBodySimA int
 	encodedBodySimB int
@@ -179,7 +182,7 @@ func (c *contact) prepareRecycledContact(awakeSims, staticSims []bodySim) {
 // that each pair of types has one collide function.
 func (t ShapeType) collideRank() int {
 	switch t {
-	case MeshShape, HeightShape:
+	case MeshShape, HeightShape, CompoundShape:
 		return 3
 	case HullShape:
 		return 2
@@ -221,12 +224,12 @@ func (w *world) unlinkContact(c *contact, edgeIndex int) {
 //
 // The solver depends on the order of the contacts, so the caller must create
 // them in the same order in every run.
-func (w *world) createContact(shapeA, shapeB *shape) {
+func (w *world) createContact(shapeA, shapeB *shape, childIndex int) {
 	if shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank() {
 		shapeA, shapeB = shapeB, shapeA
 	}
 	if !shapeB.isConvex() {
-		// Two meshes or height fields do not collide.
+		// Two surfaces, for example two meshes, do not collide.
 		return
 	}
 	bodyA := &w.bodies[shapeA.bodyId]
@@ -250,6 +253,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 		islandIndex:     nullIndex,
 		shapeIdA:        shapeA.id,
 		shapeIdB:        shapeB.id,
+		childIndex:      childIndex,
 		encodedBodySimA: bodyA.encodeBodySimIndex(),
 		encodedBodySimB: bodyB.encodeBodySimIndex(),
 		manifolds:       c.manifolds[:0],
@@ -259,7 +263,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	w.addContactIndex(setIndex, c)
 
 	anyShape := shapeA.flags | shapeB.flags
-	if !shapeA.isConvex() {
+	if shapeA.hasTriangles(childIndex) {
 		c.flags |= simMeshContact
 	}
 	if bodyA.bodyType == StaticBody || bodyB.bodyType == StaticBody {
@@ -281,7 +285,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 
 	w.linkContact(c, 0, bodyA)
 	w.linkContact(c, 1, bodyB)
-	w.pairs.add(shapePairKey(c.shapeIdA, c.shapeIdB))
+	w.pairs.add(shapePairKey(c.shapeIdA, c.shapeIdB, childIndex))
 
 	// Until the shapes touch, a hull does not count as round.
 	c.rollingResistance = float32(
@@ -292,7 +296,7 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 // destroyContact removes a contact. With wakeBodies, it wakes the bodies if
 // the shapes touch.
 func (w *world) destroyContact(c *contact, wakeBodies bool) {
-	w.pairs.remove(shapePairKey(c.shapeIdA, c.shapeIdB))
+	w.pairs.remove(shapePairKey(c.shapeIdA, c.shapeIdB, c.childIndex))
 
 	touching := c.flags&contactTouchingFlag != 0
 	if touching {
@@ -446,14 +450,17 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 	xfA, xfB := bodySimA.transform, bodySimB.transform
 
 	c.flags &^= simTouchingFlag
-	if c.flags&simMeshContact != 0 {
-		fast := (bodySimA.flags|bodySimB.flags)&isFast != 0
-		if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, &w.meshScratch) {
-			c.flags &^= simEnableHitEvent
-			return false
-		}
-		w.mixMeshMaterials(c, shapeA, xfA, shapeB, xfB)
-	} else if !w.updateConvexContact(c, shapeA, xfA, shapeB, xfB) {
+	fast := (bodySimA.flags|bodySimB.flags)&isFast != 0
+	touching := false
+	switch {
+	case shapeA.shapeType == CompoundShape:
+		touching = w.updateCompoundContact(c, shapeA, xfA, shapeB, xfB, fast)
+	case c.flags&simMeshContact != 0:
+		touching = w.updateMeshContact(c, shapeA, xfA, shapeB, xfB, fast)
+	default:
+		touching = w.updateConvexContact(c, shapeA, xfA, shapeB, xfB)
+	}
+	if !touching {
 		return false
 	}
 
@@ -477,8 +484,32 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 	return true
 }
 
+// updateMeshContact does the part of updateContact for a mesh or a height field.
+func (w *world) updateMeshContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool) bool {
+	if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, &w.meshScratch) {
+		c.flags &^= simEnableHitEvent
+		return false
+	}
+	w.mixMeshMaterials(c, shapeA, xfA, shapeB, xfB)
+	return true
+}
+
+// flip makes a manifold of B and A from the one of A and B.
+func (m *Manifold) flip() {
+	m.Normal = Neg(m.Normal)
+	for i := range m.PointCount {
+		p := &m.Points[i]
+		p.AnchorA, p.AnchorB = p.AnchorB, p.AnchorA
+	}
+}
+
 // updateConvexContact does the part of updateContact for two convex shapes.
 func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform) bool {
+	// Only the child of a compound can have the lower rank.
+	flipped := shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank()
+	if flipped {
+		shapeA, xfA, shapeB, xfB = shapeB, xfB, shapeA, xfA
+	}
 	if !c.updateConvexManifold(shapeA, xfA, shapeB, xfB) {
 		return false
 	}
@@ -492,6 +523,11 @@ func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransfor
 	if a.RollingResistance > 0 || b.RollingResistance > 0 {
 		c.rollingResistance = float32(MaxFloat(a.RollingResistance, b.RollingResistance) *
 			MaxFloat(shapeA.rollingRadius(), shapeB.rollingRadius()))
+	}
+	if flipped {
+		manifold.flip()
+		shapeA, xfA, shapeB, xfB = shapeB, xfB, shapeA, xfA
+		a, b = b, a
 	}
 	c.tangentVelocity = RotateVector(xfA.Q, a.TangentVelocity).Sub(RotateVector(xfB.Q, b.TangentVelocity))
 

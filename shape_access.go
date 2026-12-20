@@ -27,6 +27,14 @@ func changeShape(id ShapeId) (*world, *shape) {
 	return w.mustBeUnlocked(), s
 }
 
+func changeMaterials(id ShapeId) (*world, *shape) {
+	w, s := changeShape(id)
+	if s.shapeType == CompoundShape {
+		panic("box3d: the materials of a compound cannot change")
+	}
+	return w, s
+}
+
 // SetDensity sets the density, in kilograms per cubic meter. Turn
 // updateBodyMass off to change several shapes, and then call
 // ApplyMassFromShapes once.
@@ -73,12 +81,12 @@ func (id ShapeId) SetRestitution(restitution float32) {
 func (id ShapeId) GetRestitution() float32 { return id.GetSurfaceMaterial().Restitution }
 
 // SetSurfaceMaterial replaces the material of the shape. The next step uses it,
-// also for the contacts that exist.
+// also for the contacts that exist. The materials of a compound do not change.
 func (id ShapeId) SetSurfaceMaterial(material SurfaceMaterial) {
 	if !isValidMaterial(&material) {
 		panic("box3d: the surface material has a value that is negative or not valid")
 	}
-	w, s := changeShape(id)
+	w, s := changeMaterials(id)
 	*s.firstMaterial() = material
 	w.invalidateRecycling(s)
 }
@@ -90,7 +98,7 @@ func (id ShapeId) GetSurfaceMaterial() SurfaceMaterial {
 }
 
 // GetMeshMaterialCount returns the number of materials of the shape. It is one
-// unless the [ShapeDef] had more.
+// unless the [ShapeDef] had more, or the shape is a compound.
 func (id ShapeId) GetMeshMaterialCount() int {
 	_, s := readShape(id)
 	return max(len(s.materials), 1)
@@ -103,12 +111,12 @@ func (id ShapeId) SetMeshMaterial(material SurfaceMaterial, index int) {
 	if !isValidMaterial(&material) {
 		panic("box3d: the surface material has a value that is negative or not valid")
 	}
-	w, s := changeShape(id)
+	w, s := changeMaterials(id)
 	*s.mustHaveMaterial(index) = material
 	w.invalidateRecycling(s)
 }
 
-// GetMeshSurfaceMaterial returns one of the materials of a mesh.
+// GetMeshSurfaceMaterial returns one of the materials of a mesh or a compound.
 func (id ShapeId) GetMeshSurfaceMaterial(index int) SurfaceMaterial {
 	_, s := readShape(id)
 	return *s.mustHaveMaterial(index)
@@ -224,12 +232,14 @@ func (id ShapeId) GetHeightField() *HeightFieldData {
 	return id.mustHaveType(HeightShape, "GetHeightField").heightField
 }
 
-// setGeometry replaces the geometry of a shape. The argument geometry holds
-// only the type and the geometry.
-func (w *world) setGeometry(s *shape, geometry shape) {
-	s.shapeType = geometry.shapeType
-	s.sphere, s.capsule, s.hull = geometry.sphere, geometry.capsule, geometry.hull
-	s.mesh, s.heightField = geometry.mesh, geometry.heightField
+// GetCompound returns the compound of the shape. It panics for another type.
+func (id ShapeId) GetCompound() *CompoundData {
+	return id.mustHaveType(CompoundShape, "GetCompound").compound
+}
+
+// setGeometry replaces the geometry of a shape.
+func (w *world) setGeometry(s *shape, g geometry) {
+	s.geometry = g
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()
 	w.resetProxy(s)
@@ -240,7 +250,7 @@ func (w *world) setGeometry(s *shape, geometry shape) {
 func (id ShapeId) SetSphere(sphere *Sphere) {
 	checkSphere(sphere, "SetSphere")
 	w, s := changeShape(id)
-	w.setGeometry(s, shape{shapeType: SphereShape, sphere: *sphere})
+	w.setGeometry(s, geometry{shapeType: SphereShape, sphere: *sphere})
 }
 
 // SetCapsule turns the shape into a capsule. Its centers must be apart: use
@@ -249,7 +259,7 @@ func (id ShapeId) SetSphere(sphere *Sphere) {
 func (id ShapeId) SetCapsule(capsule *Capsule) {
 	checkCapsule(capsule, "SetCapsule")
 	w, s := changeShape(id)
-	w.setGeometry(s, shape{shapeType: CapsuleShape, capsule: *capsule})
+	w.setGeometry(s, geometry{shapeType: CapsuleShape, capsule: *capsule})
 }
 
 // SetHull turns the shape into a convex hull. An equal hull changes nothing. The
@@ -263,7 +273,7 @@ func (id ShapeId) SetHull(hull *HullData) {
 	if s.shapeType == HullShape && equalHulls(s.hull, hull) {
 		return
 	}
-	w.setGeometry(s, shape{shapeType: HullShape, hull: hull})
+	w.setGeometry(s, geometry{shapeType: HullShape, hull: hull})
 }
 
 // SetMesh turns the shape into a mesh. See [CreateMeshShape]. The bodies that
@@ -272,7 +282,7 @@ func (id ShapeId) SetHull(hull *HullData) {
 func (id ShapeId) SetMesh(mesh *MeshData, scale Vec3) {
 	checkMesh(mesh, scale, "SetMesh")
 	w, s := changeShape(id)
-	w.setGeometry(s, shape{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
+	w.setGeometry(s, geometry{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
 }
 
 // equalHulls skips the faces and the planes, which follow from the rest.

@@ -136,11 +136,11 @@ func traceQueryMesh(a *traceArgs) []float32 {
 // traceCollideMesh collides one mesh with a sphere or a hull.
 func traceCollideMesh(a *traceArgs) []float32 {
 	scale, options, capacity := a.v3(), int(a.f()), int(a.f())
-	var other shape
+	var other geometry
 	if options&1 != 0 {
-		other = shape{shapeType: SphereShape, sphere: *a.sphere()}
+		other = geometry{shapeType: SphereShape, sphere: *a.sphere()}
 	} else {
-		other = shape{shapeType: HullShape, hull: a.convex()}
+		other = geometry{shapeType: HullShape, hull: a.convex()}
 	}
 	transform := a.transform()
 	var data *MeshData
@@ -179,9 +179,8 @@ func pickMesh(pick int) (*MeshData, Vec3) {
 	return args.mesh(), scale
 }
 
-// createWorldMesh adds a mesh. A terrain is a height field most of the time.
-func createWorldMesh(body BodyId, pick int, terrain bool) {
-	materials := make([]SurfaceMaterial, 4)
+func pickMaterials(pick int) []SurfaceMaterial {
+	materials := make([]SurfaceMaterial, 16)
 	for i := range materials {
 		material := DefaultSurfaceMaterial()
 		material.Friction = float32(0.3 * float32((pick+i)%4))
@@ -197,6 +196,13 @@ func createWorldMesh(body BodyId, pick int, terrain bool) {
 		material.UserMaterialId = uint64(10 + (pick+i)%80)
 		materials[i] = material
 	}
+	return materials
+}
+
+// createWorldMesh adds a mesh. A terrain and a compound take its place most of
+// the time.
+func createWorldMesh(body BodyId, pick int, ground traceGround) {
+	materials := pickMaterials(pick)[:4]
 	def := DefaultShapeDef()
 	if pick%3 != 0 {
 		def.Materials = materials[:1+pick/3%4]
@@ -207,7 +213,12 @@ func createWorldMesh(body BodyId, pick int, terrain bool) {
 	def.EnableContactEvents = pick%5 != 0
 	def.EnableHitEvents = pick%4 == 0
 	def.EnablePreSolveEvents = pick%7 == 0
-	if terrain && pick%11 != 0 {
+	if ground == compoundGround && pick%11 != 0 {
+		def.IsSensor = false
+		CreateBakedCompoundShape(body, &def, pickCompound(pick/16, 1+pick%24, 0.6))
+		return
+	}
+	if ground == terrainGround && pick%11 != 0 {
 		CreateHeightFieldShape(body, &def, pickHeightField(pick/16, 2))
 		return
 	}

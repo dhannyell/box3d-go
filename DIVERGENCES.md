@@ -365,3 +365,28 @@ divergence keeps its number and gains a `Resolved` line.
   returns false. The reference goes on.
 - Behaviour: the same grids, queries and worlds, bit for bit.
 - Test: TestMathConformance and TestQueryHeightFieldStops
+
+### D-025 A compound is a struct with slices, and a belt moves forward
+
+- File: compound.go, contact.go, broad_phase.go and shape.go (upstream
+  `compound.c` and `contact.c`)
+- Tier: T2
+- Reason: the port has slices and not one block of bytes, so the conversion to
+  bytes does not cross. A compound keeps the hulls and the meshes of its
+  definition, and does not copy them. Equal materials are not shared, so a
+  `MaterialIndex` is not the one of the reference, but it selects the same
+  material. `CreateCompound` returns an error where the reference asserts, and a
+  capsule that is too short becomes a sphere. `CreateBakedCompoundShape` panics
+  for a sensor and for a body that is not static, and `BodyId.SetType` panics for
+  a body with a compound that would move. The materials of a compound cannot
+  change: these calls panic.
+
+  The reference turns the two shapes around when the other shape has more
+  features than the child, for example a box on a capsule. It then does not turn
+  everything back. The tangent velocity has the wrong sign, so a belt moves a box
+  backward. The pre-solve callback gets the two shapes in the other order, the
+  normal of that order and a point that is not on the contact. The port always
+  gives the compound first, with the correct point, normal and tangent velocity.
+- Behaviour: the same compounds, queries and worlds, bit for bit, except for the
+  belts of capsules and spheres and for what the pre-solve callback receives.
+- Test: TestMathConformance and TestCompoundBeltsMoveForward

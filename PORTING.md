@@ -239,9 +239,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
   and the material. Debug draw lands with the functions that use it.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
-  keeps their mass, their extents and their boxes. These parts wait:
-  - the compound shapes, at `shapes2`;
-  - the names of the bodies and the shapes in a cache, at order 42.
+  keeps their mass, their extents and their boxes. The
+  names of the bodies and the shapes in a cache wait for order 42.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
   their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
@@ -251,12 +250,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   `b3BuildTriangleAndHullFaceContact` snap a normal to the triangle. The `snap`
   method of `mesh_contact.go` does it with the methods that clip against the
   triangle.
-- Order 26: the collide stage of `physics_world.c` is in `collide.go`. These
-  parts wait:
-  - the compound shapes, at `shapes2`, and with them the child
-    index and the flip of a manifold;
-  - the counters of the separating axis test.
-
+- Order 26: the collide stage of `physics_world.c` is in `collide.go`. The
+  counters of the separating axis test wait.
 - Order 28: `solver.go` runs the stages one after the other, on one worker. The
   blocks wait for the executor.
 - Order 29: one family of wide functions serves the convex contacts and the mesh
@@ -267,30 +262,28 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 33: the byte count, the files and the validation of a tree do not
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
   and the refit of a tree without order are for the tests of the reference. The
-  compound shapes need the tree view, at `shapes2`, and the relaxed
+  view of a tree does not cross, because a compound keeps its tree. The relaxed
   queries of the continuous stage wait for the executor. The marks are plain writes until
   the executor lands.
-- Order 34: the compound pairs wait for `shapes2`, and the split between workers for the executor; see D-014.
+- Order 34: the split between workers waits for the executor; see D-014.
 - Order 36: the draw scale of a joint waits for debug draw.
 - Order 39: the settings of a world are in `world_settings.go`, the accessors of
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
   change with enable and disable in `body_type.go`. The wind and the buoyancy
   are in `fluid.go`, with the submerged volumes of orders 10 and 11. The queries
   are in `query.go`, and the explosion is in `explosion.go`. These parts wait:
-  - the compound shapes of the queries, at `shapes2`;
   - the four queries of only the static tree, which the reference lets another
     thread call during a step. They wait for the executor;
   - the recording of a query;
   - the profile of a step, the counters of the workers, and the worker count,
     which wait for the executor;
   - the functions that write a world or a shape to a file.
-- Order 40: the compound sensors wait for `shapes2`, and
-  the split between workers for the executor; see D-020.
+- Order 40: the split between workers waits for the executor; see D-020.
 - `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
   `mesh_query.go`. The mesh contacts are in `mesh_contact.go` and
   `mesh_cull.go`; see D-023. The height field is in `height_field.go` and
   `height_field_query.go`, and `triangle_query.go` holds what its queries share
-  with the mesh; see D-024. The compound shape waits.
+  with the mesh; see D-024. The compound shape is in `compound.go`; see D-025.
   `b3IsValidMesh` does not cross: it checks a mesh that comes from a file.
 
 Every function of these files that computes a value matches the C reference bit
@@ -327,7 +320,7 @@ for a stage that has no order yet.
 | `src/capsule.c` | `capsule.go` | T0 | foundation | 11 | Its inertia is a cylinder plus a sphere; see `b3CylinderInertia`. |
 | `include/box3d/types.h`, `src/types.c` | `types.go` | T1 | foundation | 12 | Definition structs and their defaults. 3420 lines upstream, the largest public header. |
 | `src/body.h`, `src/body.c` | `body.go` | T0/T2 | foundation | 13 | `body`, `bodySim`, `bodyState`, unexported. Layout preserved. Holds the world inverse inertia update, `R·I·Rᵀ`, and the Steiner term. The motion locks left the body; see finding 8. |
-| `src/shape.h`, `src/shape.c` | `shape.go` | T0/T2 | foundation | 14 | Shape storage and the mass, AABB, centroid and extent dispatchers. The compound branches land with `shapes2`. The buoyancy force for convex shapes lands with the public surface. |
+| `src/shape.h`, `src/shape.c` | `shape.go` | T0/T2 | foundation | 14 | Shape storage and the mass, AABB, centroid and extent dispatchers. The `geometry` struct is the part that a shape shares with the child of a compound. The buoyancy force for convex shapes lands with the public surface. |
 | `src/solver_set.h`, `src/solver_set.c` | `solver_set.go` | T0 | foundation | 15 | Static, awake, disabled and sleeping sets; body transfer, wake, sleep and set merge. |
 | `src/physics_world.h`, `src/physics_world.c` | `world.go` | T0/T2 | foundation | 16 | 4737 lines, split across stages. The foundation takes the registry, creation, destruction and the validity checks. |
 | `src/container.h` | `array.go` | T2 | foundation | 17 | The macro-generated array template becomes a Go slice; `removeSwap` keeps the swap-remove contract. Capacity follows the Go runtime and never enters a result. |
@@ -359,7 +352,7 @@ for a stage that has no order yet.
 | `src/mesh.c` | `mesh.go`, `mesh_edges.go`, `mesh_query.go` | T3 | shapes2 | — | 3455 lines. The tree of boxes, the welding, the angles of the edges, the vertex rings and the queries. See D-022. |
 | `src/mesh_contact.c` | `mesh_contact.go`, `mesh_cull.go` | T3 | shapes2 | — | 2133 lines. The mesh narrowphase, with point culling and cluster reduction. Depends on `mesh.go` and `triangle_manifold.go`. See D-023. |
 | `src/height_field.c` | `height_field.go`, `height_field_query.go` | T3 | shapes2 | — | 1836 lines. The grid, the points that stick out and the queries. The contacts are in `mesh_contact.go`. See D-024. |
-| `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. Depends on every other shape type. |
+| `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. The children, their tree, the queries and the contacts of a child. Depends on every other shape type. See D-025. |
 | `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go` | T3 | recording | — | 1932 lines. Its state hash lands early at order 21; the command log waits until the public surface is stable, because it records that surface call by call. |
 | `src/replay.h`, `src/replay.c` | `replay.go` | T3 | recording | — | 4082 lines. Returns with `recording.go`. |
 | `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go` | T3 | recording | — | 1426 lines. Serializes every solver set, tree and pool. Returns when the layout of those structures stops moving. |

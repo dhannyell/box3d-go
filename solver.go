@@ -473,7 +473,7 @@ func (w *world) reportHits() {
 					}
 				}
 			}
-			event.UserMaterialIdA = shapeA.triangleMaterial(triangleIndex).UserMaterialId
+			event.UserMaterialIdA = shapeA.triangleMaterial(c.childIndex, triangleIndex).UserMaterialId
 			if bodyA.setIndex == awakeSet {
 				velocity := &w.hitVelocities[bodyA.localIndex]
 				event.LinearVelocityA, event.AngularVelocityA = velocity.linear, velocity.angular
