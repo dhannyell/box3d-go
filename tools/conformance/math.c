@@ -3723,13 +3723,477 @@ static int sensorSteps( float* out, const float* f, int count )
 	return n;
 }
 
+static float mixFriction( float frictionA, uint64_t idA, float frictionB, uint64_t idB )
+{
+	return 0.5f * ( frictionA + frictionB ) + 0.01f * (float)( ( idA + 2 * idB ) % 30 );
+}
+
+static float mixRestitution( float restitutionA, uint64_t idA, float restitutionB, uint64_t idB )
+{
+	(void)idA, (void)idB;
+	return 0.5f * ( restitutionA + restitutionB );
+}
+
+static uint64_t digestContacts( uint64_t digest, const b3ContactData* contacts, int count )
+{
+	digest = digestInt( digest, count );
+	for ( int i = 0; i < count; ++i )
+	{
+		digest = digestInt( digest, contacts[i].contactId.index1 );
+		digest = digestInt( digest, contacts[i].shapeIdA.index1 );
+		digest = digestInt( digest, contacts[i].shapeIdB.index1 );
+		digest = digestInt( digest, contacts[i].manifoldCount );
+	}
+	return digest;
+}
+
+// Writes what the accessors of a body, of its shapes and of the world return.
+static int putAccess( float* out, b3WorldId worldId, b3World* world, b3BodyId bodyId, b3Vec3 point )
+{
+	static b3ContactData contacts[512];
+	uint64_t bodyHash = 14695981039346656037ull, shapeHash = bodyHash, worldHash = bodyHash;
+	b3Vec3 vectors[] = {
+		b3Body_GetLocalPoint( bodyId, point ),		   b3Body_GetWorldPoint( bodyId, point ),
+		b3Body_GetLocalVector( bodyId, point ),		   b3Body_GetWorldVector( bodyId, point ),
+		b3Body_GetLocalPointVelocity( bodyId, point ), b3Body_GetWorldPointVelocity( bodyId, point ),
+		b3Body_GetLocalCenter( bodyId ),			   b3Body_GetMaxExtent( bodyId ),
+		b3Body_GetMaxExtentOrigin( bodyId ),		   b3Body_GetLinearVelocity( bodyId ),
+		b3Body_GetAngularVelocity( bodyId ),
+	};
+	b3Matrix3 matrices[] = { b3Body_GetLocalRotationalInertia( bodyId ), b3Body_GetWorldInverseRotationalInertia( bodyId ) };
+	float numbers[] = {
+		b3Body_GetMass( bodyId ),		   b3Body_GetInverseMass( bodyId ),	   b3Body_GetMinExtent( bodyId ),
+		b3Body_GetLinearDamping( bodyId ), b3Body_GetAngularDamping( bodyId ), b3Body_GetGravityScale( bodyId ),
+		b3Body_GetSleepThreshold( bodyId ), b3Body_GetSafetyFactor( bodyId ),
+	};
+	int flags[] = {
+		b3Body_IsSleepEnabled( bodyId ),		 b3Body_IsFixedRotation( bodyId ),
+		b3Body_IsFastRotationAllowed( bodyId ), b3Body_IsContactRecyclingEnabled( bodyId ),
+		b3Body_IsEnabled( bodyId ),				 b3Body_GetShapeCount( bodyId ),
+		b3Body_GetJointCount( bodyId ),			 (int)b3Body_GetType( bodyId ),
+		(int)world->bodies.data[bodyId.index1 - 1].flags,
+	};
+	bodyHash = digestWords( bodyHash, vectors, sizeof( vectors ) );
+	bodyHash = digestWords( bodyHash, matrices, sizeof( matrices ) );
+	bodyHash = digestWords( bodyHash, numbers, sizeof( numbers ) );
+	bodyHash = digestWords( bodyHash, flags, sizeof( flags ) );
+	bodyHash = digestContacts( bodyHash, contacts, b3Body_GetContactData( bodyId, contacts, 512 ) );
+
+	b3ShapeId shapeIds[64];
+	int shapeCount = b3Body_GetShapes( bodyId, shapeIds, 64 );
+	for ( int i = 0; i < shapeCount; ++i )
+	{
+		b3ShapeId id = shapeIds[i];
+		b3MassData mass = b3Shape_ComputeMassData( id );
+		b3SurfaceMaterial material = b3Shape_GetSurfaceMaterial( id );
+		b3Filter filter = b3Shape_GetFilter( id );
+		float values[] = { b3Shape_GetDensity( id ), b3Shape_GetFriction( id ), b3Shape_GetRestitution( id ),
+						   material.rollingResistance, mass.mass };
+		int events[] = { b3Shape_AreContactEventsEnabled( id ), b3Shape_ArePreSolveEventsEnabled( id ),
+						 b3Shape_AreHitEventsEnabled( id ), (int)b3Shape_GetType( id ), filter.groupIndex,
+						 (int)filter.categoryBits };
+		shapeHash = digestWords( shapeHash, values, sizeof( values ) );
+		b3AABB box = b3Shape_GetAABB( id );
+		shapeHash = digestWords( shapeHash, &box, sizeof( box ) );
+		shapeHash = digestWords( shapeHash, &mass.center, sizeof( b3Vec3 ) );
+		shapeHash = digestWords( shapeHash, &mass.inertia, sizeof( b3Matrix3 ) );
+		shapeHash = digestWords( shapeHash, events, sizeof( events ) );
+		shapeHash = digestContacts( shapeHash, contacts, b3Shape_GetContactData( id, contacts, 512 ) );
+		if ( b3Shape_GetType( id ) == b3_sphereShape )
+		{
+			b3Sphere sphere = b3Shape_GetSphere( id );
+			shapeHash = digestWords( shapeHash, &sphere, sizeof( sphere ) );
+		}
+		else if ( b3Shape_GetType( id ) == b3_capsuleShape )
+		{
+			b3Capsule capsule = b3Shape_GetCapsule( id );
+			shapeHash = digestWords( shapeHash, &capsule, sizeof( capsule ) );
+		}
+		else
+		{
+			const b3HullData* hull = b3Shape_GetHull( id );
+			shapeHash = digestWords( shapeHash, b3GetHullPoints( hull ), hull->vertexCount * (int)sizeof( b3Vec3 ) );
+		}
+	}
+
+	b3AABB bounds = b3World_GetBounds( worldId );
+	b3Counters s = b3World_GetCounters( worldId );
+	b3Capacity capacity = b3World_GetMaxCapacity( worldId );
+	int counts[] = { s.bodyCount, s.shapeCount, s.contactCount, s.jointCount, s.islandCount, s.awakeContactCount, s.recycledContactCount,
+					 s.staticTreeHeight, s.treeHeight };
+	int capacities[] = { capacity.staticShapeCount, capacity.dynamicShapeCount, capacity.staticBodyCount,
+						 capacity.dynamicBodyCount, capacity.contactCount };
+	float settings[] = { b3World_GetRestitutionThreshold( worldId ),
+						 b3World_GetHitEventThreshold( worldId ),
+						 b3World_GetContactRecycleDistance( worldId ),
+						 b3World_GetMaximumLinearSpeed( worldId ),
+						 b3World_GetIsotropicInertiaTolerance( worldId ),
+						 (float)b3World_GetRestitutionIterations( worldId ),
+						 (float)b3World_IsRestitutionPropagationEnabled( worldId ) };
+	b3Vec3 gravity = b3World_GetGravity( worldId );
+	worldHash = digestWords( worldHash, &bounds, sizeof( bounds ) );
+	worldHash = digestWords( worldHash, counts, sizeof( counts ) );
+	worldHash = digestWords( worldHash, s.colorCounts, sizeof( s.colorCounts ) );
+	worldHash = digestWords( worldHash, capacities, sizeof( capacities ) );
+	worldHash = digestWords( worldHash, settings, sizeof( settings ) );
+	worldHash = digestWords( worldHash, &gravity, sizeof( gravity ) );
+	int n = putBits( out, bodyHash );
+	n += putBits( out + n, shapeHash );
+	return n + putBits( out + n, worldHash );
+}
+
+static void changeGeometry( b3ShapeId shapeId, int pick )
+{
+	float size = pickNumber( pick, 3, 3, 0.6f, 0.3f );
+	if ( pick % 3 == 0 )
+	{
+		b3Sphere sphere = { { 0.1f * size, 0.0f, 0.0f }, 0.5f * size };
+		b3Shape_SetSphere( shapeId, &sphere );
+	}
+	else if ( pick % 3 == 1 )
+	{
+		b3Capsule capsule = { { -0.3f * size, 0.0f, 0.0f }, { 0.3f * size, 0.1f, 0.0f }, 0.3f * size };
+		b3Shape_SetCapsule( shapeId, &capsule );
+	}
+	else
+	{
+		b3BoxHull box = b3MakeBoxHull( 0.5f * size, 0.4f * size, 0.6f * size );
+		b3Shape_SetHull( shapeId, &box.base );
+	}
+}
+
+static void changeBody( b3BodyId id, int change, int pick )
+{
+	bool flag = pick % 2 == 0;
+	switch ( change )
+	{
+		case 0:
+			b3Body_SetLinearDamping( id, pickNumber( pick, 1, 4, 0.0f, 0.5f ) );
+			b3Body_SetAngularDamping( id, pickNumber( pick, 4, 4, 0.0f, 0.7f ) );
+			break;
+		case 1:
+			b3Body_SetGravityScale( id, pickNumber( pick, 1, 5, -0.5f, 0.5f ) );
+			break;
+		case 2:
+			b3Body_EnableSleep( id, flag );
+			break;
+		case 3:
+			b3Body_SetSleepThreshold( id, pickNumber( pick, 1, 4, 0.0f, 0.4f ) );
+			break;
+		case 4:
+			b3Body_SetSafetyFactor( id, pickNumber( pick, 1, 4, 0.0f, 0.3f ) );
+			break;
+		case 5:
+			b3Body_SetFixedRotation( id, flag );
+			break;
+		case 6:
+			b3Body_AllowFastRotation( id, flag );
+			break;
+		case 7:
+			b3Body_EnableContactRecycling( id, flag );
+			break;
+		case 8:
+			b3Body_EnableHitEvents( id, flag );
+			break;
+		default:
+			b3Body_SetAwake( id, flag );
+			break;
+	}
+}
+
+static void changeShape( b3ShapeId id, int change, int pick )
+{
+	bool flag = pick % 2 == 0;
+	switch ( change )
+	{
+		case 0:
+			b3Shape_SetDensity( id, pickNumber( pick, 2, 4, 0.0f, 500.0f ), flag );
+			break;
+		case 1:
+			b3Shape_SetFriction( id, pickNumber( pick, 1, 4, 0.0f, 0.4f ) );
+			break;
+		case 2:
+			b3Shape_SetRestitution( id, pickNumber( pick, 1, 4, 0.0f, 0.3f ) );
+			break;
+		case 3:
+		{
+			b3SurfaceMaterial material = b3Shape_GetSurfaceMaterial( id );
+			material.friction = pickNumber( pick, 1, 4, 0.0f, 0.4f );
+			material.rollingResistance = pickNumber( pick, 4, 3, 0.0f, 0.1f );
+			material.tangentVelocity = pickVelocity( pick / 12 );
+			b3Shape_SetSurfaceMaterial( id, material );
+		}
+		break;
+		case 4:
+		case 5:
+		{
+			b3Filter filter = b3DefaultFilter();
+			filter.categoryBits = 1ull << ( pick / 2 % 3 );
+			filter.maskBits = pick / 6 % 3 ? B3_DEFAULT_MASK_BITS : 3;
+			filter.groupIndex = pick / 18 % 5 - 2;
+			b3Shape_SetFilter( id, filter, flag );
+		}
+		break;
+		case 6:
+			b3Shape_EnableContactEvents( id, flag );
+			break;
+		case 7:
+			b3Shape_EnablePreSolveEvents( id, flag );
+			break;
+		case 8:
+			b3Shape_EnableHitEvents( id, flag );
+			break;
+		default:
+			b3Shape_EnableSensorEvents( id, flag );
+			break;
+	}
+}
+
+static void changeWorld( b3WorldId id, int change, int pick )
+{
+	bool flag = pick % 2 == 0;
+	switch ( change )
+	{
+		case 0:
+			b3World_SetGravity( id, b3MulSV( 5.0f, pickVelocity( pick ) ) );
+			break;
+		case 1:
+			b3World_SetRestitutionThreshold( id, pickNumber( pick, 1, 4, -0.5f, 0.5f ) );
+			break;
+		case 2:
+			b3World_SetRestitutionIterations( id, pick % 5 == 0 ? 100 : pick % 5 );
+			break;
+		case 3:
+			b3World_EnableRestitutionPropagation( id, flag );
+			break;
+		case 4:
+			b3World_SetHitEventThreshold( id, pickNumber( pick, 1, 4, -0.5f, 0.5f ) );
+			break;
+		case 5:
+			b3World_SetContactTuning( id, pickNumber( pick, 1, 4, 0.0f, 20.0f ), pickNumber( pick, 4, 3, 1.0f, 5.0f ),
+									  pickNumber( pick, 12, 3, -1.0f, 2.0f ) );
+			break;
+		case 6:
+			b3World_SetContactRecycleDistance( id, pickNumber( pick, 1, 5, -0.02f, 0.02f ) );
+			break;
+		case 7:
+			b3World_SetMaximumLinearSpeed( id, pickNumber( pick, 1, 3, 4.0f, 50.0f ) );
+			break;
+		case 8:
+			b3World_SetIsotropicInertiaTolerance( id, pickNumber( pick, 1, 4, -0.5f, 0.6f ) );
+			break;
+		case 9:
+			b3World_SetFrictionCallback( id, flag ? mixFriction : NULL );
+			break;
+		default:
+			b3World_SetRestitutionCallback( id, flag ? mixRestitution : NULL );
+			break;
+	}
+}
+
+static void pushWithFluid( b3ShapeId id, int pick, bool wake )
+{
+	b3Vec3 flow = b3MulSV( 4.0f, pickVelocity( pick / 2 ) );
+	if ( pick % 2 )
+	{
+		// A strong wind reaches the limit of the force.
+		float strength = pick % 11 == 0 ? 900.0f : pick % 11 < 4 ? 40.0f : 4.0f;
+		b3Vec3 wind = { pickNumber( pick, 2, 9, -1.0f, 0.25f ), pickNumber( pick, 18, 5, -0.5f, 0.25f ),
+						pickNumber( pick, 90, 7, -0.75f, 0.25f ) };
+		b3Shape_ApplyWind( id, b3MulSV( strength, wind ), pickNumber( pick, 5, 4, 0.0f, 0.7f ), pickNumber( pick, 7, 3, 0.0f, 0.6f ), wake );
+		return;
+	}
+	b3Vec3 normal = pick % 3 ? (b3Vec3){ 0.0f, 1.0f, 0.0f } : b3Normalize( (b3Vec3){ 0.2f, 1.0f, -0.3f } );
+	b3Vec3 position = { 0.0f, pickNumber( pick, 11, 5, -3.0f, 1.0f ), 0.0f };
+	b3Shape_ApplyBuoyancy( id, normal, position, pickNumber( pick, 13, 3, 500.0f, 700.0f ), flow,
+						   pickNumber( pick, 17, 4, 0.0f, 15.0f ), pickNumber( pick, 19, 4, 0.0f, 15.0f ), wake );
+}
+
+// Changes every setting of the world, the bodies and the shapes between the
+// steps, with joints and sensors.
+static int surfaceSteps( float* out, const float* f, int count )
+{
+	int settings = (int)f[0];
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3World_SetPreSolveCallback( worldId, pickHit, NULL );
+	b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
+	b3BodyId bodies[64];
+	int bodyCount = 0, n = 0;
+	for ( int i = 1; i + 2 < count; i += 3 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1], part = (int)f[i + 2];
+		if ( kind == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = bodyCount == 0 || pick % 7 == 0 ? b3_staticBody : pick % 7 == 1 ? b3_kinematicBody : b3_dynamicBody;
+			def.isEnabled = part % 13 != 0;
+			def.isAwake = part % 5 != 0;
+			def.isBullet = part % 6 == 0;
+			def.position = bodyCount == 0 ? (b3Vec3){ 0.0f, -4.0f, 0.0f } : pickPlace( pick / 7, 0.7f );
+			def.rotation = bodyCount == 0 ? b3Quat_identity : pickRotation( part / 7 );
+			def.linearVelocity = b3MulSV( 5.0f, pickVelocity( part / 11 ) );
+			bodies[bodyCount] = b3CreateBody( worldId, &def );
+			if ( bodyCount == 0 )
+			{
+				b3ShapeDef shapeDef = b3DefaultShapeDef();
+				b3BoxHull box = b3MakeBoxHull( 8.0f, 1.0f, 8.0f );
+				b3CreateHullShape( bodies[0], &shapeDef, &box.base );
+			}
+			else if ( part % 4 == 0 )
+			{
+				createSensorShape( bodies[bodyCount], part / 4 );
+			}
+			else
+			{
+				createSolverShape( bodies[bodyCount], part / 4, 0.7f, true );
+			}
+			bodyCount += 1;
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		b3ShapeId shapeIds[64];
+		int shapeCount = b3Body_GetShapes( target, shapeIds, 64 );
+		b3ShapeId shapeId = shapeCount ? shapeIds[pick / 64 % shapeCount] : b3_nullShapeId;
+		if ( kind < 8 )
+		{
+			float timeStep = pick % 20 == 0 ? 0.0f : 1.0f / 60.0f;
+			for ( int j = 0; j <= part % ( settings % 2 ? 4 : 20 ); ++j )
+			{
+				for ( int k = 0; k < bodyCount && settings % 3; ++k )
+				{
+					int fluidCount = b3Body_GetShapes( bodies[k], shapeIds, 64 );
+					for ( int l = 0; l < fluidCount; ++l )
+					{
+						pushWithFluid( shapeIds[l], settings / 3 + k, settings % 5 == 0 );
+					}
+				}
+				// The reference keeps the old count in a step without a contact.
+				world->taskContexts.data[0].recycledContactCount = 0;
+				b3World_Step( worldId, timeStep, 4 );
+				if ( isTornApart( world ) )
+				{
+					b3DestroyWorld( worldId );
+					return n;
+				}
+			}
+			n += putImpulses( out + n, world );
+			n += putIslands( out + n, world );
+			n += putJoints( out + n, world );
+			n += putSensors( out + n, worldId, world );
+		}
+		else if ( kind < 10 )
+		{
+			b3BodyId other = bodies[part % bodyCount];
+			if ( !B3_ID_EQUALS( target, other ) )
+			{
+				createTraceJoint( worldId, target, other, pick / 7, part / 3 );
+			}
+		}
+		else if ( kind < 12 )
+		{
+			b3Body_SetType( target, (b3BodyType)( part % 3 ) );
+		}
+		else if ( kind < 14 )
+		{
+			if ( b3Body_IsEnabled( target ) )
+			{
+				b3Body_Disable( target );
+			}
+			else
+			{
+				b3Body_Enable( target );
+			}
+		}
+		else if ( kind < 16 )
+		{
+			changeBody( target, part % 10, part / 10 );
+		}
+		else if ( kind < 18 )
+		{
+			changeWorld( worldId, part % 11, part / 11 );
+		}
+		else if ( kind == 18 )
+		{
+			b3Vec3 impulse = b3MulSV( pickNumber( part, 9, 3, 20.0f, 900.0f ), pickVelocity( part / 27 ) );
+			if ( part % 3 == 0 )
+			{
+				b3Body_ApplyLinearImpulse( target, impulse, pickPlace( part / 5, 0.7f ), part % 2 );
+			}
+			else if ( part % 3 == 1 )
+			{
+				b3Body_ApplyLinearImpulseToCenter( target, impulse, part % 2 );
+			}
+			else
+			{
+				b3Body_ApplyAngularImpulse( target, b3MulSV( 0.1f, impulse ), part % 2 );
+			}
+		}
+		else if ( kind == 19 )
+		{
+			b3WorldTransform transform = b3Body_GetTransform( target );
+			if ( part % 4 )
+			{
+				transform.p = b3Add( transform.p, b3MulSV( part % 4 == 1 ? 0.0001f : 0.1f, pickVelocity( part / 4 ) ) );
+				transform.q = part % 5 ? transform.q : pickRotation( part / 5 );
+				transform.q = part % 7 ? transform.q : b3NegateQuat( transform.q );
+			}
+			if ( part % 3 == 0 )
+			{
+				b3Body_SetFixedRotation( target, true );
+			}
+			b3Body_SetTargetTransform( target, transform, part % 11 == 0 ? 0.0f : 1.0f / 60.0f, part % 2 );
+		}
+		else if ( kind == 20 && shapeCount < 16 )
+		{
+			createSolverShape( target, part, 0.8f, true );
+		}
+		else if ( shapeCount > 0 && kind < 23 )
+		{
+			changeGeometry( shapeId, part );
+			if ( part % 2 )
+			{
+				b3Body_ApplyMassFromShapes( target );
+			}
+		}
+		else if ( shapeCount > 0 )
+		{
+			changeShape( shapeId, part % 10, part / 10 );
+		}
+		n += putAccess( out + n, worldId, world, target, pickPlace( part, 0.3f ) );
+	}
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+static int putSubmerged( float* out, b3SubmergedVolume submerged )
+{
+	out[0] = submerged.volume;
+	out[1] = submerged.center.x;
+	out[2] = submerged.center.y;
+	out[3] = submerged.center.z;
+	return 4;
+}
+
+// Picks a water surface near a shape. Some surfaces are exactly along or across
+// the axis of the capsule.
+static b3Plane pickSurface( const float* f, b3Vec3 axis, float reach )
+{
+	int kind = (int)f[0];
+	b3Vec3 normal = { f[1], f[2], f[3] };
+	normal = kind == 0 ? axis : kind == 1 ? b3Cross( normal, axis ) : normal;
+	normal = b3LengthSquared( normal ) > 1.0e-6f ? b3Normalize( normal ) : (b3Vec3){ 0.0f, 1.0f, 0.0f };
+	return (b3Plane){ normal, reach * f[4] };
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
 		printf( "fn %s %d\n", NAME, COUNT );                                                                           \
 		for ( int c = 0; c < COUNT; ++c )                                                                              \
 		{                                                                                                              \
-			float in[256] = { 0 }, out[2048] = { 0 };                                                                   \
+			float in[256] = { 0 }, out[4096] = { 0 };                                                                   \
 			s_degenerate = c == 0;                                                    \
 			int inCount = fill( in, KINDS );                                                                           \
 			int outCount = 1;                                                                                          \
@@ -4795,5 +5259,32 @@ int main( void )
 		outCount = sensorSteps( out, in, inCount );
 	} );
 
+	// The inputs: the kind of surface, its normal, its offset, the size.
+	CASES( "submerged", 1500, "", {
+		inCount = 11;
+		in[0] = (float)( ( randomBits() >> 8 ) % 6 );
+		for ( int i = 1; i < inCount; ++i )
+		{
+			in[i] = 2.0f * (float)( ( randomBits() >> 8 ) % 1000001 ) * 1.0e-6f - 1.0f;
+		}
+		b3Vec3 axis = in[0] == 5.0f ? b3Vec3_zero : (b3Vec3){ in[5], in[6], in[7] };
+		b3Sphere sphere = { axis, 0.5f + 0.5f * in[8] };
+		b3Capsule capsule = { b3MulSV( -1.0f, axis ), axis, 0.1f + b3AbsFloat( in[9] ) };
+		b3BoxHull box = b3MakeBoxHull( 0.1f + b3AbsFloat( in[8] ), 0.1f + b3AbsFloat( in[9] ), 0.1f + b3AbsFloat( in[10] ) );
+		outCount = putSubmerged( out, b3ComputeSubmergedSphere( &sphere, pickSurface( in, axis, 2.0f ) ) );
+		outCount += putSubmerged( out + outCount, b3ComputeSubmergedCapsule( &capsule, pickSurface( in, axis, 2.0f ) ) );
+		outCount += putSubmerged( out + outCount, b3ComputeSubmergedHull( &box.base, pickSurface( in, axis, 1.0f ) ) );
+	} );
+	CASES( "surfaceSteps", 200, "", {
+		inCount = 241;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 49 ? 0 : 1 + ( randomBits() >> 8 ) % 25 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = surfaceSteps( out, in, inCount );
+	} );
 	return 0;
 }

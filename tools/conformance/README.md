@@ -61,5 +61,12 @@ explosions. It writes a hash of what each callback receives.
 `sensorSteps` moves bodies through sensors, and changes the shapes between the
 steps. It writes a hash of the events and of the overlaps of each sensor.
 
+`submerged` measures the part of a sphere, of a capsule and of a box below a
+surface.
+
+`surfaceSteps` changes the settings of a world, its bodies and its shapes between
+the steps, with joints, sensors, wind and water. It writes a hash of what the
+accessors return after each change.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

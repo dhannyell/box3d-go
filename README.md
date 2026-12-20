@@ -29,6 +29,8 @@ to pure Go. It needs no cgo and has no dependencies.
 | World queries: ray casts, shape casts and overlaps | Done |
 | Character mover without a body | Done |
 | Explosions | Done |
+| Wind and buoyancy | Done |
+| Settings of a world, a body and a shape that can change at any time | Done |
 | Meshes, height fields and compound shapes | Planned |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.

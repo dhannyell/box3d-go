@@ -166,10 +166,7 @@ func (id ShapeId) IsSensor() bool {
 func (id ShapeId) EnableSensorEvents(enable bool) {
 	w, s := readShape(id)
 	w.mustBeUnlocked()
-	s.flags &^= enableSensorEvents
-	if enable {
-		s.flags |= enableSensorEvents
-	}
+	s.setFlag(enableSensorEvents, enable)
 }
 
 // AreSensorEventsEnabled reports whether the shape has sensor events.

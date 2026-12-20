@@ -287,3 +287,25 @@ divergence keeps its number and gains a `Resolved` line.
   finds at most eight sensors in one step, and a sensor that moves fast can miss
   a shape.
 - Test: TestMathConformance in conformance_test.go
+
+### D-021 The settings and the counters have the shape of Go
+
+- File: world_settings.go, body_access.go, body_type.go, shape_access.go and
+  fluid.go (upstream the accessors of `physics_world.c`, `body.c` and `shape.c`)
+- Tier: T2
+- Reason: `ApplyBuoyancy` takes a `Water` struct. The reference has eight
+  arguments, and three of them are vectors. `GetContactData` returns a slice, so
+  the functions that return a capacity do not cross. `Counters` leaves out the
+  counts of bytes, of workers, of tasks and of calls to the narrow phase, which
+  the port does not have. `SetHull` compares the points and the edges of two
+  hulls, because the port has no hull map; see D-009. `EnableSpeculative` does
+  not cross, because no step of the reference reads the setting. A setter with a
+  value that is not valid panics.
+- Behaviour: the same numbers, bit for bit, except that `RecycledContactCount` is
+  zero after a step without an awake contact. The reference keeps the old count.
+  These parts look wrong in the reference, and the port keeps them: a sleeping
+  set whose last body is disabled stays empty until a joint wakes it or the world
+  ends; `SetFilter` without `updateContacts` leaves the contacts that the new
+  filter rejects; and `BodyId.EnableHitEvents` does not make the next step
+  compute the contacts again, but `ShapeId.EnableHitEvents` does.
+- Test: TestMathConformance in conformance_test.go

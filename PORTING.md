@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38, 40 and 41 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -236,16 +236,12 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38, 40 and 41 have landed, with these ga
 - Order 9: the planar hull, `b3Hull2D`, does not cross. The reference uses it
   only when a build asks for more than four points in a manifold. The hull map
   does not cross either; see D-009.
-- Orders 10 and 11: the submerged volumes land with the public surface.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
-  and the material. The counters and debug draw land with the functions that use
-  them.
+  and the material. Debug draw lands with the functions that use it.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
-  - the functions that enable, disable or change the type of a body, and with
-    them the move of a joint between two sets;
   - the mesh, height field and compound shapes, at `shapes2`;
-  - the rest of the accessors, at `surface`.
+  - the names of the bodies and the shapes in a cache, at order 42.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
   their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
@@ -259,15 +255,13 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38, 40 and 41 have landed, with these ga
   parts wait:
   - the compound, mesh and height field shapes, at `shapes2`, and with them the
     child index, the flip of a manifold and the limit of eight manifolds;
-  - the counters of the separating axis test;
-  - the functions that change the recycle distance, with the other settings of
-    the world.
+  - the counters of the separating axis test.
 
 - Order 28: `solver.go` runs the stages one after the other, on one worker. The
   blocks wait for the executor.
 - Order 29: one family of wide functions serves the convex contacts, and takes a
   list of manifolds for the mesh contacts. The groups of the mesh contacts land
-  at `shapes2`; see D-016. The other settings of the solver have no setter yet.
+  at `shapes2`; see D-016.
 - Orders 30 and 31: a color has one list of contacts. The second list, for
   the mesh contacts, lands at `shapes2`. The validation is a test helper.
 - Order 32: the union of two sets waits for the executor.
@@ -279,13 +273,18 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38, 40 and 41 have landed, with these ga
   the executor lands.
 - Order 34: the compound pairs wait for `shapes2`, and the split between workers for the executor; see D-014.
 - Order 36: the draw scale of a joint waits for debug draw.
-- Order 39: the queries of a world, of a body and of a shape are in `query.go`,
-  and the explosion is in `explosion.go`. These parts wait:
+- Order 39: the settings of a world are in `world_settings.go`, the accessors of
+  a body and of a shape in `body_access.go` and `shape_access.go`, and the type
+  change with enable and disable in `body_type.go`. The wind and the buoyancy
+  are in `fluid.go`, with the submerged volumes of orders 10 and 11. The queries
+  are in `query.go`, and the explosion is in `explosion.go`. These parts wait:
   - the mesh, height field and compound shapes of the queries, at `shapes2`;
   - the four queries of only the static tree, which the reference lets another
     thread call during a step. They wait for the executor;
   - the recording of a query;
-  - the rest of the public surface.
+  - the profile of a step, the counters of the workers, and the worker count,
+    which wait for the executor;
+  - the functions that write a world or a shape to a file.
 - Order 40: the mesh, height field and compound sensors wait for `shapes2`, and
   the split between workers for the executor; see D-020.
 
@@ -301,7 +300,7 @@ only ones that set it.
 The broad phase, the islands and the graph landed before the solver, because no
 contact touches without them. Orders 36 and 37, the joints, have landed.
 The queries of order 39 came next, because the characters and the vehicles need
-a ray to find the ground.
+a ray to find the ground. The sensors and the rest of the public surface followed.
 
 ## The map
 

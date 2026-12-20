@@ -25,10 +25,13 @@ func (w *world) collide(deferRecycled bool) {
 	contactIds = append(contactIds, w.fixedSets[awakeSet].contactIndices...)
 	w.collideContacts = contactIds
 
+	w.recycledContactCount = 0
 	w.changedContacts.reset(len(w.contacts))
 	for _, contactId := range contactIds {
 		c := &w.contacts[contactId]
-		w.collideContact(c, deferRecycled)
+		if w.collideContact(c, deferRecycled) {
+			w.recycledContactCount++
+		}
 		if c.flags&simChanged != 0 {
 			w.changedContacts.set(contactId)
 		}
@@ -36,18 +39,18 @@ func (w *world) collide(deferRecycled bool) {
 	w.updateChangedContacts()
 }
 
-// collideContact updates one contact. It writes nothing else, so that many
-// workers can run it.
-func (w *world) collideContact(c *contact, deferRecycled bool) {
+// collideContact updates one contact, and reports whether it kept the old
+// manifolds. It writes nothing else, so that many workers can run it.
+func (w *world) collideContact(c *contact, deferRecycled bool) (recycled bool) {
 	if !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
 		c.flags |= simDisjoint
-		return
+		return false
 	}
 
 	simA := w.contactBodySim(c.encodedBodySimA, c.edges[0].bodyId)
 	simB := w.contactBodySim(c.encodedBodySimB, c.edges[1].bodyId)
 	relativePose := InvMulTransforms(simA.transform, simB.transform)
-	if c.canRecycle(simA, simB, relativePose) {
+	if c.canRecycle(simA, simB, relativePose, w.contactRecycleDistance) {
 		if len(c.manifolds) > 0 {
 			if deferRecycled {
 				c.flags |= simRecycled
@@ -55,7 +58,7 @@ func (w *world) collideContact(c *contact, deferRecycled bool) {
 				c.updateRecycledManifolds(simA, simB)
 			}
 		}
-		return
+		return true
 	}
 
 	wasTouching := c.flags&simTouchingFlag != 0
@@ -76,11 +79,12 @@ func (w *world) collideContact(c *contact, deferRecycled bool) {
 			manifold.Points[j].baseSeparation = manifold.Points[j].Separation
 		}
 	}
+	return false
 }
 
 // canRecycle reports whether the bodies moved so little, since the manifolds
-// were computed, that the points still fit.
-func (c *contact) canRecycle(simA, simB *bodySim, relativePose Transform) bool {
+// were computed, that the points still fit. A tolerance of zero always fails.
+func (c *contact) canRecycle(simA, simB *bodySim, relativePose Transform, tolerance float32) bool {
 	const needed = relativeTransformValid | contactRecycleFlag
 	if c.flags&needed != needed || (simA.flags|simB.flags)&isFast != 0 {
 		return false
@@ -88,9 +92,8 @@ func (c *contact) canRecycle(simA, simB *bodySim, relativePose Transform) bool {
 
 	// Shapes that do not touch have no point to update, so they must not get
 	// close enough for one.
-	tolerance := SpeculativeDistance
-	if c.flags&simTouchingFlag != 0 {
-		tolerance = ContactRecycleDistance
+	if c.flags&simTouchingFlag == 0 {
+		tolerance = MinFloat(tolerance, SpeculativeDistance)
 	}
 
 	// The product of two unit quaternions is the cosine of half the angle

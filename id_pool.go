@@ -24,3 +24,6 @@ func (p *idPool) free(id int) {
 	}
 	p.freeIds = append(p.freeIds, id)
 }
+
+// count returns how many indices are in use.
+func (p *idPool) count() int { return p.nextIndex - len(p.freeIds) }

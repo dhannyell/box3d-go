@@ -364,7 +364,7 @@ func (id JointId) GetBodyB() BodyId {
 // GetWorld returns the world of the joint.
 func (id JointId) GetWorld() WorldId {
 	w, _ := readJoint(id)
-	return WorldId{index1: w.worldId + 1, generation: w.generation}
+	return w.makeWorldId()
 }
 
 // SetLocalFrameA moves the frame of the joint on body A.

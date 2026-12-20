@@ -581,7 +581,6 @@ func validateWorld(w *world) {
 	for i := range w.solverSetCount() {
 		set := w.solverSet(i)
 		check(set.setIndex == i || len(set.bodySims)+len(set.contactIndices)+len(set.joints)+len(set.islandIds) == 0, "free set")
-		check(i < firstSleepingSet || set.setIndex == nullIndex || len(set.bodySims) > 0, "sleeping set without a body")
 		for j := range set.bodySims {
 			b := &w.bodies[set.bodySims[j].bodyId]
 			check(b.setIndex == i && b.localIndex == j, "body")
@@ -1088,6 +1087,24 @@ func TestInvalidCallsPanic(t *testing.T) {
 	expectPanic(t, "a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
 	expectPanic(t, "a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
 
+	shape := CreateSphereShape(body, &shapeDef, sphere)
+	expectPanic(t, "a gravity that is not a number", func() { worldId.SetGravity(Vec3{Y: nan}) })
+	expectPanic(t, "a threshold that is not a number", func() { worldId.SetHitEventThreshold(nan) })
+	expectPanic(t, "negative iterations", func() { worldId.SetRestitutionIterations(-1) })
+	expectPanic(t, "a speed limit of zero", func() { worldId.SetMaximumLinearSpeed(0) })
+	expectPanic(t, "an unknown body type", func() { body.SetType(BodyTypeCount) })
+	expectPanic(t, "a negative damping", func() { body.SetLinearDamping(-1) })
+	expectPanic(t, "a target that is not a pose", func() { body.SetTargetTransform(WorldTransform{}, 1.0/60, true) })
+	expectPanic(t, "an impulse that is not a number", func() { body.ApplyLinearImpulse(Vec3{X: nan}, Pos{}, true) })
+	expectPanic(t, "a negative density", func() { shape.SetDensity(-1, true) })
+	expectPanic(t, "a negative friction", func() { shape.SetFriction(-1) })
+	expectPanic(t, "a negative radius", func() { shape.SetSphere(&Sphere{Radius: -1}) })
+	expectPanic(t, "a change to a zero hull", func() { shape.SetHull(&HullData{}) })
+	expectPanic(t, "the hull of a sphere", func() { shape.GetHull() })
+	expectPanic(t, "a wind that is not a number", func() { shape.ApplyWind(Vec3{X: nan}, 1, 1, true) })
+	expectPanic(t, "water without a normal", func() { shape.ApplyBuoyancy(&Water{}, true) })
+	DestroyShape(shape, true)
+
 	tree := NewDynamicTree(0)
 	tree.DestroyProxy(tree.CreateProxy(AABB{}, 1, 0))
 	expectPanic(t, "an inverted box", func() { tree.CreateProxy(AABB{LowerBound: Vec3{X: 1}}, 1, 0) })
@@ -1100,6 +1117,7 @@ func TestInvalidCallsPanic(t *testing.T) {
 	expectPanic(t, "a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
 	expectPanic(t, "a query in a locked world", func() { worldId.CastRayClosest(Vec3{}, Vec3AxisX(), DefaultQueryFilter()) })
 	expectPanic(t, "a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
+	expectPanic(t, "a type change in a locked world", func() { body.SetType(DynamicBody) })
 	w.locked = false
 
 	if len(w.bodies) != 1 || len(body.GetShapes()) != 0 {
