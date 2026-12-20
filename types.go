@@ -136,6 +136,15 @@ type WorldDef struct {
 	// UserData is free for the application.
 	UserData any
 
+	// CreateDebugShape makes what a renderer needs for a shape, for example a
+	// vertex buffer. [WorldId.Draw] calls it before it draws a shape for the
+	// first time, and gives the result to [DebugDraw].DrawShape. It is optional.
+	CreateDebugShape func(shapeId ShapeId) any
+
+	// DestroyDebugShape receives what CreateDebugShape returned, when the shape
+	// changes or is destroyed. It must not use the world. It is optional.
+	DestroyDebugShape func(userShape any)
+
 	// Capacity reserves memory. It is optional.
 	Capacity Capacity
 
@@ -458,8 +467,9 @@ type SurfaceMaterial struct {
 	// friction and restitution callbacks receive it.
 	UserMaterialId uint64
 
-	// CustomColor is a 0xRRGGBB color for debug draw. Zero means no color.
-	CustomColor uint32
+	// CustomColor is the color for debug draw. Zero lets the package choose one
+	// from the state of the body.
+	CustomColor HexColor
 }
 
 // DefaultSurfaceMaterial returns a material with some friction and no bounce.
@@ -624,6 +634,9 @@ type JointDef struct {
 	ConstraintHertz        float32
 	ConstraintDampingRatio float32
 
+	// DrawScale is the size of the joint in debug draw.
+	DrawScale float32
+
 	// CollideConnected lets the two bodies collide with each other.
 	CollideConnected bool
 
@@ -638,6 +651,7 @@ func defaultJointDef() JointDef {
 		TorqueThreshold:        math.MaxFloat32,
 		ConstraintHertz:        60,
 		ConstraintDampingRatio: 2,
+		DrawScale:              1,
 		internalValue:          secretCookie,
 	}
 }

@@ -50,6 +50,7 @@ func pickJoint(def JointDef, bodyIdA, bodyIdB BodyId, pick int) JointDef {
 		def.ConstraintDampingRatio = pickNumber(pick, 11, 4, 1, 1)
 	}
 	def.CollideConnected = pick%9 < 3
+	def.DrawScale = pickNumber(pick, 3, 4, 0.5, 0.6)
 	return def
 }
 
@@ -712,6 +713,7 @@ func stepInOnePiece(worldId WorldId, timeStep float32, subStepCount int) (ok boo
 func traceJointSteps(a *traceArgs) []float32 {
 	worldKind, settings, subStepCount := int(a.f()), int(a.f()), int(a.f())
 	worldDef := DefaultWorldDef()
+	a.drawing.addCallbacks(&worldDef)
 	worldDef.EnableContinuous = settings%2 == 0
 	worldDef.Gravity = Vec3{X: 0.5, Y: -10}
 	if worldKind == 2 {
@@ -791,6 +793,7 @@ func traceJointSteps(a *traceArgs) []float32 {
 			out = append(out, flatImpulses(worldId)...)
 			out = append(out, flatIslands(worldId)...)
 			out = append(out, flatJoints(worldId)...)
+			out = append(out, a.drawing.flat(worldId, pick/40)...)
 		case kind == 10:
 			target.SetLinearVelocity(pickVelocity(3 * (part / 7)).Mul(10))
 		case kind == 11:

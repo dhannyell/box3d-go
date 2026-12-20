@@ -113,6 +113,12 @@ type world struct {
 	customFilterCallback CustomFilterCallback
 	preSolveCallback     PreSolveCallback
 
+	createDebugShape  func(shapeId ShapeId) any
+	destroyDebugShape func(userShape any)
+
+	// These hold the ids of what Draw already showed.
+	drawnBodies, drawnJoints, drawnContacts, drawnIslands bitSet
+
 	userData any
 
 	// generation grows when the slot is freed, so that an old id stops
@@ -241,6 +247,9 @@ func CreateWorld(def *WorldDef) WorldId {
 
 		splitIslandId: nullIndex,
 
+		createDebugShape:  def.CreateDebugShape,
+		destroyDebugShape: def.DestroyDebugShape,
+
 		gravity:                      def.Gravity,
 		hitEventThreshold:            def.HitEventThreshold,
 		restitutionThreshold:         def.RestitutionThreshold,
@@ -287,6 +296,9 @@ func (w *world) makeWorldId() WorldId {
 // the world stops being valid.
 func DestroyWorld(worldId WorldId) {
 	w := getWorldFromId(worldId).mustBeUnlocked()
+	for i := range w.shapes {
+		w.destroyUserShape(&w.shapes[i])
+	}
 	*w = world{generation: w.generation + 1}
 }
 

@@ -22,6 +22,9 @@
 // [CreateHeightFieldShape] puts it on a static body. [CreateCompound] joins many
 // parts in one shape, and [CreateBakedCompoundShape] puts it on a static body.
 //
+// To see a world, fill a [DebugDraw] with functions that draw a shape, a segment
+// or a text, and give it to [WorldId.Draw] after each step.
+//
 // The port is at its start. See PORTING.md for the order of the work.
 //
 // # Scalars

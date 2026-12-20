@@ -95,7 +95,7 @@ divergence keeps its number and gains a `Resolved` line.
 - Reason: the port owns its workers, and a callback that a Go closure can carry
   needs no context pointer.
 - Behaviour: `WorldDef` has no task callbacks. A callback takes no context. The
-  worker count lands with the executor, and the debug shapes with debug draw.
+  worker count lands with the executor.
   The padding of `b3SurfaceMaterial` does not cross.
 - Test: TestMathConformance in conformance_test.go
 
@@ -390,3 +390,24 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: the same compounds, queries and worlds, bit for bit, except for the
   belts of capsules and spheres and for what the pre-solve callback receives.
 - Test: TestMathConformance and TestCompoundBeltsMoveForward
+
+### D-026 Debug draw takes closures, and any of them can be nil
+
+- File: debug_draw.go, joint_draw.go and color.go (upstream `b3World_Draw` in
+  `physics_world.c`, `b3DrawJoint` in `joint.c` and the joint files)
+- Tier: T2
+- Reason: a Go closure carries its own state, so there is no context pointer. A
+  function that is nil draws nothing, where the reference needs all of them.
+  `DrawShape` also gets the id of the shape, and it works without
+  `CreateDebugShape`. The reference draws no shape then. `MaskBits` is a field
+  and not an argument. `DrawAABB` is `DrawBoundsFcn`, because `DrawBounds` is the
+  name of an option.
+
+  These parts do not cross. `DrawSphereFcn` and `DrawCapsuleFcn` wait for the
+  recording, which is their only caller. `b3GetGraphColor` has other colors than
+  the ones that the drawing uses. The lines of the wind exist only in a debug
+  build. In a text, the contact feature zero is `0X0` and an infinite force is
+  `+Inf`, where the reference has `0` and `inf`.
+- Behaviour: the same calls in the same order with the same values, bit for bit.
+- Test: TestMathConformance, TestDrawSkipsMissingFunctions and
+  TestDebugShapesAreDestroyed

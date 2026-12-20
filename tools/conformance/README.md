@@ -15,6 +15,7 @@ the repository:
 mkdir -p build/box3d
 git archive reference/box3d-804557e src include | tar -x -C build/box3d
 gcc -O2 -DNDEBUG -std=gnu17 -ffp-contract=off -fno-fast-math \
+  -D__USE_MINGW_ANSI_STDIO=1 \
   -I build/box3d/include -I build/box3d/src \
   tools/conformance/math.c build/box3d/src/*.c -lm -o build/math_trace
 ./build/math_trace > testdata/conformance/math.txt
@@ -22,6 +23,9 @@ gcc -O2 -DNDEBUG -std=gnu17 -ffp-contract=off -fno-fast-math \
 
 `-ffp-contract=off` matters. A fused multiply-add rounds once where the port
 rounds twice.
+
+`__USE_MINGW_ANSI_STDIO` matters only on Windows. Without it, the C library
+rounds a text such as `0.25` up to `0.3`, and Go writes `0.2`.
 
 ## Format
 
@@ -85,6 +89,10 @@ it every query. It writes the id of a material, because the port has other
 indices. `compoundSteps` is `meshSteps` with compounds on the static bodies. The
 spheres and the capsules have no tangent velocity there, and the pre-solve
 callback reads no point and no normal: see D-025.
+
+`drawSteps` is `meshSteps`, and `drawJoints` is `jointSteps`. Both also draw the
+world after each change, with options that change. They write the number of calls
+and a hash of what the functions receive, with each color and each text.
 
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.

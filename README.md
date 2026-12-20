@@ -35,6 +35,7 @@ to pure Go. It needs no cgo and has no dependencies.
 | Triangle meshes: build, contacts, queries and a material for each triangle | Done |
 | Height fields for terrain, with holes and a material for each cell | Done |
 | Compound shapes: one static shape with thousands of parts | Done |
+| Debug draw: shapes, joints, contacts, forces and islands | Done |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
 

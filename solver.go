@@ -170,6 +170,7 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		// That motion counts less for sleep than a velocity.
 		const positionSleepFactor float32 = 0.5
 		sleepVelocity := MaxFloat(maxVelocity, float32(positionSleepFactor*context.invDt*maxDeltaPosition))
+		b.sleepVelocity = sleepVelocity
 
 		state.deltaPosition = Vec3{}
 		state.deltaRotation = QuatIdentity()

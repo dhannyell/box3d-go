@@ -151,6 +151,10 @@ func (id TireJointId) GetBrakeForce() float32 {
 func (id TireJointId) GetSuspensionLength() float32 {
 	d := readPart[tireJoint](id.JointId)
 	w, j := readJoint(id.JointId)
+	return d.suspensionLength(j, w)
+}
+
+func (d *tireJoint) suspensionLength(j *joint, w *world) float32 {
 	rotationA, rotationB, offset := w.jointPose(j)
 	normal := RotateVector(rotationA, d.localNormal)
 	quatB := MulQuat(rotationB, j.localFrameB.Q)
