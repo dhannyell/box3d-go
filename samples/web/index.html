@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>box3d-go samples</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #181b21; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #message {
+    position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+    color: #dde; font: 16px system-ui, sans-serif; text-align: center;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="message">Loading…</div>
+<script src="wasm_exec.js"></script>
+<script>
+  const message = document.getElementById("message");
+  function showError(text) {
+    message.textContent = text;
+    document.getElementById("canvas").style.display = "none";
+  }
+  async function start() {
+    if (!navigator.gpu) throw new Error("This page needs a browser with WebGPU.");
+    const go = new Go();
+    const result = await WebAssembly.instantiateStreaming(fetch("app.wasm"), go.importObject);
+    // The WebGPU module reads the memory of the program through this name.
+    window.wasm = result;
+    message.textContent = "";
+    await go.run(result.instance);
+  }
+  start().catch((error) => showError(error.message));
+</script>
+</body>
+</html>
