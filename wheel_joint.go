@@ -444,7 +444,7 @@ func (d *wheelJoint) solve(j *joint, step jointStep) {
 		// The upper limit pushes back, so the signs change.
 		bias, soft = j.limit(d.upperSuspensionLimit-translation, step)
 		impulse = soft.impulse(d.suspensionMass, j.speedBack(&x), bias, d.upperSuspensionImpulse)
-		j.applyAlong(&x, -addPushOnly(&d.upperSuspensionImpulse, impulse))
+		j.applyBack(&x, addPushOnly(&d.upperSuspensionImpulse, impulse))
 	}
 
 	soft := j.tuning(step.useBias)
@@ -472,6 +472,23 @@ func (j *joint) speedBack(x *sliderAxis) float32 {
 	return x.axis.Dot(j.bodyA.v.Sub(j.bodyB.v)) + x.sA.Dot(j.bodyA.w) - x.sB.Dot(j.bodyB.w)
 }
 
+// applyBack is applyAlong with the opposite impulse. To negate the impulse is
+// not the same, because it can change the sign of a velocity of zero.
+func (j *joint) applyBack(x *sliderAxis, impulse float32) {
+	a, b := &j.bodyA, &j.bodyB
+	linear := x.axis.Mul(impulse)
+	a.v = MulAdd(a.v, a.invMass, linear)
+	b.v = MulSub(b.v, b.invMass, linear)
+	a.w = a.w.Add(MulMV(a.invI, x.sA.Mul(impulse)))
+	b.w = b.w.Sub(MulMV(b.invI, x.sB.Mul(impulse)))
+}
+
+// applyAngularBack is applyAngular with the opposite impulse: see applyBack.
+func (j *joint) applyAngularBack(impulse Vec3) {
+	j.bodyA.w = j.bodyA.w.Add(MulMV(j.bodyA.invI, impulse))
+	j.bodyB.w = j.bodyB.w.Sub(MulMV(j.bodyB.invI, impulse))
+}
+
 // solveSteering solves the spring and the limits of the steering.
 func (d *wheelJoint) solveSteering(j *joint, step jointStep, s steering) {
 	angle := s.angle()
@@ -492,7 +509,7 @@ func (d *wheelJoint) solveSteering(j *joint, step jointStep, s steering) {
 		// The upper limit pushes back, so the signs change.
 		bias, soft = j.limit(d.upperSteeringLimit-angle, step)
 		impulse = soft.impulse(d.steeringMass, -speed(), bias, d.upperSteeringImpulse)
-		j.applyAngular(s.axis.Mul(-addPushOnly(&d.upperSteeringImpulse, impulse)))
+		j.applyAngularBack(s.axis.Mul(addPushOnly(&d.upperSteeringImpulse, impulse)))
 	}
 }
 
