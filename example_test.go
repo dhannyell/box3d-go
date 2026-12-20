@@ -664,3 +664,52 @@ func ExampleCreateMesh() {
 	fmt.Printf("hit %t at a height of %.1f m\n", hit.Hit, hit.Point.Y)
 	// Output: hit true at a height of 1.0 m
 }
+
+// Use a mesh as the ground of a level. Each triangle has a material, and the
+// events tell which one a body hits.
+func ExampleCreateMeshShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	// The left square is grass, and the right one is stone.
+	const grass, stone = 1, 2
+	mesh, err := b3.CreateMesh(&b3.MeshDef{
+		Vertices: []b3.Vec3{
+			{X: -4, Z: -2}, {X: -4, Z: 2}, {X: 0, Z: 2}, {X: 0, Z: -2},
+			{X: 4, Z: 2}, {X: 4, Z: -2},
+		},
+		Indices:         []int32{0, 1, 2, 2, 3, 0, 3, 2, 4, 4, 5, 3},
+		MaterialIndices: []uint8{0, 0, 1, 1},
+		IdentifyEdges:   true,
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	groundDef := b3.DefaultBodyDef()
+	meshDef := b3.DefaultShapeDef()
+	meshDef.Materials = []b3.SurfaceMaterial{b3.DefaultSurfaceMaterial(), b3.DefaultSurfaceMaterial()}
+	meshDef.Materials[0].UserMaterialId = grass
+	meshDef.Materials[1].UserMaterialId = stone
+	b3.CreateMeshShape(b3.CreateBody(world, &groundDef), &meshDef, mesh, b3.Vec3{X: 1, Y: 1, Z: 1})
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.Position = b3.Vec3{X: 2, Y: 3}
+	ball := b3.CreateBody(world, &ballDef)
+	ballShapeDef := b3.DefaultShapeDef()
+	ballShapeDef.EnableHitEvents = true
+	b3.CreateSphereShape(ball, &ballShapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+		for _, hit := range world.GetContactEvents().HitEvents {
+			fmt.Printf("the ball hits stone: %t\n", hit.UserMaterialIdA == stone)
+		}
+	}
+	fmt.Printf("the ball rests at a height of %.1f m\n", ball.GetPosition().Y)
+	// Output:
+	// the ball hits stone: true
+	// the ball rests at a height of 0.5 m
+}

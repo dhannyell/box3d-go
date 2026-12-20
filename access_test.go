@@ -60,6 +60,9 @@ func flatAccess(worldId WorldId, id BodyId, point Vec3) []float32 {
 			hashValues(shapeHash, shapeId.GetSphere())
 		case CapsuleShape:
 			hashValues(shapeHash, shapeId.GetCapsule())
+		case MeshShape:
+			mesh := shapeId.GetMesh()
+			hashValues(shapeHash, mesh.Scale, int32(len(mesh.Data.Triangles())))
 		default:
 			hashValues(shapeHash, shapeId.GetHull().points)
 		}
@@ -228,7 +231,13 @@ func pushWithFluid(id ShapeId, pick int, wake bool) {
 
 // traceSurfaceSteps changes every setting of the world, the bodies and the
 // shapes between the steps, with joints and sensors.
-func traceSurfaceSteps(a *traceArgs) []float32 {
+func traceSurfaceSteps(a *traceArgs) []float32 { return a.surfaceSteps(false) }
+
+// traceMeshSteps does the same with meshes on the static and the kinematic
+// bodies, and asks queries.
+func traceMeshSteps(a *traceArgs) []float32 { return a.surfaceSteps(true) }
+
+func (a *traceArgs) surfaceSteps(meshes bool) []float32 {
 	settings := int(a.f())
 	worldDef := DefaultWorldDef()
 	worldId := CreateWorld(&worldDef)
@@ -249,12 +258,24 @@ func traceSurfaceSteps(a *traceArgs) []float32 {
 			def.IsEnabled = part%13 != 0
 			def.IsAwake = part%5 != 0
 			def.IsBullet = part%6 == 0
-			def.LinearVelocity = pickVelocity(part / 11).Mul(5)
+			speed := float32(5)
+			if meshes && part%3 == 0 {
+				speed = 90
+			}
+			def.LinearVelocity = pickVelocity(part / 11).Mul(speed)
 			if len(bodies) == 0 {
 				def.Position.Y = -4
 				shapeDef := DefaultShapeDef()
 				bodies = append(bodies, CreateBody(worldId, &def))
-				CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
+				if meshes {
+					// Many meshes in one place need more colors than there are.
+					createWorldMesh(bodies[0], settings)
+					for j := 1; j < 30 && settings%5 == 0; j++ {
+						createWorldMesh(bodies[0], settings+96*j)
+					}
+				} else {
+					CreateHullShape(bodies[0], &shapeDef, MakeBoxHull(8, 1, 8))
+				}
 				continue
 			}
 			switch pick % 7 {
@@ -267,9 +288,12 @@ func traceSurfaceSteps(a *traceArgs) []float32 {
 			def.Position = pickPlace(pick/7, 0.7)
 			def.Rotation = pickRotation(part / 7)
 			body := CreateBody(worldId, &def)
-			if part%4 == 0 {
+			switch {
+			case meshes && def.Type != DynamicBody:
+				createWorldMesh(body, part/4)
+			case part%4 == 0:
 				createSensorShape(body, part/4)
-			} else {
+			default:
 				createSolverShape(body, part/4, 0.7, true)
 			}
 			bodies = append(bodies, body)
@@ -358,14 +382,26 @@ func traceSurfaceSteps(a *traceArgs) []float32 {
 				target.SetFixedRotation(true)
 			}
 			target.SetTargetTransform(transform, timeStep, part%2 != 0)
+		case kind > 25:
+			out = append(out, askMeshes(worldId, target, part)...)
+		case kind == 20 && len(shapeIds) < 16 && meshes && target.GetType() != DynamicBody:
+			createWorldMesh(target, part)
 		case kind == 20 && len(shapeIds) < 16:
 			createSolverShape(target, part, 0.8, true)
+		case len(shapeIds) > 0 && kind < 23 && meshes && part%4 != 0 && target.GetType() != DynamicBody:
+			shapeId.SetMesh(pickMesh(part / 4))
 		case len(shapeIds) > 0 && kind < 23:
 			changeTraceGeometry(shapeId, part)
 			if part%2 != 0 {
 				target.ApplyMassFromShapes()
 			}
 		case len(shapeIds) > 0:
+			if count := shapeId.GetMeshMaterialCount(); meshes && part/10%2 != 0 && count > 0 {
+				material := shapeId.GetMeshSurfaceMaterial(part / 20 % count)
+				material.Friction = pickNumber(part, 100, 4, 0, 0.4)
+				material.Restitution = pickNumber(part, 400, 3, 0, 0.4)
+				shapeId.SetMeshMaterial(material, part/20%count)
+			}
 			changeTraceShape(shapeId, part%10, part/10)
 		}
 		out = append(out, flatAccess(worldId, target, pickPlace(part, 0.3))...)

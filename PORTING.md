@@ -240,7 +240,7 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   and the material. Debug draw lands with the functions that use it.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. These parts wait:
-  - the mesh, height field and compound shapes, at `shapes2`;
+  - the height field and compound shapes, at `shapes2`;
   - the names of the bodies and the shapes in a cache, at order 42.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
   their inertia and their boxes. `stepIndex` waits for its first reader.
@@ -248,22 +248,21 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 24: `b3GetBestAxis` has no reader in the reference, so it does not
   cross.
 - Order 25: `b3BuildTriangleAndCapsuleFaceContact` and
-  `b3BuildTriangleAndHullFaceContact` are for the mesh contacts, which snap a
-  normal to the triangle. They land there, on top of the methods that clip
-  against the triangle. So do the triangle index and the flags of a point.
+  `b3BuildTriangleAndHullFaceContact` snap a normal to the triangle. The `snap`
+  method of `mesh_contact.go` does it with the methods that clip against the
+  triangle.
 - Order 26: the collide stage of `physics_world.c` is in `collide.go`. These
   parts wait:
-  - the compound, mesh and height field shapes, at `shapes2`, and with them the
-    child index, the flip of a manifold and the limit of eight manifolds;
+  - the compound and height field shapes, at `shapes2`, and with them the child
+    index and the flip of a manifold;
   - the counters of the separating axis test.
 
 - Order 28: `solver.go` runs the stages one after the other, on one worker. The
   blocks wait for the executor.
-- Order 29: one family of wide functions serves the convex contacts, and takes a
-  list of manifolds for the mesh contacts. The groups of the mesh contacts land
-  at `shapes2`; see D-016.
-- Orders 30 and 31: a color has one list of contacts. The second list, for
-  the mesh contacts, lands at `shapes2`. The validation is a test helper.
+- Order 29: one family of wide functions serves the convex contacts and the mesh
+  contacts, with a list of manifolds; see D-016.
+- Orders 30 and 31: a color has one list for the convex contacts and one for the
+  mesh contacts. The validation is a test helper.
 - Order 32: the union of two sets waits for the executor.
 - Order 33: the byte count, the files and the validation of a tree do not
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
@@ -278,23 +277,18 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   change with enable and disable in `body_type.go`. The wind and the buoyancy
   are in `fluid.go`, with the submerged volumes of orders 10 and 11. The queries
   are in `query.go`, and the explosion is in `explosion.go`. These parts wait:
-  - the mesh, height field and compound shapes of the queries, at `shapes2`;
+  - the height field and compound shapes of the queries, at `shapes2`;
   - the four queries of only the static tree, which the reference lets another
     thread call during a step. They wait for the executor;
   - the recording of a query;
   - the profile of a step, the counters of the workers, and the worker count,
     which wait for the executor;
   - the functions that write a world or a shape to a file.
-- Order 40: the mesh, height field and compound sensors wait for `shapes2`, and
+- Order 40: the height field and compound sensors wait for `shapes2`, and
   the split between workers for the executor; see D-020.
 - `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
-  `mesh_query.go`. These parts wait:
-  - the mesh contacts, which read the normals of the neighbors and the vertex
-    rings;
-  - the mesh on a body, with the queries, the sensors and the mover of a world.
-    It lands with the mesh contacts;
-  - the height field and the compound shape.
-
+  `mesh_query.go`. The mesh contacts are in `mesh_contact.go` and
+  `mesh_cull.go`; see D-023. The height field and the compound shape wait.
   `b3IsValidMesh` does not cross: it checks a mesh that comes from a file.
 
 Every function of these files that computes a value matches the C reference bit
@@ -303,8 +297,8 @@ for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
 The whole of `distance.c` landed at order 22, with the shape cast and the time
 of impact of order 38. The contact manifolds need its simplex solver, and the
 file has no other dependency. The rest of order 38, the continuous stage, is in
-`continuous.go`. `usedFallback` of `b3TOIOutput` lands with the mesh shapes, the
-only ones that set it.
+`continuous.go`. `usedFallback` of `b3TOIOutput` does not cross: the engine only
+counts it for its profile.
 
 The broad phase, the islands and the graph landed before the solver, because no
 contact touches without them. Orders 36 and 37, the joints, have landed.
@@ -331,7 +325,7 @@ for a stage that has no order yet.
 | `src/capsule.c` | `capsule.go` | T0 | foundation | 11 | Its inertia is a cylinder plus a sphere; see `b3CylinderInertia`. |
 | `include/box3d/types.h`, `src/types.c` | `types.go` | T1 | foundation | 12 | Definition structs and their defaults. 3420 lines upstream, the largest public header. |
 | `src/body.h`, `src/body.c` | `body.go` | T0/T2 | foundation | 13 | `body`, `bodySim`, `bodyState`, unexported. Layout preserved. Holds the world inverse inertia update, `R·I·Rᵀ`, and the Steiner term. The motion locks left the body; see finding 8. |
-| `src/shape.h`, `src/shape.c` | `shape.go` | T0/T2 | foundation | 14 | Shape storage and the mass, AABB, centroid and extent dispatchers. The mesh, height field and compound branches land with `shapes2`. The buoyancy force for convex shapes lands with the public surface. |
+| `src/shape.h`, `src/shape.c` | `shape.go` | T0/T2 | foundation | 14 | Shape storage and the mass, AABB, centroid and extent dispatchers. The height field and compound branches land with `shapes2`. The buoyancy force for convex shapes lands with the public surface. |
 | `src/solver_set.h`, `src/solver_set.c` | `solver_set.go` | T0 | foundation | 15 | Static, awake, disabled and sleeping sets; body transfer, wake, sleep and set merge. |
 | `src/physics_world.h`, `src/physics_world.c` | `world.go` | T0/T2 | foundation | 16 | 4737 lines, split across stages. The foundation takes the registry, creation, destruction and the validity checks. |
 | `src/container.h` | `array.go` | T2 | foundation | 17 | The macro-generated array template becomes a Go slice; `removeSwap` keeps the swap-remove contract. Capacity follows the Go runtime and never enters a result. |
@@ -361,7 +355,7 @@ for a stage that has no order yet.
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |
 | `src/name_cache.h`, `src/name_cache.c` | `name_cache.go` | T0/T2 | surface | 42 | An id-to-name map for debugging. A Go map replaces `verstable`; see finding 4. |
 | `src/mesh.c` | `mesh.go`, `mesh_edges.go`, `mesh_query.go` | T3 | shapes2 | — | 3455 lines. The tree of boxes, the welding, the angles of the edges, the vertex rings and the queries. See D-022. |
-| `src/mesh_contact.c` | `mesh_contact.go` | T3 | shapes2 | — | 2133 lines. The mesh narrowphase, with point culling and cluster reduction. Depends on `mesh.go` and `triangle_manifold.go`. |
+| `src/mesh_contact.c` | `mesh_contact.go`, `mesh_cull.go` | T3 | shapes2 | — | 2133 lines. The mesh narrowphase, with point culling and cluster reduction. Depends on `mesh.go` and `triangle_manifold.go`. See D-023. |
 | `src/height_field.c` | `height_field.go` | T3 | shapes2 | — | 1836 lines. Depends on `triangle_manifold.go`. |
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. Depends on every other shape type. |
 | `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go` | T3 | recording | — | 1932 lines. Its state hash lands early at order 21; the command log waits until the public surface is stable, because it records that surface call by call. |

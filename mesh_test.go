@@ -133,6 +133,121 @@ func traceQueryMesh(a *traceArgs) []float32 {
 	return out
 }
 
+// traceCollideMesh collides one mesh with a sphere or a hull.
+func traceCollideMesh(a *traceArgs) []float32 {
+	scale, options, capacity := a.v3(), int(a.f()), int(a.f())
+	var other shape
+	if options&1 != 0 {
+		other = shape{shapeType: SphereShape, sphere: *a.sphere()}
+	} else {
+		other = shape{shapeType: HullShape, hull: a.convex()}
+	}
+	transform := a.transform()
+	var data *MeshData
+	if options&8 != 0 {
+		data, _ = CreateWaveMesh(24, 24, 0.1, float32(0.02*float32(options/16%3)), 0.2, 0.3)
+	} else {
+		data = a.mesh()
+	}
+	if data == nil {
+		return []float32{0}
+	}
+	manifolds := collideMesh(&Mesh{Data: data, Scale: scale}, &other, transform, options&2 != 0, options&4 != 0, capacity)
+	out := flat(len(manifolds))
+	for i := range manifolds {
+		m := &manifolds[i]
+		out = append(out, flat(m.Normal, m.PointCount)...)
+		for _, p := range m.Points[:m.PointCount] {
+			out = append(out, flat(p.AnchorA, p.AnchorB, p.Separation, uint64(p.FeatureId), p.TriangleIndex,
+				int(p.TriangleFeature), int(p.MeshFlags))...)
+		}
+	}
+	return out
+}
+
+// pickMesh returns one of the ready meshes and a scale.
+func pickMesh(pick int) (*MeshData, Vec3) {
+	scale := Vec3{X: 1, Y: 0.5 + float32(0.5*float32(pick/7%3)), Z: 1}
+	if pick/5%4 == 0 {
+		scale.X = -1
+	}
+	if pick/11%3 == 0 {
+		scale.Z = 1.5
+	}
+	size := 1 + float32(0.2*float32(pick/3%3))
+	args := traceArgs{in: []float32{float32(pick % 6), float32(pick / 6), size, 0.4, 0.6, 0, 0, 0}}
+	return args.mesh(), scale
+}
+
+func createWorldMesh(body BodyId, pick int) {
+	materials := make([]SurfaceMaterial, 4)
+	for i := range materials {
+		material := DefaultSurfaceMaterial()
+		material.Friction = float32(0.3 * float32((pick+i)%4))
+		if (pick+i)%3 == 0 {
+			material.Restitution = 0.5
+		}
+		if (pick+i)%5 == 0 {
+			material.RollingResistance = 0.1
+		}
+		if (pick+i)%6 == 0 {
+			material.TangentVelocity = Vec3{X: 2, Z: 1}
+		}
+		material.UserMaterialId = uint64(10 + (pick+i)%80)
+		materials[i] = material
+	}
+	def := DefaultShapeDef()
+	if pick%3 != 0 {
+		def.Materials = materials[:1+pick/3%4]
+	}
+	def.BaseMaterial = materials[1]
+	def.IsSensor = pick%7 == 0
+	def.EnableSensorEvents = pick%2 == 0
+	def.EnableContactEvents = pick%5 != 0
+	def.EnableHitEvents = pick%4 == 0
+	def.EnablePreSolveEvents = pick%7 == 0
+	mesh, scale := pickMesh(pick / 16)
+	CreateMeshShape(body, &def, mesh, scale)
+}
+
+// askMeshes asks the world, a body and its shapes every query that a mesh
+// answers.
+func askMeshes(worldId WorldId, target BodyId, pick int) []float32 {
+	log := queryLog{digest: fnv.New64a(), mode: pick % 5}
+	filter := DefaultQueryFilter()
+	origin, translation := pickPlace(pick/5, 0.9), pickPlace(pick/1225, 2.3)
+	proxy := ShapeProxy{Points: MakeBoxHull(0.5, 0.3, 0.4).Points()}
+	if pick%3 == 0 {
+		proxy.Points = proxy.Points[:1]
+	}
+	if pick%2 != 0 {
+		proxy.Radius = 0.2
+	}
+	mover := Capsule{Center1: Vec3{Y: -0.4}, Center2: Vec3{X: 0.1, Y: 0.4}, Radius: 0.3}
+	pose, end := target.GetTransform(), origin.Add(translation)
+
+	worldId.OverlapAABB(AABB{LowerBound: Min(origin, end), UpperBound: Max(origin, end)}, filter, log.overlap)
+	worldId.OverlapShape(origin, &proxy, filter, log.overlap)
+	worldId.CastRay(origin, translation, filter, log.cast)
+	closest := worldId.CastRayClosest(origin, translation, filter)
+	log.hit(closest.CastHit, closest.ChildIndex)
+	worldId.CastShape(origin, &proxy, translation, filter, log.cast)
+	// The reference can only stop between two shapes, not between two planes.
+	log.mode = 0
+	worldId.CollideMover(origin, &mover, filter, log.plane)
+	out := flat(worldId.CastMover(origin, &mover, translation, filter, nil))
+
+	towards := MulAdd(pose.P.Sub(origin), 0.2, translation)
+	out = append(out, flatBodyCast(target.CastRay(origin, towards, filter, 1, pose))...)
+	out = append(out, flatBodyCast(target.CastShape(origin, &proxy, towards, filter, 1, pick%2 == 0, pose))...)
+	out = append(out, flat(target.OverlapShape(origin, &proxy, filter, pose))...)
+	for _, shapeId := range target.GetShapes() {
+		output := shapeId.RayCast(origin, towards)
+		hashValues(log.digest, output.Point, output.Normal, output.Fraction)
+	}
+	return append(out, flat(log.count, log.digest.Sum64())...)
+}
+
 func TestCreateMeshReportsInvalidDefinitions(t *testing.T) {
 	nan := float32(math.NaN())
 	square := []Vec3{{}, {X: 1}, {X: 1, Z: 1}, {Z: 1}}
@@ -189,4 +304,71 @@ func TestMeshQueriesDoNotAllocate(t *testing.T) {
 	if n := testing.AllocsPerRun(10, queries); n != 0 || hits < 33 {
 		t.Errorf("the queries allocate %v times and hit %d times, want 0 and at least 33", n, hits)
 	}
+}
+
+// The edges between the triangles of a flat floor must not add contact points
+// or tilt the normal.
+func TestFlatMeshActsAsOnePlane(t *testing.T) {
+	data, err := CreateGridMesh(8, 8, 0.5, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh := &Mesh{Data: data, Scale: Vec3{X: 1, Y: 1, Z: 1}}
+	pose := Transform{P: Vec3{X: 0.1, Y: 0.499, Z: 0.1}, Q: QuatIdentity()}
+	up := Vec3AxisY()
+
+	manifolds := CollideMeshAndHull(mesh, MakeCubeHull(0.5), pose, true, true)
+	if len(manifolds) != 1 || manifolds[0].Normal != up || manifolds[0].PointCount != 4 {
+		t.Errorf("a box on a flat floor has the manifolds %v, want one with the normal up and four points", manifolds)
+	}
+	manifolds = CollideMeshAndSphere(mesh, &Sphere{Radius: 0.5}, pose, true, true)
+	if len(manifolds) != 1 || manifolds[0].Normal != up || manifolds[0].PointCount != 1 {
+		t.Errorf("a ball on a flat floor has the manifolds %v, want one with the normal up and one point", manifolds)
+	}
+}
+
+func TestMeshContactsDoNotAllocate(t *testing.T) {
+	worldId := createTestWorld(t)
+	mesh, err := CreateWaveMesh(20, 20, 0.5, 0.1, 0.3, 0.2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groundDef, bodyDef, shapeDef := DefaultBodyDef(), DefaultBodyDef(), DefaultShapeDef()
+	ground := CreateBody(worldId, &groundDef)
+	CreateMeshShape(ground, &shapeDef, mesh, Vec3{X: 1, Y: 1, Z: 1})
+	bodyDef.Type = DynamicBody
+	bodyDef.EnableSleep = false
+	shapeDef.BaseMaterial.TangentVelocity = Vec3{X: 1}
+	for i := range 3 {
+		bodyDef.Position = Vec3{X: 2 * float32(i-1), Y: 1}
+		body := CreateBody(worldId, &bodyDef)
+		CreateHullShape(body, &shapeDef, MakeCubeHull(0.5))
+	}
+	for range 120 {
+		worldId.Step(1.0/60, 4)
+	}
+	if len(ground.GetContactData()) != 3 {
+		t.Fatal("the boxes do not touch the ground")
+	}
+	if n := testing.AllocsPerRun(60, func() { worldId.Step(1.0/60, 4) }); n != 0 {
+		t.Errorf("a step with mesh contacts allocates %v times, want 0", n)
+	}
+}
+
+func TestInvalidMeshShapesPanic(t *testing.T) {
+	mesh, err := CreateBoxMesh(Vec3{}, Vec3{X: 1, Y: 1, Z: 1}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	body := CreateBody(createTestWorld(t), &bodyDef)
+	shapeDef.Materials = []SurfaceMaterial{DefaultSurfaceMaterial()}
+	shapeId := CreateMeshShape(body, &shapeDef, mesh, Vec3{X: 1, Y: 1, Z: 1})
+	nan := Vec3{X: float32(math.NaN())}
+
+	expectPanic(t, "a shape without a mesh", func() { CreateMeshShape(body, &shapeDef, nil, Vec3{X: 1, Y: 1, Z: 1}) })
+	expectPanic(t, "a scale that is not a number", func() { shapeId.SetMesh(mesh, nan) })
+	expectPanic(t, "a material that the shape does not have", func() { shapeId.GetMeshSurfaceMaterial(1) })
+	expectPanic(t, "a friction below zero", func() { shapeId.SetMeshMaterial(SurfaceMaterial{Friction: -1}, 0) })
+	expectPanic(t, "the closest point of a mesh", func() { shapeId.GetClosestPoint(Vec3{}) })
 }

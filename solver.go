@@ -1,6 +1,9 @@
 package b3
 
-import "math/bits"
+import (
+	"math/bits"
+	"slices"
+)
 
 // gyroscopicIterations is the number of Newton steps of the gyroscopic torque.
 const gyroscopicIterations = 1
@@ -282,10 +285,14 @@ func resizeScratch[T any](s []T, count int) []T {
 func (w *world) allocateConstraints() {
 	groupCount, manifoldCount := 0, 0
 	for i := range w.constraintGraph[:overflowIndex] {
-		contacts := w.constraintGraph[i].contacts
-		for j := 0; j < len(contacts); j += laneCount {
+		color := &w.constraintGraph[i]
+		color.meshOrder = append(color.meshOrder[:0], color.meshContacts...)
+		slices.SortStableFunc(color.meshOrder, func(a, b int) int {
+			return len(w.contacts[b].manifolds) - len(w.contacts[a].manifolds)
+		})
+		for j := range color.groupCount() {
 			groupCount++
-			manifoldCount += w.maxManifoldCount(contacts[j:])
+			manifoldCount += w.maxManifoldCount(color.group(j))
 		}
 	}
 	w.wideConstraints = resizeScratch(w.wideConstraints, groupCount)
@@ -294,10 +301,10 @@ func (w *world) allocateConstraints() {
 	constraints, manifolds := w.wideConstraints, w.wideManifolds
 	for i := range w.constraintGraph[:overflowIndex] {
 		color := &w.constraintGraph[i]
-		groupCount = (len(color.contacts) + laneCount - 1) / laneCount
+		groupCount = color.groupCount()
 		color.constraints, constraints = constraints[:groupCount], constraints[groupCount:]
 		for j := range color.constraints {
-			count := w.maxManifoldCount(color.contacts[laneCount*j:])
+			count := w.maxManifoldCount(color.group(j))
 			color.constraints[j].manifolds, manifolds = manifolds[:count], manifolds[count:]
 		}
 	}
@@ -316,11 +323,26 @@ func (w *world) allocateConstraints() {
 	}
 }
 
-// maxManifoldCount returns the longest list of manifolds of the first contacts
-// that fill the lanes.
+// groupCount returns how many groups of contacts the wide solver has.
+func (color *graphColor) groupCount() int {
+	return (len(color.contacts)+laneCount-1)/laneCount + (len(color.meshOrder)+laneCount-1)/laneCount
+}
+
+// group returns the contacts of one group. The contacts of a mesh come last.
+func (color *graphColor) group(index int) []int {
+	contactIds := color.contacts
+	if convexCount := (len(contactIds) + laneCount - 1) / laneCount; index >= convexCount {
+		contactIds = color.meshOrder
+		index -= convexCount
+	}
+	contactIds = contactIds[laneCount*index:]
+	return contactIds[:min(len(contactIds), laneCount)]
+}
+
+// maxManifoldCount returns the longest list of manifolds of some contacts.
 func (w *world) maxManifoldCount(contactIds []int) int {
 	count := 0
-	for _, contactId := range contactIds[:min(len(contactIds), laneCount)] {
+	for _, contactId := range contactIds {
 		count = max(count, len(w.contacts[contactId].manifolds))
 	}
 	return count
@@ -437,9 +459,9 @@ func (w *world) reportHits() {
 				ShapeIdB:        w.makeShapeId(shapeB),
 				ContactId:       w.makeContactId(c),
 				ApproachSpeed:   w.hitEventThreshold,
-				UserMaterialIdA: shapeA.firstMaterial().UserMaterialId,
 				UserMaterialIdB: shapeB.firstMaterial().UserMaterialId,
 			}
+			triangleIndex := nullIndex
 			for j := range c.manifolds {
 				manifold := &c.manifolds[j]
 				for k := range manifold.PointCount {
@@ -447,9 +469,11 @@ func (w *world) reportHits() {
 						event.ApproachSpeed = -p.NormalVelocity
 						event.Point = center.Add(Lerp(p.AnchorA, p.AnchorB, 0.5))
 						event.Normal = manifold.Normal
+						triangleIndex = p.TriangleIndex
 					}
 				}
 			}
+			event.UserMaterialIdA = shapeA.triangleMaterial(triangleIndex).UserMaterialId
 			if bodyA.setIndex == awakeSet {
 				velocity := &w.hitVelocities[bodyA.localIndex]
 				event.LinearVelocityA, event.AngularVelocityA = velocity.linear, velocity.angular

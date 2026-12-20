@@ -57,11 +57,12 @@ type shape struct {
 	generation uint16
 	flags      shapeFlags
 
-	// shapeType selects one of these. A hull does not change, so many shapes
-	// can share one.
+	// shapeType selects one of these. A hull and the data of a mesh do not
+	// change, so many shapes can share them.
 	capsule Capsule
 	sphere  Sphere
 	hull    *HullData
+	mesh    Mesh
 }
 
 func (w *world) shapeFromId(id ShapeId) *shape {
@@ -85,6 +86,8 @@ func (w *world) makeShapeId(s *shape) ShapeId {
 func (s *shape) computeMargin() float32 {
 	var margin float32
 	switch s.shapeType {
+	case MeshShape:
+		return MaxAABBMargin
 	case SphereShape:
 		margin = s.sphere.Radius
 	case CapsuleShape:
@@ -291,6 +294,49 @@ func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 	}
 }
 
+// CreateMeshShape adds a triangle mesh to a body, for example the ground of a
+// level. See [CreateMesh]. The scale can differ for each axis, and a negative
+// one mirrors the mesh. A component close to zero becomes [MinScale]. Many
+// shapes can share one mesh. Start the definition from [DefaultShapeDef].
+//
+// The triangles collide on one side only, and they have no volume. So a mesh
+// has no mass, and two meshes do not collide. Use it on a static or a kinematic
+// body.
+//
+// The Materials of the definition are for the material indices of the mesh. An
+// index without a material takes the last one.
+func CreateMeshShape(bodyId BodyId, def *ShapeDef, mesh *MeshData, scale Vec3) ShapeId {
+	checkMesh(mesh, scale, "CreateMeshShape")
+	return createShape(bodyId, def, shape{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
+}
+
+func checkMesh(mesh *MeshData, scale Vec3, name string) {
+	if mesh == nil || len(mesh.triangles) == 0 {
+		panic("box3d: " + name + " needs a mesh")
+	}
+	if !IsValidVec3(scale) {
+		panic("box3d: " + name + " needs a valid scale")
+	}
+}
+
+// triangleMaterial returns the material of a triangle of a mesh. A convex shape
+// has no triangle and uses its first material.
+func (s *shape) triangleMaterial(triangleIndex int) *SurfaceMaterial {
+	if s.shapeType != MeshShape || len(s.mesh.Data.materialIndices) == 0 {
+		return s.firstMaterial()
+	}
+	return s.meshMaterial(int(s.mesh.Data.materialIndices[triangleIndex]))
+}
+
+// meshMaterial returns a material by its index. An index that is too large
+// takes the last one.
+func (s *shape) meshMaterial(index int) *SurfaceMaterial {
+	if len(s.materials) == 0 {
+		return &s.material
+	}
+	return &s.materials[min(index, len(s.materials)-1)]
+}
+
 // firstMaterial is the only material of a convex shape.
 func (s *shape) firstMaterial() *SurfaceMaterial {
 	if len(s.materials) > 0 {
@@ -327,9 +373,28 @@ func (s *shape) computeAABB(transform Transform) AABB {
 		return ComputeHullAABB(s.hull, transform)
 	case SphereShape:
 		return ComputeSphereAABB(&s.sphere, transform)
+	case MeshShape:
+		return ComputeMeshAABB(&s.mesh, transform)
 	default:
 		return AABB{LowerBound: transform.P, UpperBound: transform.P}
 	}
+}
+
+// computeSweptAABB returns a box around a convex shape at two poses.
+func (s *shape) computeSweptAABB(start, end Transform) AABB {
+	switch s.shapeType {
+	case CapsuleShape:
+		return computeSweptCapsuleAABB(&s.capsule, start, end)
+	case SphereShape:
+		return computeSweptSphereAABB(&s.sphere, start, end)
+	default:
+		return computeSweptHullAABB(s.hull, start, end)
+	}
+}
+
+// isConvex reports whether the distance functions can use the shape.
+func (s *shape) isConvex() bool {
+	return s.shapeType == SphereShape || s.shapeType == CapsuleShape || s.shapeType == HullShape
 }
 
 func (s *shape) computeFatAABB(transform WorldTransform, extra float32) AABB {
@@ -344,13 +409,15 @@ func (s *shape) centroid() Vec3 {
 		return s.sphere.Center
 	case HullShape:
 		return s.hull.center
+	case MeshShape:
+		return AABBCenter(ComputeMeshAABB(&s.mesh, TransformIdentity()))
 	default:
 		return Vec3{}
 	}
 }
 
-// proxy returns the shape for the distance functions. A sphere and a capsule
-// keep their points in the buffer.
+// proxy returns a convex shape for the distance functions. A sphere and a
+// capsule keep their points in the buffer.
 func (s *shape) proxy(buffer *[2]Vec3) ShapeProxy {
 	switch s.shapeType {
 	case CapsuleShape:
@@ -377,6 +444,8 @@ func (s *shape) rayCast(transform Transform, input *RayCastInput) CastOutput {
 		output = RayCastCapsule(&s.capsule, &local)
 	case SphereShape:
 		output = RayCastSphere(&s.sphere, &local)
+	case MeshShape:
+		output = RayCastMesh(&s.mesh, &local)
 	default:
 		output = RayCastHull(s.hull, &local)
 	}
@@ -395,8 +464,13 @@ func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput
 	local.Proxy.Points = points[:len(input.Proxy.Points)]
 	local.Translation = InvRotateVector(transform.Q, input.Translation)
 
-	var buffer [2]Vec3
-	output := s.proxy(&buffer).cast(&local)
+	var output CastOutput
+	if s.shapeType == MeshShape {
+		output = ShapeCastMesh(&s.mesh, &local)
+	} else {
+		var buffer [2]Vec3
+		output = s.proxy(&buffer).cast(&local)
+	}
 	output.Point = TransformPoint(transform, output.Point)
 	output.Normal = RotateVector(transform.Q, output.Normal)
 	return output
@@ -404,21 +478,35 @@ func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput
 
 // overlaps reports whether the shape at a pose overlaps a proxy.
 func (s *shape) overlaps(transform Transform, proxy *ShapeProxy) bool {
+	if s.shapeType == MeshShape {
+		return OverlapMesh(&s.mesh, transform, proxy)
+	}
 	var buffer [2]Vec3
 	return s.proxy(&buffer).overlaps(transform, proxy)
 }
 
-// collideMover returns the plane that keeps a mover out of the shape at a pose,
-// or false when the two are apart.
-func (s *shape) collideMover(transform Transform, mover *Capsule) (PlaneResult, bool) {
+// collideMover calls a function with each plane that keeps a mover out of the
+// shape at a pose, until the function returns false. It returns that false, or
+// true at the end. Only a mesh has more than one plane.
+func (s *shape) collideMover(transform Transform, mover *Capsule, callback func(PlaneResult) bool) bool {
 	local := Capsule{
 		Center1: InvTransformPoint(transform, mover.Center1),
 		Center2: InvTransformPoint(transform, mover.Center2),
 		Radius:  mover.Radius,
 	}
+	report := func(result PlaneResult) bool {
+		result.Plane.Normal = RotateVector(transform.Q, result.Plane.Normal)
+		result.Point = TransformPoint(transform, result.Point)
+		return callback(result)
+	}
 	var result PlaneResult
 	var ok bool
 	switch s.shapeType {
+	case MeshShape:
+		return collideMoverAndMesh(&s.mesh, &local, func(result PlaneResult) bool {
+			result.MaterialIndex = min(result.MaterialIndex, max(len(s.materials), 1)-1)
+			return report(result)
+		})
 	case CapsuleShape:
 		result, ok = collideMoverAndCapsule(&s.capsule, &local)
 	case SphereShape:
@@ -426,12 +514,7 @@ func (s *shape) collideMover(transform Transform, mover *Capsule) (PlaneResult, 
 	default:
 		result, ok = collideMoverAndHull(s.hull, &local)
 	}
-	if !ok {
-		return PlaneResult{}, false
-	}
-	result.Plane.Normal = RotateVector(transform.Q, result.Plane.Normal)
-	result.Point = TransformPoint(transform, result.Point)
-	return result, true
+	return !ok || report(result)
 }
 
 // projectedArea returns the area of the shadow of the shape along a local
@@ -445,8 +528,10 @@ func (s *shape) projectedArea(direction Vec3) float32 {
 		return float32(Pi*radius*radius) + cylinder
 	case SphereShape:
 		return float32(Pi * s.sphere.Radius * s.sphere.Radius)
-	default:
+	case HullShape:
 		return computeHullProjectedArea(s.hull, direction)
+	default:
+		return 0
 	}
 }
 
@@ -477,6 +562,13 @@ func (s *shape) computeExtent(localCenter Vec3) shapeExtent {
 		return shapeExtent{minExtent: radius, maxExtent: Abs(s.sphere.Center.Sub(localCenter)).Add(r)}
 	case HullShape:
 		return computeHullExtent(s.hull, localCenter)
+	case MeshShape:
+		// A kinematic mesh needs it to sleep.
+		bounds := ComputeMeshAABB(&s.mesh, TransformIdentity())
+		return shapeExtent{
+			minExtent: MinFloat(bounds.LowerBound.Sub(localCenter).Len(), bounds.UpperBound.Sub(localCenter).Len()),
+			maxExtent: Abs(farthestPointOnAABB(bounds, localCenter).Sub(localCenter)),
+		}
 	default:
 		return shapeExtent{}
 	}

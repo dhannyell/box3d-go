@@ -400,6 +400,8 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"surfaceSteps":    traceSurfaceSteps,
 	"createMesh":      traceCreateMesh,
 	"queryMesh":       traceQueryMesh,
+	"collideMesh":     traceCollideMesh,
+	"meshSteps":       traceMeshSteps,
 	"updateContact":   traceUpdateContact,
 }
 

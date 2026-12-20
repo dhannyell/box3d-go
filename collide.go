@@ -21,6 +21,7 @@ func (w *world) collide(deferRecycled bool) {
 	contactIds := w.collideContacts[:0]
 	for i := range w.constraintGraph {
 		contactIds = append(contactIds, w.constraintGraph[i].contacts...)
+		contactIds = append(contactIds, w.constraintGraph[i].meshContacts...)
 	}
 	contactIds = append(contactIds, w.fixedSets[awakeSet].contactIndices...)
 	w.collideContacts = contactIds
@@ -40,7 +41,8 @@ func (w *world) collide(deferRecycled bool) {
 }
 
 // collideContact updates one contact, and reports whether it kept the old
-// manifolds. It writes nothing else, so that many workers can run it.
+// manifolds. It writes nothing else but the scratch memory of a mesh, so many
+// workers can run it when each one has its own.
 func (w *world) collideContact(c *contact, deferRecycled bool) (recycled bool) {
 	if !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
 		c.flags |= simDisjoint

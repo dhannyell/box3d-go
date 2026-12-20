@@ -430,8 +430,9 @@ func flatIslands(worldId WorldId) []float32 {
 	}
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]
-		hashInts(colors, len(color.contacts))
+		hashInts(colors, len(color.contacts)+len(color.meshContacts))
 		hashInts(colors, color.contacts...)
+		hashInts(colors, color.meshContacts...)
 		for j, word := range color.bodies.words {
 			if word != 0 {
 				hashInts(colors, j)
@@ -610,13 +611,16 @@ func validateWorld(w *world) {
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]
 		bitCount := 0
-		for j, contactId := range color.contacts {
-			c := &w.contacts[contactId]
-			check(c.setIndex == awakeSet && c.colorIndex == i && c.localIndex == j && len(c.manifolds) > 0, "contact of a color")
-			for _, edge := range c.edges {
-				if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
-					check(color.bodies.get(edge.bodyId), "body of a color")
-					bitCount++
+		for list, contacts := range [2][]int{color.contacts, color.meshContacts} {
+			for j, contactId := range contacts {
+				c := &w.contacts[contactId]
+				check(c.setIndex == awakeSet && c.colorIndex == i && c.localIndex == j && len(c.manifolds) > 0, "contact of a color")
+				check(i == overflowIndex || (c.flags&simMeshContact != 0) == (list == 1), "list of a color")
+				for _, edge := range c.edges {
+					if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
+						check(color.bodies.get(edge.bodyId), "body of a color")
+						bitCount++
+					}
 				}
 			}
 		}
@@ -634,7 +638,7 @@ func validateWorld(w *world) {
 			bitCount -= bits.OnesCount64(word)
 		}
 		check(bitCount == 0, "bits of a color")
-		contactCount += len(color.contacts)
+		contactCount += len(color.contacts) + len(color.meshContacts)
 		jointCount += len(color.joints)
 	}
 	check(jointCount == w.jointIdPool.nextIndex-len(w.jointIdPool.freeIds), "joint count")

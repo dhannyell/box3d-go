@@ -16,11 +16,11 @@
 // takes a body out of the simulation. [ShapeId.ApplyWind] and
 // [ShapeId.ApplyBuoyancy] push a body with air and water.
 //
-// [CreateMesh] makes a level from triangles. [RayCastMesh], [ShapeCastMesh] and
-// [OverlapMesh] ask it questions.
+// [CreateMesh] makes a level from triangles, and [CreateMeshShape] puts it on a
+// static body. Each triangle can have its own material.
 //
-// The port is at its start. Convex bodies collide, stack and sleep, and a body
-// cannot have a mesh yet. See PORTING.md for the order of the work.
+// The port is at its start. Height fields and compound shapes are missing. See
+// PORTING.md for the order of the work.
 //
 // # Scalars
 //

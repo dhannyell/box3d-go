@@ -3289,7 +3289,7 @@ static void logPlane( QueryLog* log, b3ShapeId shapeId, const b3PlaneResult* r )
 static bool logPlanes( b3ShapeId shapeId, const b3PlaneResult* planes, int planeCount, void* context )
 {
 	QueryLog* log = context;
-	log->count += 1;
+	log->count += planeCount;
 	for ( int i = 0; i < planeCount; ++i )
 	{
 		logPlane( log, shapeId, planes + i );
@@ -3809,6 +3809,12 @@ static int putAccess( float* out, b3WorldId worldId, b3World* world, b3BodyId bo
 			b3Capsule capsule = b3Shape_GetCapsule( id );
 			shapeHash = digestWords( shapeHash, &capsule, sizeof( capsule ) );
 		}
+		else if ( b3Shape_GetType( id ) == b3_meshShape )
+		{
+			b3Mesh mesh = b3Shape_GetMesh( id );
+			shapeHash = digestWords( shapeHash, &mesh.scale, sizeof( b3Vec3 ) );
+			shapeHash = digestInt( shapeHash, mesh.data->triangleCount );
+		}
 		else
 		{
 			const b3HullData* hull = b3Shape_GetHull( id );
@@ -4009,9 +4015,139 @@ static void pushWithFluid( b3ShapeId id, int pick, bool wake )
 						   pickNumber( pick, 17, 4, 0.0f, 15.0f ), pickNumber( pick, 19, 4, 0.0f, 15.0f ), wake );
 }
 
+// Creates a mesh: a ready shape, or triangles on a coarse grid that overlap and
+// share vertices.
+static b3MeshData* createTraceMesh( const float* f, int count )
+{
+	int kind = (int)f[0], pick = (int)f[1];
+	b3Vec3 size = { f[2], f[3], f[4] }, center = { f[5], f[6], f[7] };
+	int xCount = 1 + pick % 7, zCount = 1 + pick / 7 % 5;
+	switch ( kind )
+	{
+		case 0:
+			return b3CreateGridMesh( xCount, zCount, size.x, 1 + pick / 35 % 4, pick / 140 % 2 );
+		case 1:
+			return b3CreateWaveMesh( xCount, zCount, size.x, size.y, 0.5f * size.z, 0.3f * size.y );
+		case 2:
+			return b3CreateTorusMesh( 2 + xCount, 2 + zCount, 1.0f + size.x, size.y );
+		case 3:
+			return b3CreateBoxMesh( center, size, pick % 2 );
+		case 4:
+			return b3CreateHollowBoxMesh( center, size );
+		case 5:
+			return b3CreatePlatformMesh( center, size.x, size.y, size.z );
+		default:
+			break;
+	}
+
+	b3Vec3 vertices[64];
+	int indices[256];
+	uint8_t materials[64];
+	int vertexCount = 3 + pick % 22;
+	int triangleCount = ( count - 8 - 3 * vertexCount ) / 4;
+	const float* g = f + 8;
+	for ( int i = 0; i < vertexCount; ++i, g += 3 )
+	{
+		vertices[i] = (b3Vec3){ g[0], g[1], g[2] };
+	}
+	for ( int i = 0; i < triangleCount; ++i, g += 4 )
+	{
+		indices[3 * i + 0] = (int)g[0] % vertexCount;
+		indices[3 * i + 1] = (int)g[1] % vertexCount;
+		indices[3 * i + 2] = (int)g[2] % vertexCount;
+		materials[i] = (uint8_t)( (int)g[3] % 9 );
+	}
+	b3MeshDef def = { 0 };
+	def.vertices = vertices;
+	def.indices = indices;
+	def.vertexCount = vertexCount;
+	def.triangleCount = triangleCount;
+	def.materialIndices = pick / 22 % 2 ? materials : NULL;
+	def.weldVertices = pick / 44 % 3 != 0;
+	def.weldTolerance = pick / 44 % 3 == 1 ? 0.01f : 0.5f;
+	def.useMedianSplit = pick / 132 % 2;
+	def.identifyEdges = pick / 264 % 4 != 0;
+	def.clockWiseWinding = pick / 1056 % 2;
+	return b3CreateMesh( &def, NULL, 0 );
+}
+
+static b3MeshData* pickMesh( int pick, b3Vec3* scale )
+{
+	float f[8] = { (float)( pick % 6 ), (float)( pick / 6 ), 1.0f + 0.2f * ( pick / 3 % 3 ), 0.4f, 0.6f };
+	*scale = (b3Vec3){ pick / 5 % 4 ? 1.0f : -1.0f, 0.5f + 0.5f * ( pick / 7 % 3 ), pick / 11 % 3 ? 1.0f : 1.5f };
+	// The meshes leak, because their shapes use them. The tool ends at once.
+	return createTraceMesh( f, 8 );
+}
+
+static void createWorldMesh( b3BodyId bodyId, int pick )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	b3SurfaceMaterial materials[4];
+	for ( int i = 0; i < 4; ++i )
+	{
+		materials[i] = b3DefaultSurfaceMaterial();
+		materials[i].friction = 0.3f * ( ( pick + i ) % 4 );
+		materials[i].restitution = ( pick + i ) % 3 == 0 ? 0.5f : 0.0f;
+		materials[i].rollingResistance = ( pick + i ) % 5 == 0 ? 0.1f : 0.0f;
+		materials[i].tangentVelocity = ( pick + i ) % 6 == 0 ? (b3Vec3){ 2.0f, 0.0f, 1.0f } : b3Vec3_zero;
+		materials[i].userMaterialId = (uint64_t)( 10 + ( pick + i ) % 80 );
+	}
+	def.materials = pick % 3 ? materials : NULL;
+	def.materialCount = pick % 3 ? 1 + pick / 3 % 4 : 0;
+	def.baseMaterial = materials[1];
+	def.isSensor = pick % 7 == 0;
+	def.enableSensorEvents = pick % 2 == 0;
+	def.enableContactEvents = pick % 5 != 0;
+	def.enableHitEvents = pick % 4 == 0;
+	def.enablePreSolveEvents = pick % 7 == 0;
+	b3Vec3 scale;
+	b3MeshData* mesh = pickMesh( pick / 16, &scale );
+	b3CreateMeshShape( bodyId, &def, mesh, scale );
+}
+
+// Asks the world, a body and its shapes every query that a mesh answers.
+static int askMeshes( float* out, b3WorldId worldId, b3BodyId target, int pick )
+{
+	QueryLog log = { .digest = 14695981039346656037ull, .mode = pick % 5 };
+	b3QueryFilter filter = b3DefaultQueryFilter();
+	b3Vec3 origin = pickPlace( pick / 5, 0.9f ), translation = pickPlace( pick / 1225, 2.3f );
+	b3BoxHull box = b3MakeBoxHull( 0.5f, 0.3f, 0.4f );
+	b3ShapeProxy proxy = { box.boxPoints, pick % 3 ? 8 : 1, pick % 2 ? 0.2f : 0.0f };
+	b3Capsule mover = { { 0.0f, -0.4f, 0.0f }, { 0.1f, 0.4f, 0.0f }, 0.3f };
+	b3Transform pose = b3Body_GetTransform( target );
+
+	b3AABB box2 = { b3Min( origin, b3Add( origin, translation ) ), b3Max( origin, b3Add( origin, translation ) ) };
+	b3World_OverlapAABB( worldId, box2, filter, logOverlap, &log );
+	b3World_OverlapShape( worldId, origin, &proxy, filter, logOverlap, &log );
+	b3World_CastRay( worldId, origin, translation, filter, logCast, &log );
+	b3RayResult r = b3World_CastRayClosest( worldId, origin, translation, filter );
+	logHit( &log, r.shapeId, r.point, r.normal, r.fraction, r.userMaterialId, r.triangleIndex, r.childIndex );
+	b3World_CastShape( worldId, origin, &proxy, translation, filter, logCast, &log );
+	// The reference can only stop between two shapes, not between two planes.
+	log.mode = 0;
+	b3World_CollideMover( worldId, origin, &mover, filter, logPlanes, &log );
+	int n = 0;
+	out[n++] = b3World_CastMover( worldId, origin, &mover, translation, filter, NULL, &log );
+
+	b3Vec3 towards = b3MulAdd( b3Sub( pose.p, origin ), 0.2f, translation );
+	n += putBodyCast( out + n, b3Body_CastRay( target, origin, towards, filter, 1.0f, pose ) );
+	n += putBodyCast( out + n, b3Body_CastShape( target, origin, &proxy, towards, filter, 1.0f, pick % 2 == 0, pose ) );
+	out[n++] = (float)b3Body_OverlapShape( target, origin, &proxy, filter, pose );
+	b3ShapeId shapeIds[64];
+	int shapeCount = b3Body_GetShapes( target, shapeIds, 64 );
+	for ( int i = 0; i < shapeCount; ++i )
+	{
+		b3WorldCastOutput output = b3Shape_RayCast( shapeIds[i], origin, towards );
+		log.digest = digestWords( log.digest, &output.point, sizeof( b3Vec3 ) );
+		log.digest = digestWords( log.digest, &output.normal, sizeof( b3Vec3 ) );
+		log.digest = digestWords( log.digest, &output.fraction, sizeof( float ) );
+	}
+	return n + putLog( out + n, &log );
+}
+
 // Changes every setting of the world, the bodies and the shapes between the
 // steps, with joints and sensors.
-static int surfaceSteps( float* out, const float* f, int count )
+static int surfaceSteps( float* out, const float* f, int count, bool meshes )
 {
 	int settings = (int)f[0];
 	b3WorldDef worldDef = b3DefaultWorldDef();
@@ -4033,9 +4169,18 @@ static int surfaceSteps( float* out, const float* f, int count )
 			def.isBullet = part % 6 == 0;
 			def.position = bodyCount == 0 ? (b3Vec3){ 0.0f, -4.0f, 0.0f } : pickPlace( pick / 7, 0.7f );
 			def.rotation = bodyCount == 0 ? b3Quat_identity : pickRotation( part / 7 );
-			def.linearVelocity = b3MulSV( 5.0f, pickVelocity( part / 11 ) );
+			def.linearVelocity = b3MulSV( meshes && part % 3 == 0 ? 90.0f : 5.0f, pickVelocity( part / 11 ) );
 			bodies[bodyCount] = b3CreateBody( worldId, &def );
-			if ( bodyCount == 0 )
+			if ( meshes && def.type != b3_dynamicBody )
+			{
+				// Many meshes in one place need more colors than there are.
+				int meshCount = bodyCount == 0 && settings % 5 == 0 ? 30 : 1;
+				for ( int j = 0; j < meshCount; ++j )
+				{
+					createWorldMesh( bodies[bodyCount], ( bodyCount ? part / 4 : settings ) + 96 * j );
+				}
+			}
+			else if ( bodyCount == 0 )
 			{
 				b3ShapeDef shapeDef = b3DefaultShapeDef();
 				b3BoxHull box = b3MakeBoxHull( 8.0f, 1.0f, 8.0f );
@@ -4145,9 +4290,23 @@ static int surfaceSteps( float* out, const float* f, int count )
 			}
 			b3Body_SetTargetTransform( target, transform, part % 11 == 0 ? 0.0f : 1.0f / 60.0f, part % 2 );
 		}
+		else if ( kind > 25 )
+		{
+			n += askMeshes( out + n, worldId, target, part );
+		}
+		else if ( kind == 20 && shapeCount < 16 && meshes && b3Body_GetType( target ) != b3_dynamicBody )
+		{
+			createWorldMesh( target, part );
+		}
 		else if ( kind == 20 && shapeCount < 16 )
 		{
 			createSolverShape( target, part, 0.8f, true );
+		}
+		else if ( shapeCount > 0 && kind < 23 && meshes && part % 4 && b3Body_GetType( target ) != b3_dynamicBody )
+		{
+			b3Vec3 scale;
+			b3MeshData* mesh = pickMesh( part / 4, &scale );
+			b3Shape_SetMesh( shapeId, mesh, scale );
 		}
 		else if ( shapeCount > 0 && kind < 23 )
 		{
@@ -4159,6 +4318,14 @@ static int surfaceSteps( float* out, const float* f, int count )
 		}
 		else if ( shapeCount > 0 )
 		{
+			int materialCount = b3Shape_GetMeshMaterialCount( shapeId );
+			if ( meshes && part / 10 % 2 && materialCount > 0 )
+			{
+				b3SurfaceMaterial material = b3Shape_GetMeshSurfaceMaterial( shapeId, part / 20 % materialCount );
+				material.friction = pickNumber( part, 100, 4, 0.0f, 0.4f );
+				material.restitution = pickNumber( part, 400, 3, 0.0f, 0.4f );
+				b3Shape_SetMeshMaterial( shapeId, material, part / 20 % materialCount );
+			}
 			changeShape( shapeId, part % 10, part / 10 );
 		}
 		n += putAccess( out + n, worldId, world, target, pickPlace( part, 0.3f ) );
@@ -4185,62 +4352,6 @@ static b3Plane pickSurface( const float* f, b3Vec3 axis, float reach )
 	normal = kind == 0 ? axis : kind == 1 ? b3Cross( normal, axis ) : normal;
 	normal = b3LengthSquared( normal ) > 1.0e-6f ? b3Normalize( normal ) : (b3Vec3){ 0.0f, 1.0f, 0.0f };
 	return (b3Plane){ normal, reach * f[4] };
-}
-
-// Creates a mesh: a ready shape, or triangles on a coarse grid that overlap and
-// share vertices.
-static b3MeshData* createTraceMesh( const float* f, int count )
-{
-	int kind = (int)f[0], pick = (int)f[1];
-	b3Vec3 size = { f[2], f[3], f[4] }, center = { f[5], f[6], f[7] };
-	int xCount = 1 + pick % 7, zCount = 1 + pick / 7 % 5;
-	switch ( kind )
-	{
-		case 0:
-			return b3CreateGridMesh( xCount, zCount, size.x, 1 + pick / 35 % 4, pick / 140 % 2 );
-		case 1:
-			return b3CreateWaveMesh( xCount, zCount, size.x, size.y, 0.5f * size.z, 0.3f * size.y );
-		case 2:
-			return b3CreateTorusMesh( 2 + xCount, 2 + zCount, 1.0f + size.x, size.y );
-		case 3:
-			return b3CreateBoxMesh( center, size, pick % 2 );
-		case 4:
-			return b3CreateHollowBoxMesh( center, size );
-		case 5:
-			return b3CreatePlatformMesh( center, size.x, size.y, size.z );
-		default:
-			break;
-	}
-
-	b3Vec3 vertices[64];
-	int indices[256];
-	uint8_t materials[64];
-	int vertexCount = 3 + pick % 22;
-	int triangleCount = ( count - 8 - 3 * vertexCount ) / 4;
-	const float* g = f + 8;
-	for ( int i = 0; i < vertexCount; ++i, g += 3 )
-	{
-		vertices[i] = (b3Vec3){ g[0], g[1], g[2] };
-	}
-	for ( int i = 0; i < triangleCount; ++i, g += 4 )
-	{
-		indices[3 * i + 0] = (int)g[0] % vertexCount;
-		indices[3 * i + 1] = (int)g[1] % vertexCount;
-		indices[3 * i + 2] = (int)g[2] % vertexCount;
-		materials[i] = (uint8_t)( (int)g[3] % 9 );
-	}
-	b3MeshDef def = { 0 };
-	def.vertices = vertices;
-	def.indices = indices;
-	def.vertexCount = vertexCount;
-	def.triangleCount = triangleCount;
-	def.materialIndices = pick / 22 % 2 ? materials : NULL;
-	def.weldVertices = pick / 44 % 3 != 0;
-	def.weldTolerance = pick / 44 % 3 == 1 ? 0.01f : 0.5f;
-	def.useMedianSplit = pick / 132 % 2;
-	def.identifyEdges = pick / 264 % 4 != 0;
-	def.clockWiseWinding = pick / 1056 % 2;
-	return b3CreateMesh( &def, NULL, 0 );
 }
 
 static int fillTraceMesh( float* in )
@@ -4422,13 +4533,159 @@ static int queryTraceMesh( float* out, const float* f, int count )
 	return n;
 }
 
+// Collides one mesh with a sphere or a hull. The inputs are the scale, the
+// options, the capacity, the other shape, its pose and the mesh.
+static int collideTraceMesh( float* out, const float* f, int count )
+{
+	int options = (int)f[3], capacity = (int)f[4], k = 5;
+	b3Sphere sphere = { { f[5], f[6], f[7] }, f[8] };
+	b3HullData* hull = NULL;
+	if ( options & 1 )
+	{
+		k += 4;
+	}
+	else
+	{
+		hull = getConvex( f, &k );
+	}
+	b3Transform transform = get7( f + k );
+	k += 7;
+	// The fine mesh gives more points than one contact can keep.
+	b3MeshData* data = options & 8 ? b3CreateWaveMesh( 24, 24, 0.1f, 0.02f * (float)( options / 16 % 3 ), 0.2f, 0.3f )
+								   : createTraceMesh( f + k, count - k );
+	if ( data == NULL )
+	{
+		return 1;
+	}
+	b3Mesh mesh = { data, { f[0], f[1], f[2] } };
+	b3Manifold manifolds[8] = { 0 };
+	int manifoldCount = hull ? b3CollideMeshAndHull( manifolds, capacity, &mesh, hull, transform, options & 2, options & 4 )
+							 : b3CollideMeshAndSphere( manifolds, capacity, &mesh, &sphere, transform, options & 2, options & 4 );
+	int n = 0;
+	out[n++] = (float)manifoldCount;
+	for ( int i = 0; i < manifoldCount; ++i )
+	{
+		const b3Manifold* m = manifolds + i;
+		n += put3( out + n, m->normal );
+		out[n++] = (float)m->pointCount;
+		for ( int j = 0; j < m->pointCount; ++j )
+		{
+			const b3ManifoldPoint* p = m->points + j;
+			n += put3( out + n, p->anchorA );
+			n += put3( out + n, p->anchorB );
+			out[n++] = p->separation;
+			n += putBits( out + n, p->featureId );
+			out[n++] = (float)p->triangleIndex;
+			out[n++] = (float)p->triangleFeature;
+			out[n++] = (float)p->meshFlags;
+		}
+	}
+	b3DestroyMesh( data );
+	return n;
+}
+
+// Puts a shape close to a triangle of the mesh. The points are those of the
+// shape.
+static b3Transform placeOnMesh( const b3MeshData* data, b3Vec3 scale, const b3Vec3* points, int pointCount, float radius, int c )
+{
+	static const float gaps[8] = { -0.2f, -0.05f, -0.01f, -0.004f, 0.0f, 0.004f, 0.015f, 0.03f };
+	b3MeshTriangle triangle = b3GetMeshTriangles( data )[( randomBits() >> 8 ) % data->triangleCount];
+	const b3Vec3* vertices = b3GetMeshVertices( data );
+	b3Vec3 p1 = b3Mul( scale, vertices[triangle.index1] );
+	b3Vec3 p2 = b3Mul( scale, vertices[triangle.index2] );
+	b3Vec3 p3 = b3Mul( scale, vertices[triangle.index3] );
+	float u = c % 5 == 0 ? 0.0f : randomRange( 0.0f, 1.0f ), v = c % 5 < 2 ? 0.0f : randomRange( 0.0f, 1.0f );
+	b3Vec3 p = b3Lerp( b3Lerp( p1, p2, u ), p3, v );
+	b3Vec3 normal = b3Cross( b3Sub( p2, p1 ), b3Sub( p3, p1 ) );
+	normal = scale.x * scale.y * scale.z < 0.0f ? b3Neg( normal ) : normal;
+	normal = b3LengthSquared( normal ) > 1.0e-8f ? b3Normalize( normal ) : (b3Vec3){ 0.0f, 1.0f, 0.0f };
+	b3Quat q = b3Quat_identity;
+	switch ( c % 4 )
+	{
+		case 1:
+			q = randomQuat();
+			break;
+		case 2:
+			q = b3MakeQuatFromAxisAngle( randomUnit(), randomRange( -0.05f, 0.05f ) );
+			break;
+		case 3:
+			q = b3ComputeQuatBetweenUnitVectors( (b3Vec3){ 0.0f, 1.0f, 0.0f }, normal );
+			break;
+	}
+	float lowest = FLT_MAX;
+	b3Vec3 support = b3Vec3_zero;
+	for ( int i = 0; i < pointCount; ++i )
+	{
+		b3Vec3 point = b3RotateVector( q, points[i] );
+		if ( b3Dot( point, normal ) < lowest )
+		{
+			lowest = b3Dot( point, normal );
+			support = point;
+		}
+	}
+	// Either the lowest point or the center of the shape is over the point.
+	support = c % 3 == 0 ? b3MulSV( lowest, normal ) : support;
+	float gap = gaps[( randomBits() >> 8 ) % 8] + radius;
+	return (b3Transform){ b3MulAdd( b3Sub( p, support ), gap, normal ), q };
+}
+
+static int fillCollideMesh( float* in, int c )
+{
+	for ( int i = 0; i < 3; ++i )
+	{
+		in[i] = c % 4 < 2 ? 1.0f : randomRange( 0.5f, 2.0f );
+		in[i] = c % 4 == 3 && randomBits() >> 30 == 0 ? -in[i] : in[i];
+	}
+	int options = (int)( randomBits() >> 8 ) % 48;
+	options = c % 6 ? options & ~8 : options | 8;
+	options = c % 5 ? options & ~1 : options | 1;
+	options = c % 8 ? options | 4 : options & ~4;
+	in[3] = (float)options;
+	in[4] = c % 7 ? 8.0f : (float)( 1 + c / 7 % 8 );
+	int k = 5;
+	const b3Vec3* points = &b3Vec3_zero;
+	int pointCount = 1;
+	float radius = 0.0f;
+	if ( options & 1 )
+	{
+		k += putSphere( in + k, c );
+		points = (const b3Vec3*)( in + 5 );
+		radius = in[8];
+	}
+	else
+	{
+		k += putConvex( in + k, c / 2 );
+		int start = 5;
+		b3HullData* hull = getConvex( in, &start );
+		points = b3GetHullPoints( hull );
+		pointCount = hull->vertexCount;
+	}
+	int count = k + 7;
+	b3MeshData* data;
+	if ( options & 8 )
+	{
+		data = b3CreateWaveMesh( 24, 24, 0.1f, 0.02f * (float)( options / 16 % 3 ), 0.2f, 0.3f );
+	}
+	else
+	{
+		count += fillTraceMesh( in + count );
+		data = createTraceMesh( in + k + 7, count - k - 7 );
+	}
+	if ( data != NULL )
+	{
+		put7( in + k, placeOnMesh( data, (b3Vec3){ in[0], in[1], in[2] }, points, pointCount, radius, c ) );
+		b3DestroyMesh( data );
+	}
+	return count;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
 		printf( "fn %s %d\n", NAME, COUNT );                                                                           \
 		for ( int c = 0; c < COUNT; ++c )                                                                              \
 		{                                                                                                              \
-			float in[256] = { 0 }, out[4096] = { 0 };                                                                   \
+			float in[512] = { 0 }, out[4096] = { 0 };                                                                   \
 			s_degenerate = c == 0;                                                    \
 			int inCount = fill( in, KINDS );                                                                           \
 			int outCount = 1;                                                                                          \
@@ -5519,7 +5776,7 @@ int main( void )
 			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
-		outCount = surfaceSteps( out, in, inCount );
+		outCount = surfaceSteps( out, in, inCount, false );
 	} );
 	CASES( "createMesh", 1500, "", {
 		inCount = fillTraceMesh( in );
@@ -5553,6 +5810,21 @@ int main( void )
 		in[21] = (int)in[3] % 7 == 0 ? 0.4f : 1.0f;
 		inCount = 24 + fillTraceMesh( in + 24 );
 		outCount = queryTraceMesh( out, in, inCount );
+	} );
+	CASES( "collideMesh", 1500, "", {
+		inCount = fillCollideMesh( in, c );
+		outCount = collideTraceMesh( out, in, inCount );
+	} );
+	CASES( "meshSteps", 100, "", {
+		inCount = 241;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 55 ? 0 : 1 + ( randomBits() >> 8 ) % 28 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = surfaceSteps( out, in, inCount, true );
 	} );
 	return 0;
 }

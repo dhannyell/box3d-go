@@ -181,8 +181,8 @@ func (id WorldId) GetCounters() Counters {
 	}
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]
-		counters.ColorCounts[i] = len(color.contacts) + len(color.joints)
-		counters.AwakeContactCount += len(color.contacts)
+		counters.ColorCounts[i] = len(color.contacts) + len(color.meshContacts) + len(color.joints)
+		counters.AwakeContactCount += len(color.contacts) + len(color.meshContacts)
 	}
 	return counters
 }

@@ -72,6 +72,7 @@ type world struct {
 	splitParents    []int
 	awakeIslands    bitSet
 	bullets         []int
+	meshScratch     meshScratch
 
 	wideConstraints     []contactConstraintW
 	wideManifolds       []manifoldConstraintW

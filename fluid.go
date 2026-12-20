@@ -12,10 +12,11 @@ const (
 	sixthPi   = float32(Pi / 6)
 )
 
-// fluidBody returns the body of a shape that a fluid can push, or nil.
+// fluidBody returns the body of a shape that a fluid can push, or nil. A mesh has
+// no volume.
 func (w *world) fluidBody(s *shape, wake bool) *body {
 	b := &w.bodies[s.bodyId]
-	if w.invDt == 0 || b.bodyType != DynamicBody || b.setIndex == disabledSet || b.setIndex != awakeSet && !wake {
+	if !s.isConvex() || w.invDt == 0 || b.bodyType != DynamicBody || b.setIndex == disabledSet || b.setIndex != awakeSet && !wake {
 		return nil
 	}
 	return b

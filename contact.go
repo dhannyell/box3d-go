@@ -33,6 +33,9 @@ const (
 	simEnableHitEvent       contactFlags = 0x00100000
 	simEnablePreSolveEvents contactFlags = 0x00200000
 
+	// simMeshContact marks a contact whose shape A is a mesh.
+	simMeshContact contactFlags = 0x00400000
+
 	// relativeTransformValid marks a contact with a pose to compare the next
 	// one with.
 	relativeTransformValid contactFlags = 0x00800000
@@ -96,6 +99,11 @@ type contact struct {
 	// The shapes select which cache the contact uses.
 	simplexCache SimplexCache
 	satCache     SATCache
+
+	// triangleCaches holds the triangles of a mesh that overlap queryBounds. The
+	// slot keeps the memory for its next contact.
+	triangleCaches []triangleCache
+	queryBounds    AABB
 
 	// generation grows when the slot is used again, so that an old id stops
 	// working.
@@ -171,6 +179,8 @@ func (c *contact) prepareRecycledContact(awakeSims, staticSims []bodySim) {
 // that each pair of types has one collide function.
 func (t ShapeType) collideRank() int {
 	switch t {
+	case MeshShape:
+		return 3
 	case HullShape:
 		return 2
 	case CapsuleShape:
@@ -215,6 +225,10 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 	if shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank() {
 		shapeA, shapeB = shapeB, shapeA
 	}
+	if shapeB.shapeType == MeshShape {
+		// Two meshes do not collide.
+		return
+	}
 	bodyA := &w.bodies[shapeA.bodyId]
 	bodyB := &w.bodies[shapeB.bodyId]
 
@@ -239,11 +253,15 @@ func (w *world) createContact(shapeA, shapeB *shape) {
 		encodedBodySimA: bodyA.encodeBodySimIndex(),
 		encodedBodySimB: bodyB.encodeBodySimIndex(),
 		manifolds:       c.manifolds[:0],
+		triangleCaches:  c.triangleCaches[:0],
 		generation:      c.generation + 1,
 	}
 	w.addContactIndex(setIndex, c)
 
 	anyShape := shapeA.flags | shapeB.flags
+	if shapeA.shapeType == MeshShape {
+		c.flags |= simMeshContact
+	}
 	if bodyA.bodyType == StaticBody || bodyB.bodyType == StaticBody {
 		c.flags |= contactStaticFlag
 	}
@@ -401,6 +419,7 @@ func (c *contact) updateConvexManifold(shapeA *shape, xfA WorldTransform, shapeB
 		p.AnchorB = p.AnchorA.Add(originOffset)
 		p.Separation = source.Separation
 		p.FeatureId = source.Pair.id()
+		p.TriangleIndex = nullIndex
 		p.NormalVelocity = 0
 		p.NormalImpulse = 0
 		p.TotalNormalImpulse = 0
@@ -427,6 +446,39 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 	xfA, xfB := bodySimA.transform, bodySimB.transform
 
 	c.flags &^= simTouchingFlag
+	if c.flags&simMeshContact != 0 {
+		fast := (bodySimA.flags|bodySimB.flags)&isFast != 0
+		if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, &w.meshScratch) {
+			c.flags &^= simEnableHitEvent
+			return false
+		}
+		w.mixMeshMaterials(c, shapeA, xfA, shapeB, xfB)
+	} else if !w.updateConvexContact(c, shapeA, xfA, shapeB, xfB) {
+		return false
+	}
+
+	c.flags &^= simEnableHitEvent
+	if (shapeA.flags|shapeB.flags)&enableHitEvents != 0 {
+		c.flags |= simEnableHitEvent
+	}
+
+	// The solver needs the anchors relative to the centers of mass.
+	centerA := RotateVector(xfA.Q, bodySimA.localCenter)
+	centerB := RotateVector(xfB.Q, bodySimB.localCenter)
+	for i := range c.manifolds {
+		manifold := &c.manifolds[i]
+		for j := range manifold.PointCount {
+			p := &manifold.Points[j]
+			p.AnchorA = p.AnchorA.Sub(centerA)
+			p.AnchorB = p.AnchorB.Sub(centerB)
+		}
+	}
+	c.flags |= simTouchingFlag
+	return true
+}
+
+// updateConvexContact does the part of updateContact for two convex shapes.
+func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform) bool {
 	if !c.updateConvexManifold(shapeA, xfA, shapeB, xfB) {
 		return false
 	}
@@ -452,20 +504,5 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 			return false
 		}
 	}
-
-	c.flags &^= simEnableHitEvent
-	if (shapeA.flags|shapeB.flags)&enableHitEvents != 0 {
-		c.flags |= simEnableHitEvent
-	}
-
-	// The solver needs the anchors relative to the centers of mass.
-	centerA := RotateVector(xfA.Q, bodySimA.localCenter)
-	centerB := RotateVector(xfB.Q, bodySimB.localCenter)
-	for i := range manifold.PointCount {
-		p := &manifold.Points[i]
-		p.AnchorA = p.AnchorA.Sub(centerA)
-		p.AnchorB = p.AnchorB.Sub(centerB)
-	}
-	c.flags |= simTouchingFlag
 	return true
 }

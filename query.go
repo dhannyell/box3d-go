@@ -172,7 +172,7 @@ func (w *world) makeCastHit(s *shape, origin Pos, output *CastOutput) CastHit {
 		Point:          origin.Add(output.Point),
 		Normal:         output.Normal,
 		Fraction:       output.Fraction,
-		UserMaterialId: s.firstMaterial().UserMaterialId,
+		UserMaterialId: s.meshMaterial(max(output.MaterialIndex, 0)).UserMaterialId,
 		TriangleIndex:  output.TriangleIndex,
 		ChildIndex:     output.ChildIndex,
 	}
@@ -333,8 +333,9 @@ func (id WorldId) CollideMover(origin Pos, mover *Capsule, filter QueryFilter, c
 		UpperBound: Max(mover.Center1, mover.Center2).Add(r),
 	}
 	w.queryShapes(OffsetAABB(box, origin), &filter, func(s *shape) bool {
-		plane, ok := s.collideMover(w.shapeTransform(s, origin), mover)
-		return !ok || callback(w.makeShapeId(s), plane)
+		return s.collideMover(w.shapeTransform(s, origin), mover, func(plane PlaneResult) bool {
+			return callback(w.makeShapeId(s), plane)
+		})
 	})
 }
 
@@ -431,21 +432,24 @@ func (id BodyId) OverlapShape(origin Pos, proxy *ShapeProxy, filter QueryFilter,
 }
 
 // CollideMover finds the planes between the capsule of a character and the body,
-// as if the body had the pose bodyTransform. See [WorldId.CollideMover].
+// as if the body had the pose bodyTransform. See [WorldId.CollideMover]. It
+// skips the meshes of the body.
 func (id BodyId) CollideMover(origin Pos, mover *Capsule, filter QueryFilter, bodyTransform WorldTransform, callback PlaneCallback) {
 	mustBeMover(origin, mover)
 	mustBeBodyTransform(bodyTransform)
 	w, b := queryBody(id)
 	transform := relativeTransform(bodyTransform, origin)
 	w.queryShapesOfBody(b, &filter, func(s *shape) bool {
-		plane, ok := s.collideMover(transform, mover)
-		return !ok || callback(w.makeShapeId(s), plane)
+		return !s.isConvex() || s.collideMover(transform, mover, func(plane PlaneResult) bool {
+			return callback(w.makeShapeId(s), plane)
+		})
 	})
 }
 
 // TimeOfImpactMover finds when the capsule of a character hits a body that also
 // moves, from bodyTransform1 to bodyTransform2. The capsule is relative to
-// origin. It ignores a shape that overlaps the capsule at the start.
+// origin. It ignores a shape that overlaps the capsule at the start, and a
+// mesh.
 func (id BodyId) TimeOfImpactMover(origin Pos, mover *Capsule, moverTranslation Vec3, filter QueryFilter, bodyTransform1, bodyTransform2 WorldTransform) BodyTOIResult {
 	mustBePath(origin, moverTranslation)
 	mustBeMover(origin, mover)
@@ -470,6 +474,9 @@ func (id BodyId) TimeOfImpactMover(origin Pos, mover *Capsule, moverTranslation 
 	}
 	result := BodyTOIResult{Fraction: 1}
 	w.queryShapesOfBody(b, &filter, func(s *shape) bool {
+		if !s.isConvex() {
+			return true
+		}
 		input.ProxyA = s.proxy(&buffer)
 		output := TimeOfImpact(&input)
 		if 0 < output.Fraction && output.Fraction < result.Fraction {
@@ -487,8 +494,9 @@ func (id BodyId) TimeOfImpactMover(origin Pos, mover *Capsule, moverTranslation 
 }
 
 // GetClosestPoint returns the point of the body that is closest to target, and
-// the distance between them. It ignores the radius of a sphere and of a capsule.
-// A body without shapes returns its position and the largest float32.
+// the distance between them. It ignores the radius of a sphere and of a capsule,
+// and it skips a mesh. A body without other shapes returns its position and the
+// largest float32.
 func (id BodyId) GetClosestPoint(target Pos) (point Pos, distance float32) {
 	if !IsValidVec3(target) {
 		panic("box3d: GetClosestPoint needs a valid target")
@@ -501,6 +509,9 @@ func (id BodyId) GetClosestPoint(target Pos) (point Pos, distance float32) {
 	var buffer [2]Vec3
 	input := DistanceInput{ProxyA: ShapeProxy{Points: targets[:]}, Transform: transform}
 	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
+		if !w.shapes[shapeId].isConvex() {
+			continue
+		}
 		input.ProxyB = w.shapes[shapeId].proxy(&buffer)
 		if output := ShapeDistance(&input, nil, nil); output.Distance < distance {
 			point, distance = output.PointB, output.Distance
@@ -519,12 +530,16 @@ func (id ShapeId) RayCast(origin Pos, translation Vec3) CastOutput {
 	return output
 }
 
-// GetClosestPoint returns the point of the shape that is closest to target.
+// GetClosestPoint returns the point of the shape that is closest to target. The
+// shape cannot be a mesh.
 func (id ShapeId) GetClosestPoint(target Pos) Pos {
 	if !IsValidVec3(target) {
 		panic("box3d: GetClosestPoint needs a valid target")
 	}
 	w, s := readShape(id)
+	if !s.isConvex() {
+		panic("box3d: GetClosestPoint does not work for a mesh")
+	}
 	transform := w.bodySim(&w.bodies[s.bodyId]).transform
 	targets := [1]Vec3{target}
 	var buffer [2]Vec3

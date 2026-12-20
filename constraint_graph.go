@@ -22,8 +22,15 @@ type graphColor struct {
 	// color does not use it.
 	bodies bitSet
 
-	// contacts holds the ids of the contacts that touch.
-	contacts []int
+	// contacts holds the ids of the contacts that touch. The contacts of a mesh
+	// are in meshContacts, because their number of manifolds differs. The
+	// overflow color keeps both in contacts.
+	contacts     []int
+	meshContacts []int
+
+	// meshOrder holds the same ids as meshContacts for one step. The contacts
+	// with more manifolds come first.
+	meshOrder []int
 
 	// joints holds the ids of the awake joints.
 	joints []int
@@ -69,17 +76,26 @@ func (w *world) addContactToGraph(c *contact) {
 	bodyA, bodyB := &w.bodies[c.edges[0].bodyId], &w.bodies[c.edges[1].bodyId]
 	c.setIndex = awakeSet
 	c.colorIndex = w.assignColor(bodyA, bodyB)
-	color := &w.constraintGraph[c.colorIndex]
-	c.localIndex = len(color.contacts)
-	color.contacts = append(color.contacts, c.contactId)
+	contacts := w.constraintGraph[c.colorIndex].contactList(c)
+	c.localIndex = len(*contacts)
+	*contacts = append(*contacts, c.contactId)
+}
+
+// contactList returns the list that holds a contact of the color.
+func (color *graphColor) contactList(c *contact) *[]int {
+	if c.flags&simMeshContact != 0 && c.colorIndex != overflowIndex {
+		return &color.meshContacts
+	}
+	return &color.contacts
 }
 
 func (w *world) removeContactFromGraph(c *contact) {
 	color := w.leaveColor(c.colorIndex, c.edges[0].bodyId, c.edges[1].bodyId)
+	contacts := color.contactList(c)
 	var movedIndex int
-	color.contacts, movedIndex = removeSwap(color.contacts, c.localIndex)
+	*contacts, movedIndex = removeSwap(*contacts, c.localIndex)
 	if movedIndex != nullIndex {
-		w.contacts[color.contacts[c.localIndex]].localIndex = c.localIndex
+		w.contacts[(*contacts)[c.localIndex]].localIndex = c.localIndex
 	}
 	c.colorIndex = nullIndex
 }

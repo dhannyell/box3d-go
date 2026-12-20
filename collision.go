@@ -354,9 +354,36 @@ type ManifoldPoint struct {
 	// FeatureId identifies the point from one step to the next.
 	FeatureId uint32
 
+	// TriangleIndex is the triangle of shape A, for a mesh or a height field. It
+	// is -1 for the other shapes.
+	TriangleIndex int
+
 	// Persisted tells whether the point was there in the last step.
 	Persisted bool
+
+	// TriangleFeature is the part of the triangle that the normal belongs to.
+	// It is FeatureNone without a triangle.
+	TriangleFeature TriangleFeature
+
+	// MeshFlags tells how a mesh made the point. It helps to debug.
+	MeshFlags MeshContactFlags
 }
+
+// MeshContactFlags tells how a contact point with a triangle was made.
+type MeshContactFlags uint8
+
+const (
+	// MeshContactHullFace means that the normal came from a face of the hull.
+	MeshContactHullFace MeshContactFlags = 1 << iota
+
+	// MeshContactSnapped means that the normal of the triangle replaced
+	// another one, which belongs to a neighbor.
+	MeshContactSnapped
+
+	// MeshContactDeep means that the overlap was too deep to leave the point to
+	// a neighbor.
+	MeshContactDeep
+)
 
 // Manifold holds the contact points of two bodies that share one normal.
 // Shapes a little apart can have points too. See

@@ -328,3 +328,21 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: the same nodes, triangles, angles and rings, bit for bit, and the
   same results of the queries.
 - Test: TestMathConformance in conformance_test.go
+
+### D-023 The mesh contacts use memory that grows
+
+- File: mesh_contact.go, mesh_cull.go, contact.go, shape.go and query.go
+  (upstream `mesh_contact.c`)
+- Tier: T2
+- Reason: the reference takes its buffers from an arena and from the stack. The
+  port has one set of slices in the world, so a step does not
+  allocate after the first ones. The executor will need one set for each worker.
+  `CollideMeshAndHull` and `CollideMeshAndSphere` return a slice in place of a
+  buffer with a capacity. `WorldId.CollideMover` calls back once for each plane,
+  and not once for each shape with a list of planes. `ShapeId.GetClosestPoint`
+  panics for a mesh, where the reference asserts.
+- Behaviour: the same manifolds and worlds, bit for bit. One part looks wrong in
+  the reference, and the port keeps it: a fast body begins to touch a mesh
+  sensor when the box of its path overlaps the box of the mesh, also without a
+  triangle on the path.
+- Test: TestMathConformance in conformance_test.go

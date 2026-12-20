@@ -65,13 +65,19 @@ func (c *continuousSweep) testShape(s *shape) {
 	}
 	w := c.world
 	var pointsA, pointsB [2]Vec3
-	output := TimeOfImpact(&TOIInput{
-		ProxyA:      s.proxy(&pointsA),
+	input := TOIInput{
 		ProxyB:      c.shape.proxy(&pointsB),
 		SweepA:      w.bodySim(&w.bodies[s.bodyId]).relativeSweep(c.base),
 		SweepB:      c.sweep,
 		MaxFraction: c.fraction,
-	})
+	}
+	var output TOIOutput
+	if s.shapeType == MeshShape {
+		output = s.meshTimeOfImpact(&input, c.shape)
+	} else {
+		input.ProxyA = s.proxy(&pointsA)
+		output = TimeOfImpact(&input)
+	}
 
 	if s.sensorIndex != nullIndex {
 		if output.Fraction <= c.fraction && c.sensorHitCount < maxContinuousSensorHits {
@@ -98,22 +104,72 @@ func (c *continuousSweep) testShape(s *shape) {
 	c.fraction = output.Fraction
 }
 
+// meshTimeOfImpact finds when a fast convex shape hits a mesh that does not
+// move. Without a hit, the fraction is zero.
+func (s *shape) meshTimeOfImpact(input *TOIInput, fast *shape) TOIOutput {
+	sweepA, sweepB := &input.SweepA, &input.SweepB
+	meshPose := Transform{P: sweepA.C1.Sub(RotateVector(sweepA.Q1, sweepA.LocalCenter)), Q: sweepA.Q1}
+	// GetSweepTransform would round these two poses.
+	start := Transform{P: sweepB.C1.Sub(RotateVector(sweepB.Q1, sweepB.LocalCenter)), Q: sweepB.Q1}
+	end := Transform{P: sweepB.C2.Sub(RotateVector(sweepB.Q2, sweepB.LocalCenter)), Q: sweepB.Q2}
+	center1 := InvTransformPoint(meshPose, TransformPoint(start, fast.localCentroid))
+	center2 := InvTransformPoint(meshPose, TransformPoint(end, fast.localCentroid))
+	coreRadius := MaxFloat(float32(0.5*fast.minExtent()), LinearSlop)
+	swept := fast.computeSweptAABB(start, GetSweepTransform(sweepB, input.MaxFraction))
+
+	var best TOIOutput
+	keep := func(output TOIOutput) {
+		if 0 < output.Fraction && output.Fraction < input.MaxFraction {
+			best = output
+			input.MaxFraction = output.Fraction
+		}
+	}
+	core := [1]Vec3{fast.localCentroid}
+	QueryMesh(&s.mesh, AABBTransform(InvertTransform(meshPose), swept), func(_ int, triangle [3]Vec3) bool {
+		// Skip a triangle that the center starts behind, or that it only
+		// approaches.
+		normal := Cross(triangle[1].Sub(triangle[0]), triangle[2].Sub(triangle[0])).Normalize()
+		offset1, offset2 := normal.Dot(center1.Sub(triangle[0])), normal.Dot(center2.Sub(triangle[0]))
+		if offset1 < 0 || (s.sensorIndex == nullIndex && offset1-offset2 < coreRadius && offset2 > coreRadius) {
+			return true
+		}
+
+		input.ProxyA = ShapeProxy{Points: triangle[:]}
+		output := TimeOfImpact(input)
+		if output.Fraction == 0 {
+			// The shape touches the triangle at the start. A small sphere at its
+			// center still must not pass through.
+			coreInput := *input
+			coreInput.ProxyB = ShapeProxy{Points: core[:], Radius: coreRadius + LinearSlop}
+			output = TimeOfImpact(&coreInput)
+		}
+		keep(output)
+		return true
+	})
+	return best
+}
+
+// minExtent returns how thick a convex shape is around its center.
+func (s *shape) minExtent() float32 {
+	if s.shapeType == HullShape {
+		return s.hull.innerRadius
+	}
+	return s.radius()
+}
+
 // isFast reports whether a shape moves so far that it can pass through a thin
 // shape. The chord is the rotation, as the length of an arc of radius 1.
 func (s *shape) isFast(center1, center2 Vec3, rotationChord, safetyFactor float32) bool {
-	var radius, minExtent float32
+	var radius float32
 	switch s.shapeType {
 	case SphereShape:
 		radius = s.sphere.Radius
-		minExtent = radius
 	case CapsuleShape:
-		minExtent = s.capsule.Radius
-		radius = float32(0.5*s.capsule.Center1.Distance(s.capsule.Center2)) + minExtent
+		radius = float32(0.5*s.capsule.Center1.Distance(s.capsule.Center2)) + s.capsule.Radius
 	default:
 		radius = farthestPointOnAABB(s.hull.aabb, s.localCentroid).Distance(s.localCentroid)
-		minExtent = s.hull.innerRadius
 	}
-	return center1.Distance(center2)+float32(rotationChord*radius) > safetyFactor*minExtent
+	return center1.Distance(center2)+float32(rotationChord*radius) > safetyFactor*s.minExtent()
 }
 
 // solveContinuous stops a fast body where it first hits another body. A bullet
@@ -141,7 +197,7 @@ func (context *stepContext) solveContinuous(simIndex int) {
 		c.shape = s
 		box := s.aabb
 		s.aabb = OffsetAABB(s.computeAABB(end), base)
-		if s.sensorIndex != nullIndex {
+		if s.sensorIndex != nullIndex || !s.isConvex() {
 			continue
 		}
 

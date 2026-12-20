@@ -89,6 +89,38 @@ func (id ShapeId) GetSurfaceMaterial() SurfaceMaterial {
 	return *s.firstMaterial()
 }
 
+// GetMeshMaterialCount returns the number of materials of the shape. It is one
+// unless the [ShapeDef] had more.
+func (id ShapeId) GetMeshMaterialCount() int {
+	_, s := readShape(id)
+	return max(len(s.materials), 1)
+}
+
+// SetMeshMaterial replaces one of the materials of a mesh. The index is the one
+// in [ShapeDef].Materials. The next step uses the material, also for the
+// contacts that exist.
+func (id ShapeId) SetMeshMaterial(material SurfaceMaterial, index int) {
+	if !isValidMaterial(&material) {
+		panic("box3d: the surface material has a value that is negative or not valid")
+	}
+	w, s := changeShape(id)
+	*s.mustHaveMaterial(index) = material
+	w.invalidateRecycling(s)
+}
+
+// GetMeshSurfaceMaterial returns one of the materials of a mesh.
+func (id ShapeId) GetMeshSurfaceMaterial(index int) SurfaceMaterial {
+	_, s := readShape(id)
+	return *s.mustHaveMaterial(index)
+}
+
+func (s *shape) mustHaveMaterial(index int) *SurfaceMaterial {
+	if index < 0 || index >= max(len(s.materials), 1) {
+		panic("box3d: the shape has no material with that index, see GetMeshMaterialCount")
+	}
+	return s.meshMaterial(index)
+}
+
 // resetProxy destroys the contacts of a shape, and puts it in its tree again.
 func (w *world) resetProxy(s *shape) {
 	b := &w.bodies[s.bodyId]
@@ -182,11 +214,15 @@ func (id ShapeId) GetCapsule() Capsule { return id.mustHaveType(CapsuleShape, "G
 // GetHull returns the hull of the shape. It panics for another type.
 func (id ShapeId) GetHull() *HullData { return id.mustHaveType(HullShape, "GetHull").hull }
 
+// GetMesh returns the mesh of the shape, with its scale. It panics for another
+// type.
+func (id ShapeId) GetMesh() Mesh { return id.mustHaveType(MeshShape, "GetMesh").mesh }
+
 // setGeometry replaces the geometry of a shape. The argument geometry holds
 // only the type and the geometry.
 func (w *world) setGeometry(s *shape, geometry shape) {
 	s.shapeType = geometry.shapeType
-	s.sphere, s.capsule, s.hull = geometry.sphere, geometry.capsule, geometry.hull
+	s.sphere, s.capsule, s.hull, s.mesh = geometry.sphere, geometry.capsule, geometry.hull, geometry.mesh
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()
 	w.resetProxy(s)
@@ -221,6 +257,15 @@ func (id ShapeId) SetHull(hull *HullData) {
 		return
 	}
 	w.setGeometry(s, shape{shapeType: HullShape, hull: hull})
+}
+
+// SetMesh turns the shape into a mesh. See [CreateMeshShape]. The bodies that
+// touch it wake up. It does not change the mass of the body: call
+// ApplyMassFromShapes for that.
+func (id ShapeId) SetMesh(mesh *MeshData, scale Vec3) {
+	checkMesh(mesh, scale, "SetMesh")
+	w, s := changeShape(id)
+	w.setGeometry(s, shape{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
 }
 
 // equalHulls skips the faces and the planes, which follow from the rest.
