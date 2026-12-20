@@ -313,7 +313,7 @@ func (d *distanceJoint) force(_ *joint, _ Quat, offset Vec3, invH float32) Vec3 
 
 func (d *distanceJoint) linearImpulse() float32 { return AbsFloat(d.totalImpulse()) }
 
-func (d *distanceJoint) linearSeparation(_ Quat, offset Vec3) float32 {
+func (d *distanceJoint) linearSeparation(_ *joint, _ Quat, offset Vec3) float32 {
 	length := offset.Len()
 	switch {
 	case !d.enableSpring:

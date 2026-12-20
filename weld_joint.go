@@ -123,19 +123,19 @@ func (d *weldJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {
 	return d.pointImpulse.Mul(invH)
 }
 
-func (d *weldJoint) angularImpulse() Vec3   { return d.rotationImpulse }
-func (d *weldJoint) linearImpulse() float32 { return d.pointImpulse.Len() }
+func (d *weldJoint) angularImpulse(Quat, Quat) Vec3 { return d.rotationImpulse }
+func (d *weldJoint) linearImpulse() float32         { return d.pointImpulse.Len() }
 
-func (d *weldJoint) linearSeparation(_ Quat, offset Vec3) float32 {
+func (d *weldJoint) linearSeparation(_ *joint, _ Quat, offset Vec3) float32 {
 	if d.linearHertz != 0 {
 		return 0
 	}
 	return offset.Len()
 }
 
-func (d *weldJoint) angularSeparation(relQ Quat) float32 {
+func (d *weldJoint) angularSeparation(_ *joint, rotationA, rotationB Quat) float32 {
 	if d.angularHertz != 0 {
 		return 0
 	}
-	return GetQuatAngle(relQ)
+	return GetQuatAngle(InvMulQuat(rotationA, rotationB))
 }

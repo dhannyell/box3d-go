@@ -263,16 +263,15 @@ func (j *joint) slider() slider {
 	return slider{rB: rB, offset: offset, armA: rA.Add(offset)}
 }
 
-func (s *slider) along(rotationA Quat, axis Vec3) sliderAxis {
-	axis = RotateVector(rotationA, axis)
+func (s *slider) along(axis Vec3) sliderAxis {
 	return sliderAxis{axis: axis, sA: Cross(s.armA, axis), sB: Cross(s.rB, axis)}
 }
 
 func (d *prismaticJoint) warmStart(j *joint) {
 	s := j.slider()
-	x := s.along(j.motion.rotationA, d.axes.Cx)
-	y := s.along(j.motion.rotationA, d.axes.Cy)
-	z := s.along(j.motion.rotationA, d.axes.Cz)
+	x := s.along(RotateVector(j.motion.rotationA, d.axes.Cx))
+	y := s.along(RotateVector(j.motion.rotationA, d.axes.Cy))
+	z := s.along(RotateVector(j.motion.rotationA, d.axes.Cz))
 
 	axial, perp := d.springImpulse+d.motorImpulse+d.lowerImpulse-d.upperImpulse, d.perpImpulse
 	j.applyMoments(
@@ -290,6 +289,11 @@ func (j *joint) applyMoments(impulse, momentA, momentB Vec3) {
 	b.w = b.w.Add(MulMV(b.invI, momentB))
 }
 
+// applyAlong gives an impulse on one axis.
+func (j *joint) applyAlong(x *sliderAxis, impulse float32) {
+	j.applyMoments(x.axis.Mul(impulse), x.sA.Mul(impulse), x.sB.Mul(impulse))
+}
+
 func (d *prismaticJoint) solve(j *joint, step jointStep) {
 	s := j.slider()
 	d.solveAxis(j, step, &s)
@@ -301,7 +305,9 @@ func (d *prismaticJoint) solve(j *joint, step jointStep) {
 		}
 		j.solveRotation(&d.rotationMass, soft, c, &d.rotationImpulse)
 	}
-	d.solvePerp(j, step, &s)
+	y := s.along(RotateVector(j.motion.rotationA, d.axes.Cy))
+	z := s.along(RotateVector(j.motion.rotationA, d.axes.Cz))
+	j.solveAcross(step, &s, &y, &z, &d.perpImpulse)
 }
 
 // solveAxis solves the spring, the motor and the limits of the slider.
@@ -309,7 +315,7 @@ func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
 	if !d.enableSpring && !d.enableMotor && !d.enableLimit {
 		return
 	}
-	x := s.along(j.motion.rotationA, d.axes.Cx)
+	x := s.along(RotateVector(j.motion.rotationA, d.axes.Cx))
 	translation := s.offset.Dot(x.axis)
 
 	// A mass from the start of the step makes a joint under stress diverge.
@@ -317,9 +323,7 @@ func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
 		x.sA.Dot(MulMV(j.bodyA.invI, x.sA)) + x.sB.Dot(MulMV(j.bodyB.invI, x.sB)))
 
 	speed := func() float32 { return j.relativeVelocity(s.armA, s.rB).Dot(x.axis) }
-	apply := func(impulse float32) {
-		j.applyMoments(x.axis.Mul(impulse), x.sA.Mul(impulse), x.sB.Mul(impulse))
-	}
+	apply := func(impulse float32) { j.applyAlong(&x, impulse) }
 
 	if d.enableSpring {
 		bias := float32(d.spring.biasRate * (translation - d.targetTranslation))
@@ -354,11 +358,8 @@ func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
 	}
 }
 
-// solvePerp keeps body B on the axis.
-func (d *prismaticJoint) solvePerp(j *joint, step jointStep, s *slider) {
-	y := s.along(j.motion.rotationA, d.axes.Cy)
-	z := s.along(j.motion.rotationA, d.axes.Cz)
-
+// solveAcross keeps body B on the x axis, with the two axes across it.
+func (j *joint) solveAcross(step jointStep, s *slider, y, z *sliderAxis, total *Vec2) {
 	a, b := &j.bodyA, &j.bodyB
 	m := a.invMass + b.invMass
 	kyy := m + y.sA.Dot(MulMV(a.invI, y.sA)) + y.sB.Dot(MulMV(b.invI, y.sB))
@@ -368,14 +369,10 @@ func (d *prismaticJoint) solvePerp(j *joint, step jointStep, s *slider) {
 
 	velocity := j.relativeVelocity(s.armA, s.rB)
 	cdot := Vec2{X: y.axis.Dot(velocity), Y: z.axis.Dot(velocity)}
-	soft := rigid
-	if step.useBias {
-		soft = j.constraintSoftness
-		c := Vec2{X: y.axis.Dot(s.offset), Y: z.axis.Dot(s.offset)}
-		cdot = add2(cdot, mulSV2(soft.biasRate, c))
-	}
-	impulse := soft.impulse2(solve2(k, cdot), d.perpImpulse)
-	d.perpImpulse = add2(d.perpImpulse, impulse)
+	c := Vec2{X: y.axis.Dot(s.offset), Y: z.axis.Dot(s.offset)}
+	soft := j.tuning(step.useBias)
+	impulse := soft.impulse2(solve2(k, add2(cdot, mulSV2(soft.biasRate, c))), *total)
+	*total = add2(*total, impulse)
 	j.applyMoments(
 		Blend2(impulse.X, y.axis, impulse.Y, z.axis),
 		Blend2(impulse.X, y.sA, impulse.Y, z.sA),
@@ -391,7 +388,7 @@ func (d *prismaticJoint) force(j *joint, rotationA Quat, _ Vec3, invH float32) V
 	return RotateVector(rotationA, RotateVector(j.localFrameA.Q, impulse.Mul(invH)))
 }
 
-func (d *prismaticJoint) angularImpulse() Vec3 { return d.rotationImpulse }
+func (d *prismaticJoint) angularImpulse(Quat, Quat) Vec3 { return d.rotationImpulse }
 
 // linearImpulse leaves the spring out, as the reference does.
 func (d *prismaticJoint) linearImpulse() float32 {
@@ -402,22 +399,28 @@ func (d *prismaticJoint) linearImpulse() float32 {
 	}.Len()
 }
 
-// linearSeparation uses the x axis of body A, and one of the two directions
+func (d *prismaticJoint) linearSeparation(_ *joint, rotationA Quat, offset Vec3) float32 {
+	return axisSeparation(rotationA, offset, d.enableLimit, d.lowerTranslation, d.upperTranslation)
+}
+
+// axisSeparation uses the x axis of body A, and one of the two directions
 // across it, as the reference does.
-func (d *prismaticJoint) linearSeparation(rotationA Quat, offset Vec3) float32 {
+func axisSeparation(rotationA Quat, offset Vec3, enableLimit bool, lower, upper float32) float32 {
 	axis := RotateVector(rotationA, Vec3AxisX())
 	perp := Perp(axis).Dot(offset)
 	var past float32
-	if d.enableLimit {
+	if enableLimit {
 		translation := axis.Dot(offset)
-		if translation < d.lowerTranslation {
-			past = d.lowerTranslation - translation
+		if translation < lower {
+			past = lower - translation
 		}
-		if d.upperTranslation < translation {
-			past = translation - d.upperTranslation
+		if upper < translation {
+			past = translation - upper
 		}
 	}
 	return sqrt(float32(perp*perp) + float32(past*past))
 }
 
-func (d *prismaticJoint) angularSeparation(relQ Quat) float32 { return GetQuatAngle(relQ) }
+func (d *prismaticJoint) angularSeparation(_ *joint, rotationA, rotationB Quat) float32 {
+	return GetQuatAngle(InvMulQuat(rotationA, rotationB))
+}

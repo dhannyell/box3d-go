@@ -35,8 +35,7 @@ type revoluteJoint struct {
 	upperImpulse  float32
 
 	axis      Vec3
-	perpAxisX Vec3
-	perpAxisY Vec3
+	perpAxes  hingeAxes
 	axialMass float32
 	spring    softness
 
@@ -234,7 +233,7 @@ func (*revoluteJoint) jointType() JointType { return RevoluteJoint }
 func (d *revoluteJoint) prepare(j *joint, h float32, warmStarting bool) {
 	d.axis = RotateVector(j.frameA.Q, Vec3AxisZ())
 	d.axialMass = inverseMass(d.axis.Dot(MulMV(j.invInertiaSum(), d.axis)))
-	d.updatePerpAxes(j.frameA.Q, relativeRotation(j.frameA.Q, j.frameB.Q))
+	d.perpAxes = makeHingeAxes(j.frameA.Q, relativeRotation(j.frameA.Q, j.frameB.Q))
 	d.spring = makeSoft(d.hertz, d.dampingRatio, h)
 
 	if !warmStarting {
@@ -247,22 +246,16 @@ func (d *revoluteJoint) prepare(j *joint, h float32, warmStarting bool) {
 	}
 }
 
-func (d *revoluteJoint) updatePerpAxes(quatA, relQ Quat) {
-	jacobian := func(axis Vec3) Vec3 {
-		return RotateVector(quatA, axis.Mul(relQ.S).Add(Cross(relQ.V, axis))).Mul(0.5)
-	}
-	d.perpAxisX = jacobian(Vec3AxisX())
-	d.perpAxisY = jacobian(Vec3AxisY())
-}
+func (d *revoluteJoint) angularImpulse(Quat, Quat) Vec3 { return d.moment() }
 
-func (d *revoluteJoint) angularImpulse() Vec3 {
+func (d *revoluteJoint) moment() Vec3 {
 	axialImpulse := d.springImpulse + d.motorImpulse + d.lowerImpulse - d.upperImpulse
-	return MulAdd(Blend2(d.perpImpulse.X, d.perpAxisX, d.perpImpulse.Y, d.perpAxisY), axialImpulse, d.axis)
+	return MulAdd(d.perpAxes.blend(d.perpImpulse), axialImpulse, d.axis)
 }
 
 func (d *revoluteJoint) warmStart(j *joint) {
 	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.pointImpulse, d.angularImpulse())
+	j.applyImpulse(rA, rB, d.pointImpulse, d.moment())
 }
 
 func (d *revoluteJoint) solve(j *joint, step jointStep) {
@@ -272,7 +265,10 @@ func (d *revoluteJoint) solve(j *joint, step jointStep) {
 		if d.enableSpring || d.enableMotor || d.enableLimit {
 			d.solveAxis(j, step, GetTwistAngle(relQ))
 		}
-		d.solvePerp(j, step, quatA, relQ)
+
+		d.perpAxes = makeHingeAxes(quatA, relQ)
+		invMass := d.perpAxes.invMass(j.invInertiaSum())
+		j.solveHinge(&d.perpAxes, invMass, j.tuning(step.useBias), relQ, &d.perpImpulse)
 	}
 
 	rA, rB := j.anchors()
@@ -323,36 +319,16 @@ func (d *revoluteJoint) solveAxis(j *joint, step jointStep, angle float32) {
 	j.bodyB.w = MulAdd(j.bodyB.w, total, gB)
 }
 
-// solvePerp keeps the two z axes parallel.
-func (d *revoluteJoint) solvePerp(j *joint, step jointStep, quatA, relQ Quat) {
-	d.updatePerpAxes(quatA, relQ)
-	invInertiaSum := j.invInertiaSum()
-	kxx := d.perpAxisX.Dot(MulMV(invInertiaSum, d.perpAxisX))
-	kyy := d.perpAxisY.Dot(MulMV(invInertiaSum, d.perpAxisY))
-	kxy := d.perpAxisX.Dot(MulMV(invInertiaSum, d.perpAxisY))
-	k := mat2{cx: Vec2{X: kxx, Y: kxy}, cy: Vec2{X: kxy, Y: kyy}}
-
-	wRel := j.bodyB.w.Sub(j.bodyA.w)
-	cdot := Vec2{X: wRel.Dot(d.perpAxisX), Y: wRel.Dot(d.perpAxisY)}
-	soft := rigid
-	if step.useBias {
-		soft = j.constraintSoftness
-		cdot = add2(cdot, mulSV2(soft.biasRate, Vec2{X: relQ.V.X, Y: relQ.V.Y}))
-	}
-	impulse := soft.impulse2(solve2(k, cdot), d.perpImpulse)
-	d.perpImpulse = add2(d.perpImpulse, impulse)
-	j.applyAngular(Blend2(impulse.X, d.perpAxisX, impulse.Y, d.perpAxisY))
-}
-
 func (d *revoluteJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {
 	return d.pointImpulse.Mul(invH)
 }
 
 func (d *revoluteJoint) linearImpulse() float32 { return d.pointImpulse.Len() }
 
-func (d *revoluteJoint) linearSeparation(_ Quat, offset Vec3) float32 { return offset.Len() }
+func (d *revoluteJoint) linearSeparation(_ *joint, _ Quat, offset Vec3) float32 { return offset.Len() }
 
-func (d *revoluteJoint) angularSeparation(relQ Quat) float32 {
+func (d *revoluteJoint) angularSeparation(_ *joint, rotationA, rotationB Quat) float32 {
+	relQ := InvMulQuat(rotationA, rotationB)
 	if d.enableLimit {
 		if angle := GetTwistAngle(relQ); angle < d.lowerAngle || d.upperAngle < angle {
 			return GetQuatAngle(relQ)

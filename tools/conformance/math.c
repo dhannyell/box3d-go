@@ -2449,12 +2449,12 @@ static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId
 	float hertz = pickNumber( part, 18, 5, 0.0f, 2.5f ), damping = pickNumber( part, 90, 4, 0.0f, 0.5f );
 	float lower = pickNumber( part, 23, 5, -1.0f, 0.25f ), upper = pickNumber( part, 29, 6, 0.0f, 0.25f );
 	float strength = pickNumber( part, 31, 6, 0.0f, 400.0f ), speed = pickNumber( part, 37, 5, -4.0f, 2.0f );
-	switch ( pick % 6 )
+	switch ( pick % 10 )
 	{
 		case 0:
 		{
 			b3DistanceJointDef def = b3DefaultDistanceJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			// Two anchors at one point have no axis.
 			def.base.localFrameB.p = b3Vec3_zero;
 			def.length = pickNumber( part, 41, 6, 0.3f, 0.3f );
@@ -2474,13 +2474,13 @@ static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId
 		case 1:
 		{
 			b3FilterJointDef def = b3DefaultFilterJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			return b3CreateFilterJoint( worldId, &def );
 		}
 		case 2:
 		{
 			b3PrismaticJointDef def = b3DefaultPrismaticJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			def.enableSpring = spring;
 			def.hertz = hertz;
 			def.dampingRatio = damping;
@@ -2496,7 +2496,7 @@ static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId
 		case 3:
 		{
 			b3RevoluteJointDef def = b3DefaultRevoluteJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			def.enableSpring = spring;
 			def.hertz = hertz;
 			def.dampingRatio = damping;
@@ -2513,7 +2513,7 @@ static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId
 		case 4:
 		{
 			b3SphericalJointDef def = b3DefaultSphericalJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			def.enableSpring = spring;
 			def.hertz = hertz;
 			def.dampingRatio = damping;
@@ -2528,10 +2528,77 @@ static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId
 			def.motorVelocity = (b3Vec3){ speed, upper, lower };
 			return b3CreateSphericalJoint( worldId, &def );
 		}
+		case 5:
+		{
+			b3MotorJointDef def = b3DefaultMotorJointDef();
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
+			def.linearVelocity = (b3Vec3){ speed, upper, lower };
+			def.maxVelocityForce = motor ? 4.0f * strength : 0.0f;
+			def.angularVelocity = (b3Vec3){ lower, speed, upper };
+			def.maxVelocityTorque = part % 3 == 0 ? strength : 0.0f;
+			def.linearHertz = hertz;
+			def.linearDampingRatio = damping;
+			def.maxSpringForce = spring ? 8.0f * strength : 0.0f;
+			def.angularHertz = hertz;
+			def.angularDampingRatio = 0.5f * damping;
+			def.maxSpringTorque = limit ? 2.0f * strength : 0.0f;
+			return b3CreateMotorJoint( worldId, &def );
+		}
+		case 6:
+		{
+			b3ParallelJointDef def = b3DefaultParallelJointDef();
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
+			def.hertz = hertz;
+			def.dampingRatio = damping;
+			def.maxTorque = spring ? strength : FLT_MAX;
+			return b3CreateParallelJoint( worldId, &def );
+		}
+		case 7:
+		{
+			b3MotionLockJointDef def = b3DefaultMotionLockJointDef();
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
+			if ( part % 3 == 0 )
+			{
+				// An anchor at the center of mass cannot turn body B.
+				def.base.localFrameB.p = b3Vec3_zero;
+			}
+			def.lockLinearX = spring;
+			def.lockLinearY = limit;
+			def.lockLinearZ = part % 5 < 3;
+			def.lockAngularXY = part % 7 < 4;
+			return b3CreateMotionLockJoint( worldId, &def );
+		}
+		case 8:
+		{
+			b3WheelJointDef def = b3DefaultWheelJointDef();
+			// An odd number starts the joint at rest. Its mass is too old for a wheel
+			// that is far from its axis, which tears the world apart.
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 | 1 );
+			def.base.forceThreshold = 4.0f * strength;
+			def.base.torqueThreshold = 0.5f * strength;
+			def.enableSuspensionSpring = spring;
+			def.suspensionHertz = hertz;
+			def.suspensionDampingRatio = damping;
+			def.enableSuspensionLimit = limit;
+			def.lowerSuspensionLimit = lower;
+			def.upperSuspensionLimit = upper;
+			def.enableSpinMotor = motor;
+			def.maxSpinTorque = strength;
+			def.spinSpeed = 2.0f * speed;
+			def.enableSteering = part % 5 < 3;
+			def.steeringHertz = 2.0f * hertz;
+			def.steeringDampingRatio = damping;
+			def.targetSteeringAngle = 0.5f * speed;
+			def.maxSteeringTorque = strength;
+			def.enableSteeringLimit = part % 7 < 4;
+			def.lowerSteeringLimit = lower;
+			def.upperSteeringLimit = upper;
+			return b3CreateWheelJoint( worldId, &def );
+		}
 		default:
 		{
 			b3WeldJointDef def = b3DefaultWeldJointDef();
-			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 6 );
+			pickJoint( &def.base, bodyIdA, bodyIdB, pick / 10 );
 			def.linearHertz = spring ? hertz : 0.0f;
 			def.linearDampingRatio = damping;
 			def.angularHertz = limit ? 2.0f * hertz : 0.0f;
@@ -2688,6 +2755,92 @@ static void changeTraceJoint( b3JointId id, int pick, int part )
 					b3SphericalJoint_SetMaxMotorTorque( id, 800.0f * value );
 					return;
 			}
+		case b3_motorJoint:
+			switch ( function % 6 )
+			{
+				case 0:
+					b3MotorJoint_SetLinearVelocity( id, (b3Vec3){ other, 3.0f * other, value } );
+					b3MotorJoint_SetAngularVelocity( id, (b3Vec3){ 3.0f * other, value, other } );
+					return;
+				case 1:
+					b3MotorJoint_SetMaxVelocityForce( id, 2000.0f * value );
+					return;
+				case 2:
+					b3MotorJoint_SetMaxVelocityTorque( id, 800.0f * value );
+					return;
+				case 3:
+					b3MotorJoint_SetLinearHertz( id, 4.0f * value );
+					b3MotorJoint_SetLinearDampingRatio( id, value );
+					return;
+				case 4:
+					b3MotorJoint_SetAngularHertz( id, 4.0f * value );
+					b3MotorJoint_SetAngularDampingRatio( id, value );
+					return;
+				default:
+					b3MotorJoint_SetMaxSpringForce( id, 4000.0f * value );
+					b3MotorJoint_SetMaxSpringTorque( id, 1000.0f * value );
+					return;
+			}
+		case b3_parallelJoint:
+			if ( flag )
+			{
+				b3ParallelJoint_SetSpringHertz( id, 4.0f * value );
+				b3ParallelJoint_SetSpringDampingRatio( id, value );
+			}
+			else
+			{
+				b3ParallelJoint_SetMaxTorque( id, 800.0f * value );
+			}
+			return;
+		case b3_motionLockJoint:
+			if ( function % 4 == 3 )
+			{
+				b3MotionLockJoint_EnableAngularLock( id, flag );
+			}
+			else
+			{
+				b3MotionLockJoint_EnableLinearLock( id, function % 4, flag );
+			}
+			return;
+		case b3_wheelJoint:
+			switch ( function % 10 )
+			{
+				case 0:
+					b3WheelJoint_EnableSuspension( id, flag );
+					return;
+				case 1:
+					b3WheelJoint_SetSuspensionHertz( id, 4.0f * value );
+					b3WheelJoint_SetSuspensionDampingRatio( id, value );
+					return;
+				case 2:
+					b3WheelJoint_EnableSuspensionLimit( id, flag );
+					return;
+				case 3:
+					b3WheelJoint_SetSuspensionLimits( id, b3MinFloat( value, other ), b3MaxFloat( value, other ) );
+					return;
+				case 4:
+					b3WheelJoint_EnableSpinMotor( id, flag );
+					return;
+				case 5:
+					b3WheelJoint_SetSpinMotorSpeed( id, 5.0f * other );
+					b3WheelJoint_SetMaxSpinTorque( id, 800.0f * value );
+					return;
+				case 6:
+					b3WheelJoint_EnableSteering( id, flag );
+					return;
+				case 7:
+					b3WheelJoint_SetSteeringHertz( id, 4.0f * value );
+					b3WheelJoint_SetSteeringDampingRatio( id, value );
+					b3WheelJoint_SetMaxSteeringTorque( id, 800.0f * value );
+					b3WheelJoint_SetTargetSteeringAngle( id, 3.0f * other );
+					return;
+				case 8:
+					b3WheelJoint_EnableSteeringLimit( id, flag );
+					return;
+				default:
+					b3WheelJoint_SetSteeringLimits( id, b3MinFloat( value, other ), b3MaxFloat( value, other ) );
+					return;
+			}
 		case b3_weldJoint:
 			if ( flag )
 			{
@@ -2746,6 +2899,12 @@ static int putJoints( float* out, b3World* world )
 				numbers[2] = b3SphericalJoint_GetConeAngle( id );
 				numbers[3] = b3SphericalJoint_GetTwistAngle( id );
 				torque = b3Add( torque, b3SphericalJoint_GetMotorTorque( id ) );
+				break;
+			case b3_wheelJoint:
+				numbers[2] = b3WheelJoint_GetSpinSpeed( id );
+				numbers[3] = b3WheelJoint_GetSpinTorque( id );
+				numbers[4] = b3WheelJoint_GetSteeringAngle( id );
+				numbers[5] = b3WheelJoint_GetSteeringTorque( id );
 				break;
 			default:
 				break;
@@ -2809,7 +2968,8 @@ static bool isTornApart( b3World* world )
 	for ( int i = 0; i < set->bodyStates.count; ++i )
 	{
 		const b3BodyState* state = set->bodyStates.data + i;
-		if ( b3LengthSquared( state->angularVelocity ) > 1.0e6f || b3LengthSquared( state->linearVelocity ) > 1.0e6f )
+		// A number that is not valid also fails this test.
+		if ( !( b3LengthSquared( state->angularVelocity ) <= 1.0e6f && b3LengthSquared( state->linearVelocity ) <= 1.0e6f ) )
 		{
 			return true;
 		}
@@ -3982,7 +4142,7 @@ int main( void )
 		}
 		outCount = contactSteps( out, in, inCount );
 	} );
-	CASES( "jointSteps", 128, "", {
+	CASES( "jointSteps", 200, "", {
 		inCount = 252;
 		in[0] = (float)( c % 3 );
 		in[1] = (float)( ( randomBits() >> 8 ) % 1000000 );

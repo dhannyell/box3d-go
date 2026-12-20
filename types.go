@@ -526,12 +526,16 @@ type JointType int
 
 // The numbers are those of the reference.
 const (
-	DistanceJoint  JointType = 1
-	FilterJoint    JointType = 2
-	PrismaticJoint JointType = 4
-	RevoluteJoint  JointType = 5
-	SphericalJoint JointType = 6
-	WeldJoint      JointType = 7
+	ParallelJoint   JointType = 0
+	DistanceJoint   JointType = 1
+	FilterJoint     JointType = 2
+	MotorJoint      JointType = 3
+	PrismaticJoint  JointType = 4
+	RevoluteJoint   JointType = 5
+	SphericalJoint  JointType = 6
+	WeldJoint       JointType = 7
+	WheelJoint      JointType = 8
+	MotionLockJoint JointType = 11
 )
 
 // JointDef holds what the definitions of all the joints share.
@@ -767,6 +771,133 @@ type WeldJointDef struct {
 
 // DefaultWeldJointDef returns the stiffest weld.
 func DefaultWeldJointDef() WeldJointDef { return WeldJointDef{JointDef: defaultJointDef()} }
+
+// MotorJointDef defines a joint that drives body B relative to body A. Each of
+// its four parts is off while its largest force or torque is zero, so set at
+// least one of them.
+type MotorJointDef struct {
+	JointDef
+
+	// LinearVelocity is the velocity of anchor B relative to anchor A, in
+	// meters per second and in world space. MaxVelocityForce is in newtons.
+	LinearVelocity   Vec3
+	MaxVelocityForce float32
+
+	// AngularVelocity is in radians per second and in world space.
+	// MaxVelocityTorque is in newton-meters.
+	AngularVelocity   Vec3
+	MaxVelocityTorque float32
+
+	// A spring pulls anchor B to anchor A. LinearHertz is its stiffness, in
+	// cycles per second, and at a LinearDampingRatio of 1 it does not swing.
+	LinearHertz        float32
+	LinearDampingRatio float32
+	MaxSpringForce     float32
+
+	// Another spring turns frame B to frame A.
+	AngularHertz        float32
+	AngularDampingRatio float32
+	MaxSpringTorque     float32
+}
+
+// DefaultMotorJointDef returns a motor that does nothing yet.
+func DefaultMotorJointDef() MotorJointDef { return MotorJointDef{JointDef: defaultJointDef()} }
+
+// ParallelJointDef defines a spring that keeps the z axes of the two frames
+// parallel. Use it to keep a body upright.
+type ParallelJointDef struct {
+	JointDef
+
+	// Hertz is the stiffness of the spring, in cycles per second.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio float32
+
+	// MaxTorque is the largest torque of the spring, in newton-meters.
+	MaxTorque float32
+}
+
+// DefaultParallelJointDef returns a spring of one cycle per second that does
+// not swing.
+func DefaultParallelJointDef() ParallelJointDef {
+	return ParallelJointDef{JointDef: defaultJointDef(), Hertz: 1, DampingRatio: 1, MaxTorque: math.MaxFloat32}
+}
+
+// MotionLockJointDef defines a joint that keeps body B on a plane, on a line or
+// at a point. With LockLinearZ and LockAngularXY, body B moves as in a 2D game.
+// The axes are those of frame A.
+type MotionLockJointDef struct {
+	JointDef
+
+	// Each of these keeps anchor B at zero on one axis.
+	LockLinearX bool
+	LockLinearY bool
+	LockLinearZ bool
+
+	// LockAngularXY lets body B turn about the z axis only.
+	LockAngularXY bool
+}
+
+// DefaultMotionLockJointDef returns a joint that locks nothing yet.
+func DefaultMotionLockJointDef() MotionLockJointDef {
+	return MotionLockJointDef{JointDef: defaultJointDef()}
+}
+
+// WheelJointDef defines a wheel. Body A is the chassis and body B is the wheel.
+//
+// The wheel moves on the x axis of frame A, which is the suspension. It spins
+// about the z axis of frame B. It can also steer, about the x axis of frame A.
+type WheelJointDef struct {
+	JointDef
+
+	// EnableSuspensionSpring pulls the wheel to where the anchors meet.
+	// SuspensionHertz is the stiffness, in cycles per second, and at a
+	// SuspensionDampingRatio of 1 the spring does not swing.
+	EnableSuspensionSpring bool
+	SuspensionHertz        float32
+	SuspensionDampingRatio float32
+
+	// EnableSuspensionLimit keeps the wheel from LowerSuspensionLimit to
+	// UpperSuspensionLimit on the x axis, in meters.
+	EnableSuspensionLimit bool
+	LowerSuspensionLimit  float32
+	UpperSuspensionLimit  float32
+
+	// EnableSpinMotor spins the wheel at SpinSpeed, in radians per second, with
+	// at most MaxSpinTorque, in newton-meters.
+	EnableSpinMotor bool
+	MaxSpinTorque   float32
+	SpinSpeed       float32
+
+	// EnableSteering lets the wheel steer. A spring turns it to
+	// TargetSteeringAngle, in radians, with at most MaxSteeringTorque, in
+	// newton-meters. Without it the wheel points forward.
+	EnableSteering       bool
+	SteeringHertz        float32
+	SteeringDampingRatio float32
+	TargetSteeringAngle  float32
+	MaxSteeringTorque    float32
+
+	// EnableSteeringLimit keeps the steering angle from LowerSteeringLimit to
+	// UpperSteeringLimit, in radians.
+	EnableSteeringLimit bool
+	LowerSteeringLimit  float32
+	UpperSteeringLimit  float32
+}
+
+// DefaultWheelJointDef returns a wheel with a soft suspension, and without a
+// motor or steering.
+func DefaultWheelJointDef() WheelJointDef {
+	return WheelJointDef{
+		JointDef:               defaultJointDef(),
+		EnableSuspensionSpring: true,
+		SuspensionHertz:        1,
+		SuspensionDampingRatio: 0.7,
+		SteeringHertz:          1,
+		SteeringDampingRatio:   0.7,
+	}
+}
 
 // JointEvent reports that the force or the torque of a joint passed a
 // threshold.

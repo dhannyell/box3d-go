@@ -280,9 +280,7 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 36 and 38 have landed, with these gaps:
   the executor lands.
 - Order 34: the compound pairs wait for `shapes2`, and the split between workers for the executor; see D-014.
 - Order 36: the draw scale of a joint waits for debug draw.
-- Order 37: the distance, prismatic, revolute, spherical and weld joints have
-  landed, and the filter joint with them. The parallel, motor, wheel and motion
-  lock joints are next. The mover, pogo and tire joints land last.
+- Order 37: every joint has landed, except for the mover, pogo and tire joints.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -294,7 +292,7 @@ file has no other dependency. The rest of order 38, the continuous stage, is in
 only ones that set it. The hits of a sensor land with the sensors.
 
 The broad phase, the islands and the graph landed before the solver, because no
-contact touches without them. The other joints of order 37 are next.
+contact touches without them. The last three joints of order 37 are next.
 
 ## The map
 

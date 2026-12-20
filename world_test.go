@@ -1125,7 +1125,7 @@ func TestStepDoesNotAllocate(t *testing.T) {
 	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 0.1})
 
 	ground := CreateBody(worldId, &groundDef)
-	for pick := range 6 {
+	for pick := range 10 {
 		createTraceJoint(worldId, ground, CreateBody(worldId, &bodyDef), pick, 0)
 	}
 

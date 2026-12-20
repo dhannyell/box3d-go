@@ -7,8 +7,8 @@
 //
 // A joint connects two bodies. [CreateRevoluteJoint] makes a hinge, for example.
 //
-// The port is at its start. Convex bodies collide, stack and sleep, and the
-// first joints connect them. Meshes, queries and sensors are not here yet. See
+// The port is at its start. Convex bodies collide, stack and sleep, and
+// joints connect them. Meshes, queries and sensors are not here yet. See
 // PORTING.md for the order of the work.
 //
 // # Scalars

@@ -285,14 +285,16 @@ func (d *sphericalJoint) prepare(j *joint, h float32, warmStarting bool) {
 	}
 }
 
-func (d *sphericalJoint) angularImpulse() Vec3 {
+func (d *sphericalJoint) angularImpulse(Quat, Quat) Vec3 { return d.moment() }
+
+func (d *sphericalJoint) moment() Vec3 {
 	impulse := MulSub(d.springImpulse.Add(d.motorImpulse), d.swingImpulse, d.swingAxis)
 	return MulAdd(impulse, d.lowerTwistImpulse-d.upperTwistImpulse, d.twistJacobian)
 }
 
 func (d *sphericalJoint) warmStart(j *joint) {
 	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.pointImpulse, d.angularImpulse())
+	j.applyImpulse(rA, rB, d.pointImpulse, d.moment())
 }
 
 func (d *sphericalJoint) solve(j *joint, step jointStep) {
@@ -364,9 +366,10 @@ func (d *sphericalJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {
 
 func (d *sphericalJoint) linearImpulse() float32 { return d.pointImpulse.Len() }
 
-func (d *sphericalJoint) linearSeparation(_ Quat, offset Vec3) float32 { return offset.Len() }
+func (d *sphericalJoint) linearSeparation(_ *joint, _ Quat, offset Vec3) float32 { return offset.Len() }
 
-func (d *sphericalJoint) angularSeparation(relQ Quat) float32 {
+func (d *sphericalJoint) angularSeparation(_ *joint, rotationA, rotationB Quat) float32 {
+	relQ := InvMulQuat(rotationA, rotationB)
 	var sum float32
 	if d.enableConeLimit {
 		sum += MaxFloat(0, GetSwingAngle(relQ)-d.coneAngle)

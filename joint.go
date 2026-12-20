@@ -58,6 +58,11 @@ type joint struct {
 	frameA, frameB Transform
 	deltaCenter    Vec3
 
+	// separation goes from anchor A to anchor B at the start of the step, and
+	// the deltas are how far each center moved since then.
+	separation     Vec3
+	deltaA, deltaB Vec3
+
 	constraintSoftness softness
 
 	// fixedRotation is true when neither body can rotate.
@@ -84,15 +89,18 @@ type jointSolver interface {
 
 	// force returns the force on body B, in world space.
 	force(j *joint, rotationA Quat, offset Vec3, invH float32) Vec3
-	angularImpulse() Vec3
+
+	// angularImpulse is on body B, in world space. It takes the world rotations
+	// of the two frames.
+	angularImpulse(quatA, quatB Quat) Vec3
 
 	// linearImpulse is the size of the impulse that the joint events compare.
 	linearImpulse() float32
 
 	// The separations tell how far the bodies are from what the joint allows.
 	// The offset goes from anchor A to anchor B.
-	linearSeparation(rotationA Quat, offset Vec3) float32
-	angularSeparation(relativeRotation Quat) float32
+	linearSeparation(j *joint, rotationA Quat, offset Vec3) float32
+	angularSeparation(j *joint, rotationA, rotationB Quat) float32
 }
 
 // jointStep is what a sub-step gives to a joint.
@@ -107,8 +115,8 @@ type jointStep struct {
 // noAngular is for a joint that does not act on the rotation.
 type noAngular struct{}
 
-func (noAngular) angularImpulse() Vec3           { return Vec3{} }
-func (noAngular) angularSeparation(Quat) float32 { return 0 }
+func (noAngular) angularImpulse(Quat, Quat) Vec3               { return Vec3{} }
+func (noAngular) angularSeparation(*joint, Quat, Quat) float32 { return 0 }
 
 func checkNonNegative(value float32, name string) {
 	if !isValidNonNegative(value) {
@@ -509,7 +517,9 @@ func (id JointId) GetConstraintForce() Vec3 {
 // step, in newton-meters. It is in world space.
 func (id JointId) GetConstraintTorque() Vec3 {
 	w, j := readJoint(id)
-	return j.solver.angularImpulse().Mul(w.invH)
+	rotationA, rotationB, _ := w.jointPose(j)
+	quatA, quatB := MulQuat(rotationA, j.localFrameA.Q), MulQuat(rotationB, j.localFrameB.Q)
+	return j.solver.angularImpulse(quatA, quatB).Mul(w.invH)
 }
 
 // GetLinearSeparation returns how far the anchors are from where the joint
@@ -517,16 +527,17 @@ func (id JointId) GetConstraintTorque() Vec3 {
 func (id JointId) GetLinearSeparation() float32 {
 	w, j := readJoint(id)
 	rotationA, _, offset := w.jointPose(j)
-	return j.solver.linearSeparation(rotationA, offset)
+	return j.solver.linearSeparation(j, rotationA, offset)
 }
 
 // GetAngularSeparation returns how far the rotation is from what the joint
-// allows, in radians. It compares the rotations of the bodies, and not the
-// ones of the local frames.
+// allows, in radians. Except for a motion lock joint, it compares the rotations
+// of the bodies, and not the ones of the local frames. It is always zero for a
+// wheel joint.
 func (id JointId) GetAngularSeparation() float32 {
 	w, j := readJoint(id)
 	rotationA, rotationB, _ := w.jointPose(j)
-	return j.solver.angularSeparation(InvMulQuat(rotationA, rotationB))
+	return j.solver.angularSeparation(j, rotationA, rotationB)
 }
 
 // GetJointEvents returns the joints that passed a threshold in the last step.
@@ -544,13 +555,13 @@ func CreateFilterJoint(worldId WorldId, def *FilterJointDef) JointId {
 // filterJoint solves nothing.
 type filterJoint struct{ noAngular }
 
-func (filterJoint) jointType() JointType                   { return FilterJoint }
-func (filterJoint) prepare(*joint, float32, bool)          {}
-func (filterJoint) warmStart(*joint)                       {}
-func (filterJoint) solve(*joint, jointStep)                {}
-func (filterJoint) force(*joint, Quat, Vec3, float32) Vec3 { return Vec3{} }
-func (filterJoint) linearImpulse() float32                 { return 0 }
-func (filterJoint) linearSeparation(Quat, Vec3) float32    { return 0 }
+func (filterJoint) jointType() JointType                        { return FilterJoint }
+func (filterJoint) prepare(*joint, float32, bool)               {}
+func (filterJoint) warmStart(*joint)                            {}
+func (filterJoint) solve(*joint, jointStep)                     {}
+func (filterJoint) force(*joint, Quat, Vec3, float32) Vec3      { return Vec3{} }
+func (filterJoint) linearImpulse() float32                      { return 0 }
+func (filterJoint) linearSeparation(*joint, Quat, Vec3) float32 { return 0 }
 
 // prepareJoint gathers the bodies of a joint for a step.
 func (context *stepContext) prepareJoint(j *joint) {
@@ -573,6 +584,7 @@ func (context *stepContext) prepareJoint(j *joint) {
 	j.frameA = simA.jointFrame(&j.localFrameA)
 	j.frameB = simB.jointFrame(&j.localFrameB)
 	j.deltaCenter = simB.center.Sub(simA.center)
+	j.separation = simB.center.Add(j.frameB.P).Sub(simA.center.Add(j.frameA.P))
 
 	j.solver.prepare(j, context.h, w.enableWarmStarting)
 }
@@ -594,6 +606,7 @@ func (j *joint) loadBodies(states []bodyState) {
 	}
 	j.bodyA.v, j.bodyA.w = stateA.linearVelocity, stateA.angularVelocity
 	j.bodyB.v, j.bodyB.w = stateB.linearVelocity, stateB.angularVelocity
+	j.deltaA, j.deltaB = stateA.deltaPosition, stateB.deltaPosition
 	j.motion = pairMotion{
 		offset:    stateB.deltaPosition.Sub(stateA.deltaPosition),
 		rotationA: stateA.deltaRotation,
@@ -641,7 +654,7 @@ func (context *stepContext) checkJointThresholds(jointIds []int) {
 			continue
 		}
 		force := float32(j.solver.linearImpulse() * context.invH)
-		torque := j.solver.angularImpulse().Mul(context.invH).Len()
+		torque := j.solver.angularImpulse(j.frameA.Q, j.frameB.Q).Mul(context.invH).Len()
 		if force >= j.forceThreshold || torque >= j.torqueThreshold {
 			w.loadedJoints.set(jointId)
 		}
@@ -757,6 +770,61 @@ func pushOnly(total *float32, delta float32) float32 {
 	delta = MaxFloat(delta, -*total)
 	*total += delta
 	return delta
+}
+
+// addWithin adds to an impulse that has a largest size, and returns the part
+// that it added.
+func addWithin(total *Vec3, delta Vec3, maxImpulse float32) Vec3 {
+	old := *total
+	*total = old.Add(delta)
+	if total.LenSq() > maxImpulse*maxImpulse {
+		*total = total.Normalize().Mul(maxImpulse)
+	}
+	return total.Sub(old)
+}
+
+// tuning returns the softness of the constraint. It is rigid in the second
+// pass, which has no position error to remove.
+func (j *joint) tuning(useBias bool) softness {
+	if useBias {
+		return j.constraintSoftness
+	}
+	return rigid
+}
+
+// hingeAxes are the two axes of a constraint that keeps the z axes of the
+// frames parallel. Its position error is the x and the y of the relative
+// rotation.
+type hingeAxes struct{ x, y Vec3 }
+
+func makeHingeAxes(quatA, relQ Quat) hingeAxes {
+	jacobian := func(axis Vec3) Vec3 {
+		return RotateVector(quatA, axis.Mul(relQ.S).Add(Cross(relQ.V, axis))).Mul(0.5)
+	}
+	return hingeAxes{x: jacobian(Vec3AxisX()), y: jacobian(Vec3AxisY())}
+}
+
+func (a *hingeAxes) blend(impulse Vec2) Vec3 { return Blend2(impulse.X, a.x, impulse.Y, a.y) }
+
+func (a *hingeAxes) invMass(invInertiaSum Mat3) mat2 {
+	kxx := a.x.Dot(MulMV(invInertiaSum, a.x))
+	kyy := a.y.Dot(MulMV(invInertiaSum, a.y))
+	kxy := a.x.Dot(MulMV(invInertiaSum, a.y))
+	return mat2{cx: Vec2{X: kxx, Y: kxy}, cy: Vec2{X: kxy, Y: kyy}}
+}
+
+// hingeImpulse returns the change of an impulse that keeps the z axes parallel.
+func (j *joint) hingeImpulse(axes *hingeAxes, invMass mat2, soft softness, relQ Quat, impulse Vec2) Vec2 {
+	wRel := j.bodyB.w.Sub(j.bodyA.w)
+	cdot := Vec2{X: wRel.Dot(axes.x), Y: wRel.Dot(axes.y)}
+	bias := mulSV2(soft.biasRate, Vec2{X: relQ.V.X, Y: relQ.V.Y})
+	return soft.impulse2(solve2(invMass, add2(cdot, bias)), impulse)
+}
+
+func (j *joint) solveHinge(axes *hingeAxes, invMass mat2, soft softness, relQ Quat, total *Vec2) {
+	impulse := j.hingeImpulse(axes, invMass, soft, relQ, *total)
+	*total = add2(*total, impulse)
+	j.applyAngular(axes.blend(impulse))
 }
 
 // solvePoint keeps the two anchors together. The velocity cdot is the one of

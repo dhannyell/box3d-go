@@ -220,6 +220,83 @@ func ExampleCreateRevoluteJoint() {
 
 // Break a rope when its load is too large. The joint does not break alone: read
 // the events after each step, and destroy the joint.
+// A cart drives on four wheels. Each wheel is a sphere.
+func ExampleCreateWheelJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	shapeDef := b3.DefaultShapeDef()
+	groundDef := b3.DefaultBodyDef()
+	groundDef.Position = b3.Vec3{Y: -1}
+	ground := b3.CreateBody(world, &groundDef)
+	b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(50, 1, 50))
+
+	cartDef := b3.DefaultBodyDef()
+	cartDef.Type = b3.DynamicBody
+	cartDef.Position = b3.Vec3{Y: 0.8}
+	cart := b3.CreateBody(world, &cartDef)
+	b3.CreateHullShape(cart, &shapeDef, b3.MakeBoxHull(1, 0.2, 0.5))
+
+	// The x axis of the joint is the suspension, so it must point up.
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisZ(), b3.Pi/2)
+	for _, corner := range []b3.Vec3{{X: 1, Z: 1}, {X: 1, Z: -1}, {X: -1, Z: 1}, {X: -1, Z: -1}} {
+		corner.Y = -0.4
+		wheelDef := b3.DefaultBodyDef()
+		wheelDef.Type = b3.DynamicBody
+		wheelDef.Position = cartDef.Position.Add(corner)
+		wheel := b3.CreateBody(world, &wheelDef)
+		b3.CreateSphereShape(wheel, &shapeDef, &b3.Sphere{Radius: 0.4})
+
+		jointDef := b3.DefaultWheelJointDef()
+		jointDef.BodyIdA, jointDef.BodyIdB = cart, wheel
+		jointDef.LocalFrameA = b3.Transform{P: corner, Q: up}
+		jointDef.LocalFrameB.Q = up
+		jointDef.SuspensionHertz = 4
+		jointDef.EnableSpinMotor = true
+		jointDef.SpinSpeed = -5
+		jointDef.MaxSpinTorque = 200
+		b3.CreateWheelJoint(world, &jointDef)
+	}
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("%.1f meters\n", cart.GetPosition().X)
+	// Output: 1.7 meters
+}
+
+// A motion lock joint keeps a ball on the plane of a 2D game.
+func ExampleCreateMotionLockJoint() {
+	worldDef := b3.DefaultWorldDef()
+	worldDef.Gravity = b3.Vec3{}
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	planeDef := b3.DefaultBodyDef()
+	plane := b3.CreateBody(world, &planeDef)
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.LinearVelocity = b3.Vec3{X: 3, Z: 3}
+	ball := b3.CreateBody(world, &ballDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	lockDef := b3.DefaultMotionLockJointDef()
+	lockDef.BodyIdA, lockDef.BodyIdB = plane, ball
+	lockDef.LockLinearZ = true
+	lockDef.LockAngularXY = true
+	b3.CreateMotionLockJoint(world, &lockDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	position := ball.GetPosition()
+	fmt.Printf("x %.1f, z %.1f\n", position.X, position.Z)
+	// Output: x 3.0, z 0.0
+}
+
 func ExampleWorldId_GetJointEvents() {
 	worldDef := b3.DefaultWorldDef()
 	world := b3.CreateWorld(&worldDef)
