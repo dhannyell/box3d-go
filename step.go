@@ -57,11 +57,14 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
 	w.contactBeginEvents = w.contactBeginEvents[:0]
 	w.contactHitEvents = w.contactHitEvents[:0]
+	w.jointEvents = w.jointEvents[:0]
+	w.invH = 0
 	w.locked = true
 	w.updatePairs()
 	w.collide(timeStep > 0)
 	if timeStep > 0 {
 		context := w.makeStepContext(timeStep, subStepCount)
+		w.invH = context.invH
 		w.solve(&context)
 	}
 	w.endEventIndex = 1 - w.endEventIndex

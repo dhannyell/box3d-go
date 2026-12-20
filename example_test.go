@@ -175,3 +175,243 @@ func ExampleWorldId_GetContactEvents() {
 	}
 	// Output: the ball hit at 5.5 m/s
 }
+
+// Open a door with a motor. The limit stops it at a quarter turn. The joint is
+// at the side of the door, and its local frames turn the z axis up, because a
+// hinge turns about the z axis.
+func ExampleCreateRevoluteJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	frameDef := b3.DefaultBodyDef()
+	frame := b3.CreateBody(world, &frameDef)
+
+	doorDef := b3.DefaultBodyDef()
+	doorDef.Type = b3.DynamicBody
+	doorDef.Position = b3.Vec3{X: 0.5}
+	door := b3.CreateBody(world, &doorDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(door, &shapeDef, b3.MakeBoxHull(0.5, 1, 0.05))
+
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisX(), -b3.Pi/2)
+	hingeDef := b3.DefaultRevoluteJointDef()
+	hingeDef.BodyIdA, hingeDef.BodyIdB = frame, door
+	hingeDef.LocalFrameA = b3.Transform{Q: up}
+	hingeDef.LocalFrameB = b3.Transform{P: b3.Vec3{X: -0.5}, Q: up}
+	hingeDef.EnableMotor = true
+	hingeDef.MotorSpeed = 2
+	hingeDef.MaxMotorTorque = 500
+	hingeDef.EnableLimit = true
+	hingeDef.UpperAngle = b3.Pi / 2
+	hinge := b3.CreateRevoluteJoint(world, &hingeDef)
+
+	for i := 1; i <= 60; i++ {
+		world.Step(1.0/60, 4)
+		if i%20 == 0 {
+			fmt.Printf("%.0f degrees\n", hinge.GetAngle()*180/b3.Pi)
+		}
+	}
+	// Output:
+	// 23 degrees
+	// 61 degrees
+	// 90 degrees
+}
+
+// Break a rope when its load is too large. The joint does not break alone: read
+// the events after each step, and destroy the joint.
+// A cart drives on four wheels. Each wheel is a sphere.
+func ExampleCreateWheelJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	shapeDef := b3.DefaultShapeDef()
+	groundDef := b3.DefaultBodyDef()
+	groundDef.Position = b3.Vec3{Y: -1}
+	ground := b3.CreateBody(world, &groundDef)
+	b3.CreateHullShape(ground, &shapeDef, b3.MakeBoxHull(50, 1, 50))
+
+	cartDef := b3.DefaultBodyDef()
+	cartDef.Type = b3.DynamicBody
+	cartDef.Position = b3.Vec3{Y: 0.8}
+	cart := b3.CreateBody(world, &cartDef)
+	b3.CreateHullShape(cart, &shapeDef, b3.MakeBoxHull(1, 0.2, 0.5))
+
+	// The x axis of the joint is the suspension, so it must point up.
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisZ(), b3.Pi/2)
+	for _, corner := range []b3.Vec3{{X: 1, Z: 1}, {X: 1, Z: -1}, {X: -1, Z: 1}, {X: -1, Z: -1}} {
+		corner.Y = -0.4
+		wheelDef := b3.DefaultBodyDef()
+		wheelDef.Type = b3.DynamicBody
+		wheelDef.Position = cartDef.Position.Add(corner)
+		wheel := b3.CreateBody(world, &wheelDef)
+		b3.CreateSphereShape(wheel, &shapeDef, &b3.Sphere{Radius: 0.4})
+
+		jointDef := b3.DefaultWheelJointDef()
+		jointDef.BodyIdA, jointDef.BodyIdB = cart, wheel
+		jointDef.LocalFrameA = b3.Transform{P: corner, Q: up}
+		jointDef.LocalFrameB.Q = up
+		jointDef.SuspensionHertz = 4
+		jointDef.EnableSpinMotor = true
+		jointDef.SpinSpeed = -5
+		jointDef.MaxSpinTorque = 200
+		b3.CreateWheelJoint(world, &jointDef)
+	}
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("%.1f meters\n", cart.GetPosition().X)
+	// Output: 1.7 meters
+}
+
+// A motion lock joint keeps a ball on the plane of a 2D game.
+func ExampleCreateMotionLockJoint() {
+	worldDef := b3.DefaultWorldDef()
+	worldDef.Gravity = b3.Vec3{}
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	planeDef := b3.DefaultBodyDef()
+	plane := b3.CreateBody(world, &planeDef)
+
+	ballDef := b3.DefaultBodyDef()
+	ballDef.Type = b3.DynamicBody
+	ballDef.LinearVelocity = b3.Vec3{X: 3, Z: 3}
+	ball := b3.CreateBody(world, &ballDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	lockDef := b3.DefaultMotionLockJointDef()
+	lockDef.BodyIdA, lockDef.BodyIdB = plane, ball
+	lockDef.LockLinearZ = true
+	lockDef.LockAngularXY = true
+	b3.CreateMotionLockJoint(world, &lockDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	position := ball.GetPosition()
+	fmt.Printf("x %.1f, z %.1f\n", position.X, position.Z)
+	// Output: x 3.0, z 0.0
+}
+
+// A character walks on a flat ground. The pogo joint holds it above the ground,
+// and the mover joint walks it.
+func ExampleCreateMoverJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	groundDef := b3.DefaultBodyDef()
+	ground := b3.CreateBody(world, &groundDef)
+
+	heroDef := b3.DefaultBodyDef()
+	heroDef.Type = b3.DynamicBody
+	heroDef.Position.Y = 1
+	heroDef.FixedRotation = true
+	hero := b3.CreateBody(world, &heroDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(hero, &shapeDef, &b3.Sphere{Radius: 0.3})
+	weight := 10 * hero.GetMassData().Mass
+
+	pogoDef := b3.DefaultPogoJointDef()
+	pogoDef.BodyIdA, pogoDef.BodyIdB = ground, hero
+	pogoDef.RestLength = 1
+	pogoDef.Hertz = 5
+	pogoDef.DampingRatio = 1
+	pogoDef.MaxTensionForce = weight
+	pogoDef.MaxCompressionForce = 10 * weight
+	b3.CreatePogoJoint(world, &pogoDef)
+
+	moverDef := b3.DefaultMoverJointDef()
+	moverDef.BodyIdA, moverDef.BodyIdB = ground, hero
+	moverDef.LinearVelocity = b3.Vec3{X: 2}
+	moverDef.MaxForce = 4 * weight
+	b3.CreateMoverJoint(world, &moverDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	position := hero.GetPosition()
+	fmt.Printf("x %.1f, y %.1f\n", position.X, position.Y)
+	// Output: x 2.0, y 1.0
+}
+
+// A car brakes on four tires. A game casts a ray down from each tire in each
+// frame, and calls SetContact. On this flat ground one contact is enough.
+func ExampleCreateTireJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	groundDef := b3.DefaultBodyDef()
+	ground := b3.CreateBody(world, &groundDef)
+
+	carDef := b3.DefaultBodyDef()
+	carDef.Type = b3.DynamicBody
+	carDef.Position.Y = 0.6
+	carDef.LinearVelocity.X = 10
+	car := b3.CreateBody(world, &carDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(car, &shapeDef, b3.MakeBoxHull(2, 0.2, 1))
+
+	// The x axis of frame B points up, and the z axis is the axle.
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisZ(), b3.Pi/2)
+	var tires []b3.TireJointId
+	for _, corner := range []b3.Vec3{{X: 1.5, Z: 1}, {X: 1.5, Z: -1}, {X: -1.5, Z: 1}, {X: -1.5, Z: -1}} {
+		tireDef := b3.DefaultTireJointDef()
+		tireDef.BodyIdA, tireDef.BodyIdB = ground, car
+		tireDef.LocalFrameB = b3.Transform{P: corner, Q: up}
+		tireDef.Radius = 0.4
+		tireDef.MaxSuspensionLength, tireDef.RestLength = 0.3, 0.3
+		tires = append(tires, b3.CreateTireJoint(world, &tireDef))
+	}
+
+	for frame := range 120 {
+		if frame == 30 {
+			for _, tire := range tires {
+				tire.SetBrakeForce(10000)
+			}
+		}
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("%.1f meters, %.1f meters per second\n", car.GetPosition().X, car.GetLinearVelocity().Len())
+	// Output: 11.1 meters, 0.0 meters per second
+}
+
+func ExampleWorldId_GetJointEvents() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	hookDef := b3.DefaultBodyDef()
+	hook := b3.CreateBody(world, &hookDef)
+
+	loadDef := b3.DefaultBodyDef()
+	loadDef.Type = b3.DynamicBody
+	loadDef.Position = b3.Vec3{Y: -2}
+	load := b3.CreateBody(world, &loadDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(load, &shapeDef, b3.MakeBoxHull(0.5, 0.5, 0.5))
+
+	ropeDef := b3.DefaultDistanceJointDef()
+	ropeDef.BodyIdA, ropeDef.BodyIdB = hook, load
+	ropeDef.Length = 2
+	ropeDef.ForceThreshold = 5000 // the load weighs about 10000 N
+	ropeDef.UserData = "rope"
+	b3.CreateDistanceJoint(world, &ropeDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+		for _, event := range world.GetJointEvents().JointEvents {
+			fmt.Println("the", event.UserData, "breaks")
+			b3.DestroyJoint(event.JointId, true)
+		}
+	}
+	fmt.Println("the load falls:", load.GetPosition().Y < -4)
+	// Output:
+	// the rope breaks
+	// the load falls: true
+}

@@ -225,3 +225,29 @@ divergence keeps its number and gains a `Resolved` line.
   profile, which the port does not have yet.
 - Behaviour: the same poses, velocities and trees, bit for bit.
 - Test: TestMathConformance in conformance_test.go
+
+### D-018 A joint keeps its slot, and each type has its own id
+
+- File: joint.go and the files of the joint types (upstream `b3Joint`, `b3JointSim` and
+  `b3GetJointSimCheckType`)
+- Tier: T2
+- Reason: the reference moves the solver data of a joint between the sets and
+  the colors, and keeps every type in one union. Go has no union. The port keeps
+  the data in one place, and the sets and the colors hold joint ids, as they do
+  for the contacts. The part of one type is behind an interface. A
+  `RevoluteJointId` is a `JointId` with the functions of a hinge, so the
+  compiler finds a call for another type. The port also refuses a negative
+  stiffness, damping or motor limit, which the reference accepts in some
+  definitions.
+- Behaviour: the same impulses, islands, sets and events, bit for bit. These
+  parts look wrong in the reference, and the port keeps them: a joint in the
+  overflow color never makes a joint event; the linear separations of a
+  prismatic joint and of a wheel joint ignore the local frames, and so do the
+  angular separations, except for a motion lock joint; the spring of a prismatic
+  joint does not count for its events. The angular separation of a wheel joint
+  is an assertion in the reference, and zero here.
+  A wheel that is far from its axis can make the velocities diverge, because the
+  mass of the suspension is the one of the start of the step. The reference has
+  a note about it.
+- Test: TestMathConformance in conformance_test.go and the tests in
+  joint_test.go

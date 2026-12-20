@@ -33,6 +33,9 @@ func (c *continuousSweep) canHit(s *shape) bool {
 	if !shouldShapesCollide(&c.shape.filter, &s.filter) || w.bodies[s.bodyId].flags&isBullet != 0 {
 		return false
 	}
+	if !w.jointAllowsContact(&w.bodies[c.shape.bodyId], &w.bodies[s.bodyId]) {
+		return false
+	}
 	if w.customFilterCallback != nil && (s.flags|c.shape.flags)&enableCustomFiltering != 0 {
 		return w.customFilterCallback(w.makeShapeId(s), w.makeShapeId(c.shape))
 	}

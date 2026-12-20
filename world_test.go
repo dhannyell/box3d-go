@@ -569,7 +569,7 @@ func traceIslands(a *traceArgs) []float32 {
 	return append(out, flatIslands(worldId)...)
 }
 
-// validateWorld panics when the bodies, the contacts, the islands, the solver
+// validateWorld panics when the bodies, the contacts, the joints, the islands, the solver
 // sets and the graph do not agree.
 func validateWorld(w *world) {
 	check := func(ok bool, what string) {
@@ -577,10 +577,10 @@ func validateWorld(w *world) {
 			panic("invalid world: " + what)
 		}
 	}
-	bodyCount, contactCount, islandCount := 0, 0, 0
+	bodyCount, contactCount, jointCount, islandCount := 0, 0, 0, 0
 	for i := range w.solverSetCount() {
 		set := w.solverSet(i)
-		check(set.setIndex == i || len(set.bodySims)+len(set.contactIndices)+len(set.islandIds) == 0, "free set")
+		check(set.setIndex == i || len(set.bodySims)+len(set.contactIndices)+len(set.joints)+len(set.islandIds) == 0, "free set")
 		check(i < firstSleepingSet || set.setIndex == nullIndex || len(set.bodySims) > 0, "sleeping set without a body")
 		for j := range set.bodySims {
 			b := &w.bodies[set.bodySims[j].bodyId]
@@ -593,11 +593,16 @@ func validateWorld(w *world) {
 			check(c.setIndex == i && c.localIndex == j && c.colorIndex == nullIndex, "contact of a set")
 			check(touching == (i >= firstSleepingSet) && touching == (len(c.manifolds) > 0), "contact that touches")
 		}
+		for j, jointId := range set.joints {
+			joint := &w.joints[jointId]
+			check(i != awakeSet && joint.setIndex == i && joint.localIndex == j && joint.colorIndex == nullIndex, "joint of a set")
+		}
 		for j, islandId := range set.islandIds {
 			check(w.islands[islandId].setIndex == i && w.islands[islandId].localIndex == j, "island of a set")
 		}
 		bodyCount += len(set.bodySims)
 		contactCount += len(set.contactIndices)
+		jointCount += len(set.joints)
 		islandCount += len(set.islandIds)
 	}
 	check(bodyCount == w.bodyIdPool.nextIndex-len(w.bodyIdPool.freeIds), "body count")
@@ -616,12 +621,24 @@ func validateWorld(w *world) {
 				}
 			}
 		}
+		for j, jointId := range color.joints {
+			joint := &w.joints[jointId]
+			check(joint.setIndex == awakeSet && joint.colorIndex == i && joint.localIndex == j, "joint of a color")
+			for _, edge := range joint.edges {
+				if w.bodies[edge.bodyId].bodyType == DynamicBody && i != overflowIndex {
+					check(color.bodies.get(edge.bodyId), "body of a color")
+					bitCount++
+				}
+			}
+		}
 		for _, word := range color.bodies.words {
 			bitCount -= bits.OnesCount64(word)
 		}
 		check(bitCount == 0, "bits of a color")
 		contactCount += len(color.contacts)
+		jointCount += len(color.joints)
 	}
+	check(jointCount == w.jointIdPool.nextIndex-len(w.jointIdPool.freeIds), "joint count")
 	check(contactCount == w.pairs.count, "contact count")
 
 	for i := range w.contacts {
@@ -643,6 +660,10 @@ func validateWorld(w *world) {
 		for j, link := range island.contacts {
 			c := &w.contacts[link.contactId]
 			check(c.islandId == i && c.islandIndex == j && c.setIndex == island.setIndex, "contact of an island")
+		}
+		for j, link := range island.joints {
+			joint := &w.joints[link.jointId]
+			check(joint.islandId == i && joint.islandIndex == j && joint.setIndex == island.setIndex, "joint of an island")
 		}
 	}
 }
@@ -1035,53 +1056,54 @@ func TestOldIdsStopWorking(t *testing.T) {
 	}
 }
 
+func expectPanic(t *testing.T, name string, call func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Errorf("%s does not panic", name)
+		}
+	}()
+	call()
+}
+
 func TestInvalidCallsPanic(t *testing.T) {
 	worldId := createTestWorld(t)
 	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
 	body := CreateBody(worldId, &bodyDef)
 	sphere := &Sphere{Radius: 1}
 
-	mustPanic := func(name string, call func()) {
-		t.Helper()
-		defer func() {
-			if recover() == nil {
-				t.Errorf("%s does not panic", name)
-			}
-		}()
-		call()
-	}
-	mustPanic("a zero WorldDef", func() { CreateWorld(&WorldDef{}) })
-	mustPanic("a zero BodyDef", func() { CreateBody(worldId, &BodyDef{}) })
-	mustPanic("a zero ShapeDef", func() { CreateSphereShape(body, &ShapeDef{}, sphere) })
-	mustPanic("a null world", func() { CreateBody(WorldId{}, &bodyDef) })
-	mustPanic("a null body", func() { CreateSphereShape(BodyId{}, &shapeDef, sphere) })
-	mustPanic("a zero hull", func() { CreateHullShape(body, &shapeDef, &HullData{}) })
-	mustPanic("a negative inertia", func() {
+	expectPanic(t, "a zero WorldDef", func() { CreateWorld(&WorldDef{}) })
+	expectPanic(t, "a zero BodyDef", func() { CreateBody(worldId, &BodyDef{}) })
+	expectPanic(t, "a zero ShapeDef", func() { CreateSphereShape(body, &ShapeDef{}, sphere) })
+	expectPanic(t, "a null world", func() { CreateBody(WorldId{}, &bodyDef) })
+	expectPanic(t, "a null body", func() { CreateSphereShape(BodyId{}, &shapeDef, sphere) })
+	expectPanic(t, "a zero hull", func() { CreateHullShape(body, &shapeDef, &HullData{}) })
+	expectPanic(t, "a negative inertia", func() {
 		body.SetMassData(MassData{Mass: 1, Inertia: makeDiagonalMatrix(-1, 1, 1)})
 	})
-	mustPanic("a sensor", func() {
+	expectPanic(t, "a sensor", func() {
 		sensorDef := shapeDef
 		sensorDef.IsSensor = true
 		CreateSphereShape(body, &sensorDef, sphere)
 	})
 
 	nan := float32(math.NaN())
-	mustPanic("a negative time step", func() { worldId.Step(-1, 4) })
-	mustPanic("a step without sub-steps", func() { worldId.Step(1.0/60, 0) })
-	mustPanic("a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
-	mustPanic("a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
+	expectPanic(t, "a negative time step", func() { worldId.Step(-1, 4) })
+	expectPanic(t, "a step without sub-steps", func() { worldId.Step(1.0/60, 0) })
+	expectPanic(t, "a velocity that is not a number", func() { body.SetLinearVelocity(Vec3{X: nan}) })
+	expectPanic(t, "a force that is not a number", func() { body.ApplyForceToCenter(Vec3{X: nan}, true) })
 
 	tree := NewDynamicTree(0)
 	tree.DestroyProxy(tree.CreateProxy(AABB{}, 1, 0))
-	mustPanic("an inverted box", func() { tree.CreateProxy(AABB{LowerBound: Vec3{X: 1}}, 1, 0) })
-	mustPanic("a proxy id of another tree", func() { tree.MoveProxy(5, AABB{}) })
-	mustPanic("a destroyed proxy", func() { tree.DestroyProxy(0) })
+	expectPanic(t, "an inverted box", func() { tree.CreateProxy(AABB{LowerBound: Vec3{X: 1}}, 1, 0) })
+	expectPanic(t, "a proxy id of another tree", func() { tree.MoveProxy(5, AABB{}) })
+	expectPanic(t, "a destroyed proxy", func() { tree.DestroyProxy(0) })
 
 	w := getWorldFromId(worldId)
 	w.locked = true
-	mustPanic("a step in a locked world", func() { worldId.Step(1.0/60, 4) })
-	mustPanic("a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
-	mustPanic("a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
+	expectPanic(t, "a step in a locked world", func() { worldId.Step(1.0/60, 4) })
+	expectPanic(t, "a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
+	expectPanic(t, "a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
 	w.locked = false
 
 	if len(w.bodies) != 1 || len(body.GetShapes()) != 0 {
@@ -1093,7 +1115,7 @@ func TestInvalidCallsPanic(t *testing.T) {
 // collector.
 func TestStepDoesNotAllocate(t *testing.T) {
 	worldId := createTestWorld(t)
-	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	groundDef, bodyDef, shapeDef := DefaultBodyDef(), DefaultBodyDef(), DefaultShapeDef()
 	bodyDef.Type = DynamicBody
 	for range 3 {
 		CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
@@ -1101,6 +1123,11 @@ func TestStepDoesNotAllocate(t *testing.T) {
 	bodyDef.IsBullet = true
 	bodyDef.LinearVelocity = Vec3{X: 200}
 	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 0.1})
+
+	ground := CreateBody(worldId, &groundDef)
+	for pick := range 13 {
+		createTraceJoint(worldId, ground, CreateBody(worldId, &bodyDef), pick, 0)
+	}
 
 	if n := testing.AllocsPerRun(10, func() { worldId.Step(1.0/60, 4) }); n != 0 {
 		t.Errorf("a step allocates %v times, want 0", n)

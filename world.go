@@ -47,6 +47,9 @@ type world struct {
 	// pairs holds the shapes that have a contact already.
 	pairs pairSet
 
+	jointIdPool idPool
+	joints      []joint
+
 	contactBeginEvents []ContactBeginTouchEvent
 	contactHitEvents   []ContactHitEvent
 
@@ -57,6 +60,8 @@ type world struct {
 
 	// bodyMoveEvents has one event for each body of the last step.
 	bodyMoveEvents []BodyMoveEvent
+
+	jointEvents []JointEvent
 
 	// The memory that a step uses. It stays for the next one.
 	collideContacts []int
@@ -73,6 +78,13 @@ type world struct {
 	// hitContacts holds the ids of the contacts that can have a hit event.
 	hitContacts   bitSet
 	hitVelocities []bodyVelocity
+
+	// loadedJoints holds the ids of the joints that passed a threshold.
+	loadedJoints bitSet
+
+	// invH is 1 / h in the last step, or zero when its time was zero. It turns
+	// an impulse of a joint into a force.
+	invH float32
 
 	gravity                      Vec3
 	hitEventThreshold            float32
@@ -261,7 +273,7 @@ func CreateWorld(def *WorldDef) WorldId {
 	return WorldId{index1: uint16(worldId) + 1, generation: w.generation}
 }
 
-// DestroyWorld destroys a world with its bodies and its shapes. Every id of
+// DestroyWorld destroys a world with its bodies, its shapes and its joints. Every id of
 // the world stops being valid.
 func DestroyWorld(worldId WorldId) {
 	w := getWorldFromId(worldId).mustBeUnlocked()

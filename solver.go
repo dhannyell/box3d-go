@@ -327,15 +327,20 @@ func (w *world) maxManifoldCount(contactIds []int) int {
 }
 
 // solveConstraints runs the stages of the solver. The overflow color comes
-// before the others, because the last color to change a body wins.
+// before the others, because the last color to change a body wins. For the same
+// reason, the joints of the overflow color come before its contacts.
 func solveConstraints(context *stepContext) {
 	w := context.world
 	count := len(context.states)
 	colors := w.constraintGraph[:overflowIndex]
 
+	overflowJoints := w.constraintGraph[overflowIndex].joints
+	w.loadedJoints.reset(len(w.joints))
 	for i := range colors {
+		context.prepareJoints(colors[i].joints)
 		prepareColor(&colors[i], context)
 	}
+	context.prepareJoints(overflowJoints)
 	prepareOverflow(context)
 	if context.anyHitEvents {
 		w.saveHitVelocities(context.states)
@@ -344,19 +349,26 @@ func solveConstraints(context *stepContext) {
 	for range context.subStepCount {
 		integrateVelocities(0, count, context)
 
+		context.warmStartJoints(overflowJoints)
 		warmStartOverflow(context)
 		for i := range colors {
+			context.warmStartJoints(colors[i].joints)
 			warmStartColor(&colors[i], context)
 		}
+		context.solveJoints(overflowJoints, true)
 		pushOverflow(context)
 		for i := range colors {
+			context.solveJoints(colors[i].joints, true)
+			context.checkJointThresholds(colors[i].joints)
 			pushColor(&colors[i], context)
 		}
 
 		integratePositions(0, count, context)
 
+		context.solveJoints(overflowJoints, false)
 		solveOverflow(context)
 		for i := range colors {
+			context.solveJoints(colors[i].joints, false)
 			solveColor(&colors[i], context)
 		}
 	}
@@ -451,6 +463,16 @@ func (w *world) reportHits() {
 	}
 }
 
+// reportJoints adds one event for each joint that passed a threshold.
+func (w *world) reportJoints() {
+	for i, word := range w.loadedJoints.words {
+		for ; word != 0; word &= word - 1 {
+			j := &w.joints[64*i+bits.TrailingZeros64(word)]
+			w.jointEvents = append(w.jointEvents, JointEvent{JointId: w.makeJointId(j), UserData: j.userData})
+		}
+	}
+}
+
 // solve runs the sub-steps of the awake bodies.
 func (w *world) solve(context *stepContext) {
 	awake := &w.fixedSets[awakeSet]
@@ -472,6 +494,7 @@ func (w *world) solve(context *stepContext) {
 	}
 	w.awakeIslands.reset(len(awake.islandIds))
 	finalizeBodies(0, count, context)
+	w.reportJoints()
 	if context.anyHitEvents {
 		w.reportHits()
 	}

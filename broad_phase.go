@@ -156,6 +156,9 @@ func (w *world) shouldCreatePair(shapeIdA, shapeIdB int) bool {
 	if a.bodyId == b.bodyId || !shouldShapesCollide(&a.filter, &b.filter) {
 		return false
 	}
+	if !w.jointAllowsContact(&w.bodies[a.bodyId], &w.bodies[b.bodyId]) {
+		return false
+	}
 	if w.customFilterCallback != nil && (a.flags|b.flags)&enableCustomFiltering != 0 {
 		return w.customFilterCallback(w.makeShapeId(a), w.makeShapeId(b))
 	}

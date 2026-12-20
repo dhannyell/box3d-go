@@ -5,9 +5,11 @@
 // the shapes in that order. A body gets its mass from its shapes. Then call
 // WorldId.Step once for each frame.
 //
-// The port is at its start. Convex bodies collide, stack and sleep. Joints,
-// meshes, queries and sensors are not here yet. See PORTING.md for the order of
-// the work.
+// A joint connects two bodies. [CreateRevoluteJoint] makes a hinge, for example.
+//
+// The port is at its start. Convex bodies collide, stack and sleep, and
+// joints connect them. Meshes, queries and sensors are not here yet. See
+// PORTING.md for the order of the work.
 //
 // # Scalars
 //

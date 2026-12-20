@@ -1,0 +1,141 @@
+package b3
+
+// WeldJointId identifies a weld joint. It also has the functions of [JointId].
+type WeldJointId struct{ JointId }
+
+// weldJoint holds two bodies together. Each of its two parts can be a spring.
+type weldJoint struct {
+	linearHertz         float32
+	linearDampingRatio  float32
+	angularHertz        float32
+	angularDampingRatio float32
+
+	pointImpulse    Vec3
+	rotationImpulse Vec3
+
+	linearSpring  softness
+	angularSpring softness
+	angularMass   Mat3
+}
+
+// CreateWeldJoint holds two bodies together. A long chain of welds bends,
+// because the solver is not exact. Start the definition from
+// [DefaultWeldJointDef].
+func CreateWeldJoint(worldId WorldId, def *WeldJointDef) WeldJointId {
+	def.check()
+	checkNonNegative(def.LinearHertz, "LinearHertz")
+	checkNonNegative(def.LinearDampingRatio, "LinearDampingRatio")
+	checkNonNegative(def.AngularHertz, "AngularHertz")
+	checkNonNegative(def.AngularDampingRatio, "AngularDampingRatio")
+
+	w := getWorldFromId(worldId).mustBeUnlocked()
+	return WeldJointId{w.createJoint(&def.JointDef, &weldJoint{
+		linearHertz:         def.LinearHertz,
+		linearDampingRatio:  def.LinearDampingRatio,
+		angularHertz:        def.AngularHertz,
+		angularDampingRatio: def.AngularDampingRatio,
+	})}
+}
+
+// SetLinearHertz sets the stiffness that keeps the anchors together, in cycles
+// per second. Zero is the stiffest.
+func (id WeldJointId) SetLinearHertz(hertz float32) {
+	checkNonNegative(hertz, "hertz")
+	changePart[weldJoint](id.JointId).linearHertz = hertz
+}
+
+// GetLinearHertz returns the stiffness that keeps the anchors together.
+func (id WeldJointId) GetLinearHertz() float32 { return readPart[weldJoint](id.JointId).linearHertz }
+
+// SetLinearDampingRatio sets the damping that keeps the anchors together.
+func (id WeldJointId) SetLinearDampingRatio(dampingRatio float32) {
+	checkNonNegative(dampingRatio, "dampingRatio")
+	changePart[weldJoint](id.JointId).linearDampingRatio = dampingRatio
+}
+
+// GetLinearDampingRatio returns the damping that keeps the anchors together.
+func (id WeldJointId) GetLinearDampingRatio() float32 {
+	return readPart[weldJoint](id.JointId).linearDampingRatio
+}
+
+// SetAngularHertz sets the stiffness that keeps the rotation, in cycles per
+// second. Zero is the stiffest.
+func (id WeldJointId) SetAngularHertz(hertz float32) {
+	checkNonNegative(hertz, "hertz")
+	changePart[weldJoint](id.JointId).angularHertz = hertz
+}
+
+// GetAngularHertz returns the stiffness that keeps the rotation.
+func (id WeldJointId) GetAngularHertz() float32 { return readPart[weldJoint](id.JointId).angularHertz }
+
+// SetAngularDampingRatio sets the damping that keeps the rotation.
+func (id WeldJointId) SetAngularDampingRatio(dampingRatio float32) {
+	checkNonNegative(dampingRatio, "dampingRatio")
+	changePart[weldJoint](id.JointId).angularDampingRatio = dampingRatio
+}
+
+// GetAngularDampingRatio returns the damping that keeps the rotation.
+func (id WeldJointId) GetAngularDampingRatio() float32 {
+	return readPart[weldJoint](id.JointId).angularDampingRatio
+}
+
+func (*weldJoint) jointType() JointType { return WeldJoint }
+
+func (d *weldJoint) prepare(j *joint, h float32, warmStarting bool) {
+	d.angularMass = InvertMatrix(j.invInertiaSum())
+	d.linearSpring, d.angularSpring = j.constraintSoftness, j.constraintSoftness
+	if d.linearHertz != 0 {
+		d.linearSpring = makeSoft(d.linearHertz, d.linearDampingRatio, h)
+	}
+	if d.angularHertz != 0 {
+		d.angularSpring = makeSoft(d.angularHertz, d.angularDampingRatio, h)
+	}
+
+	if !warmStarting {
+		d.pointImpulse = Vec3{}
+	}
+	if !warmStarting || j.fixedRotation {
+		d.rotationImpulse = Vec3{}
+	}
+}
+
+func (d *weldJoint) warmStart(j *joint) {
+	rA, rB := j.anchors()
+	j.applyImpulse(rA, rB, d.pointImpulse, d.rotationImpulse)
+}
+
+func (d *weldJoint) solve(j *joint, step jointStep) {
+	if !j.fixedRotation {
+		soft, c := rigid, Vec3{}
+		if step.useBias || d.angularHertz > 0 {
+			quatA, quatB := j.rotations()
+			soft, c = d.angularSpring, rotationError(quatA, relativeRotation(quatA, quatB), QuatIdentity())
+		}
+		j.solveRotation(&d.angularMass, soft, c, &d.rotationImpulse)
+	}
+
+	rA, rB := j.anchors()
+	cdot := j.bodyB.velocityAt(rB).Sub(j.bodyA.velocityAt(rA))
+	j.solvePoint(d.linearSpring, step.useBias || d.linearHertz > 0, rA, rB, cdot, &d.pointImpulse)
+}
+
+func (d *weldJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {
+	return d.pointImpulse.Mul(invH)
+}
+
+func (d *weldJoint) angularImpulse(Quat, Quat) Vec3 { return d.rotationImpulse }
+func (d *weldJoint) linearImpulse() float32         { return d.pointImpulse.Len() }
+
+func (d *weldJoint) linearSeparation(_ *joint, _ Quat, offset Vec3) float32 {
+	if d.linearHertz != 0 {
+		return 0
+	}
+	return offset.Len()
+}
+
+func (d *weldJoint) angularSeparation(_ *joint, rotationA, rotationB Quat) float32 {
+	if d.angularHertz != 0 {
+		return 0
+	}
+	return GetQuatAngle(InvMulQuat(rotationA, rotationB))
+}
