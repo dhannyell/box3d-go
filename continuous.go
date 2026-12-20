@@ -1,5 +1,15 @@
 package b3
 
+// maxContinuousSensorHits is how many sensors a fast body can hit in one step.
+const maxContinuousSensorHits = 8
+
+// sensorHit is a sensor in the way of a fast shape.
+type sensorHit struct {
+	sensorShapeId int
+	visitor       visitor
+	fraction      float32
+}
+
 // continuousSweep is the search for the first shape that a fast body hits.
 type continuousSweep struct {
 	world *world
@@ -13,6 +23,9 @@ type continuousSweep struct {
 
 	// fraction is the time of the first hit, or 1.
 	fraction float32
+
+	sensorHits     [maxContinuousSensorHits]sensorHit
+	sensorHitCount int
 }
 
 // relativeSweep returns the motion of a body in the step, from a base.
@@ -30,6 +43,9 @@ func (sim *bodySim) relativeSweep(base Pos) Sweep {
 // and so not its own shapes either.
 func (c *continuousSweep) canHit(s *shape) bool {
 	w := c.world
+	if s.sensorIndex != nullIndex && s.flags&c.shape.flags&enableSensorEvents == 0 {
+		return false
+	}
 	if !shouldShapesCollide(&c.shape.filter, &s.filter) || w.bodies[s.bodyId].flags&isBullet != 0 {
 		return false
 	}
@@ -56,6 +72,18 @@ func (c *continuousSweep) testShape(s *shape) {
 		SweepB:      c.sweep,
 		MaxFraction: c.fraction,
 	})
+
+	if s.sensorIndex != nullIndex {
+		if output.Fraction <= c.fraction && c.sensorHitCount < maxContinuousSensorHits {
+			c.sensorHits[c.sensorHitCount] = sensorHit{
+				sensorShapeId: s.id,
+				visitor:       visitor{shapeId: c.shape.id, generation: c.shape.generation},
+				fraction:      output.Fraction,
+			}
+			c.sensorHitCount++
+		}
+		return
+	}
 
 	// The contact solver separates the shapes that overlap at the start.
 	if !(0 < output.Fraction && output.Fraction < c.fraction) {
@@ -113,6 +141,9 @@ func (context *stepContext) solveContinuous(simIndex int) {
 		c.shape = s
 		box := s.aabb
 		s.aabb = OffsetAABB(s.computeAABB(end), base)
+		if s.sensorIndex != nullIndex {
+			continue
+		}
 
 		center1, center2 := TransformPoint(start, s.localCentroid), TransformPoint(end, s.localCentroid)
 		if !bullet && !s.isFast(center1, center2, rotationChord, b.safetyFactor) {
@@ -141,6 +172,14 @@ func (context *stepContext) solveContinuous(simIndex int) {
 		if w.enlargeFatAABB(s) && !bullet {
 			tree, proxyId := w.broadPhase.shapeProxy(s)
 			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
+		}
+	}
+
+	// The body did not reach the sensors behind the hit.
+	for _, hit := range c.sensorHits[:c.sensorHitCount] {
+		if hit.fraction < c.fraction {
+			sensor := &w.sensors[w.shapes[hit.sensorShapeId].sensorIndex]
+			sensor.hits = append(sensor.hits, hit.visitor)
 		}
 	}
 }

@@ -20,6 +20,7 @@
 #include "box3d/box3d.h"
 #include "box3d/collision.h"
 
+#include <float.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3218,6 +3219,510 @@ static int jointSteps( float* out, const float* f, int count )
 	return n;
 }
 
+// Collects what a query gives to its callback.
+typedef struct QueryLog
+{
+	uint64_t digest;
+	int count;
+
+	// mode picks the results of the callback.
+	int mode;
+
+	b3CollisionPlane planes[8];
+	int planeCount;
+} QueryLog;
+
+static void logHit( QueryLog* log, b3ShapeId shapeId, b3Pos point, b3Vec3 normal, float fraction, uint64_t materialId,
+					int triangleIndex, int childIndex )
+{
+	log->count += 1;
+	log->digest = digestInt( log->digest, shapeId.index1 );
+	log->digest = digestWords( log->digest, &point, sizeof( point ) );
+	log->digest = digestWords( log->digest, &normal, sizeof( normal ) );
+	log->digest = digestWords( log->digest, &fraction, sizeof( fraction ) );
+	log->digest = digestInt( log->digest, (int)materialId );
+	log->digest = digestInt( log->digest, triangleIndex );
+	log->digest = digestInt( log->digest, childIndex );
+}
+
+static bool logOverlap( b3ShapeId shapeId, void* context )
+{
+	QueryLog* log = context;
+	log->count += 1;
+	log->digest = digestInt( log->digest, shapeId.index1 );
+	return log->mode != 3 || log->count % 2 == 0;
+}
+
+static float logCast( b3ShapeId shapeId, b3Pos point, b3Vec3 normal, float fraction, uint64_t materialId, int triangleIndex,
+					  int childIndex, void* context )
+{
+	QueryLog* log = context;
+	logHit( log, shapeId, point, normal, fraction, materialId, triangleIndex, childIndex );
+	switch ( log->mode )
+	{
+		case 0:
+			return fraction;
+		case 1:
+			return 1.0f;
+		case 2:
+			return log->count % 2 ? -1.0f : fraction;
+		case 3:
+			return log->count == 2 ? 0.0f : 1.0f;
+		default:
+			return log->count % 2 ? 0.5f + 0.5f * fraction : 1.0f;
+	}
+}
+
+static void logPlane( QueryLog* log, b3ShapeId shapeId, const b3PlaneResult* r )
+{
+	log->digest = digestInt( log->digest, shapeId.index1 );
+	log->digest = digestWords( log->digest, &r->plane, sizeof( r->plane ) );
+	log->digest = digestWords( log->digest, &r->point, sizeof( r->point ) );
+	if ( log->planeCount < 8 )
+	{
+		int i = log->planeCount++;
+		float limit = ( i + log->mode ) % 3 ? FLT_MAX : 0.05f;
+		log->planes[i] = (b3CollisionPlane){ r->plane, limit, 1.0f, ( i + log->mode ) % 4 != 0 };
+	}
+}
+
+static bool logPlanes( b3ShapeId shapeId, const b3PlaneResult* planes, int planeCount, void* context )
+{
+	QueryLog* log = context;
+	log->count += 1;
+	for ( int i = 0; i < planeCount; ++i )
+	{
+		logPlane( log, shapeId, planes + i );
+	}
+	return log->mode != 3 || log->count % 2 == 0;
+}
+
+static bool pickMoverShape( b3ShapeId shapeId, void* context )
+{
+	QueryLog* log = context;
+	log->digest = digestInt( log->digest, shapeId.index1 );
+	return shapeId.index1 % 4 != 1;
+}
+
+static int putLog( float* out, const QueryLog* log )
+{
+	out[0] = (float)log->count;
+	return 1 + putBits( out + 1, log->digest );
+}
+
+static int putStats( float* out, b3TreeStats stats )
+{
+	out[0] = (float)stats.nodeVisits;
+	out[1] = (float)stats.leafVisits;
+	return 2;
+}
+
+static int putBodyCast( float* out, b3BodyCastResult r )
+{
+	QueryLog log = { .digest = 14695981039346656037ull };
+	logHit( &log, r.shapeId, r.point, r.normal, r.fraction, r.userMaterialId, r.triangleIndex, r.iterations );
+	out[0] = (float)r.hit;
+	return 1 + putLog( out + 1, &log );
+}
+
+static void createQueryShape( b3BodyId bodyId, int pick )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.filter.categoryBits = 1ull << ( pick % 3 );
+	def.filter.maskBits = pick % 5 ? B3_DEFAULT_MASK_BITS : 2;
+	def.explosionScale = 0.5f * ( pick % 4 );
+	def.baseMaterial.userMaterialId = (uint64_t)( pick % 100 );
+	pick /= 7;
+	float size = 0.6f + 0.3f * ( pick % 4 );
+	b3Vec3 offset = b3MulSV( 0.2f, pickPlace( pick / 4, 1.0f ) );
+	if ( pick % 3 == 0 )
+	{
+		b3Sphere sphere = { offset, 0.5f * size };
+		b3CreateSphereShape( bodyId, &def, &sphere );
+	}
+	else if ( pick % 3 == 1 )
+	{
+		b3Capsule capsule = { { -0.4f * size, 0.0f, 0.0f }, offset, 0.3f * size };
+		b3CreateCapsuleShape( bodyId, &def, &capsule );
+	}
+	else
+	{
+		b3BoxHull box = b3MakeOffsetBoxHull( 0.5f * size, 0.4f * size, 0.6f * size, offset );
+		b3CreateHullShape( bodyId, &def, &box.base );
+	}
+}
+
+// Asks a world of mixed bodies every kind of question, between steps,
+// explosions and moves.
+static int worldQueries( float* out, const float* f, int count )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.gravity = b3Vec3_zero;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3BodyId bodies[64];
+	int bodyCount = 0, n = 0;
+	for ( int i = 0; i + 7 < count; i += 8 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		b3Vec3 origin = get3( f + i + 2 ), translation = get3( f + i + 5 );
+		if ( kind == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = pick % 4 == 0 ? b3_staticBody : pick % 4 == 1 ? b3_kinematicBody : b3_dynamicBody;
+			def.position = origin;
+			def.rotation = pickRotation( pick / 3 );
+			def.linearVelocity = b3MulSV( 0.5f, translation );
+			b3BodyId bodyId = b3CreateBody( worldId, &def );
+			bodies[bodyCount++] = bodyId;
+			for ( int j = 0; j < ( pick / 4 % 8 == 0 ? 0 : 1 + pick / 32 % 3 ); ++j )
+			{
+				createQueryShape( bodyId, pick / ( 5 + j ) );
+			}
+			continue;
+		}
+
+		QueryLog log = { .digest = 14695981039346656037ull, .mode = pick / 13 % 5 };
+		b3QueryFilter filter = b3DefaultQueryFilter();
+		filter.maskBits = pick % 4 ? B3_DEFAULT_MASK_BITS : 1ull << ( pick / 4 % 3 );
+		filter.categoryBits = pick % 3 ? B3_DEFAULT_CATEGORY_BITS : 1;
+
+		b3BoxHull box = b3MakeBoxHull( 0.5f, 0.3f, 0.4f );
+		int pointCount = pick % 5 == 0 ? 1 : pick % 5 == 1 ? 2 : 8;
+		b3ShapeProxy proxy = { box.boxPoints, pointCount, pick % 7 < 3 ? 0.2f : 0.0f };
+		b3Capsule mover = { { 0.05f * ( pick % 6 ), -0.4f, 0.0f }, { 0.0f, 0.4f, 0.1f }, pick % 11 ? 0.3f : 0.0f };
+
+		b3BodyId target = bodies[pick / 11 % bodyCount];
+		b3Transform pose = b3Body_GetTransform( target );
+		if ( pick % 3 == 0 )
+		{
+			pose.p = b3Add( pose.p, b3MulSV( 0.1f, translation ) );
+			pose.q = pickRotation( pick / 17 );
+		}
+		float maxFraction = pick % 8 ? 1.0f : 0.4f;
+
+		switch ( kind )
+		{
+			case 1:
+				for ( int j = 0; j <= pick % 4; ++j )
+				{
+					b3World_Step( worldId, 1.0f / 60.0f, 4 );
+				}
+				break;
+
+			case 2:
+			{
+				b3AABB aabb = { b3Min( origin, b3Add( origin, translation ) ), b3Max( origin, b3Add( origin, translation ) ) };
+				n += putStats( out + n, b3World_OverlapAABB( worldId, aabb, filter, logOverlap, &log ) );
+				break;
+			}
+
+			case 3:
+				n += putStats( out + n, b3World_OverlapShape( worldId, origin, &proxy, filter, logOverlap, &log ) );
+				break;
+
+			case 4:
+				n += putStats( out + n, b3World_CastRay( worldId, origin, translation, filter, logCast, &log ) );
+				break;
+
+			case 5:
+			{
+				b3RayResult r = b3World_CastRayClosest( worldId, origin, translation, filter );
+				logHit( &log, r.shapeId, r.point, r.normal, r.fraction, r.userMaterialId, r.triangleIndex, r.childIndex );
+				n += putStats( out + n, (b3TreeStats){ r.nodeVisits, r.leafVisits } );
+				out[n++] = (float)r.hit;
+				break;
+			}
+
+			case 6:
+				n += putStats( out + n, b3World_CastShape( worldId, origin, &proxy, translation, filter, logCast, &log ) );
+				break;
+
+			case 7:
+				out[n++] = b3World_CastMover( worldId, origin, &mover, translation, filter, pick % 2 ? pickMoverShape : NULL, &log );
+				break;
+
+			case 8:
+			case 9:
+			{
+				if ( kind == 8 )
+				{
+					b3World_CollideMover( worldId, origin, &mover, filter, logPlanes, &log );
+				}
+				else
+				{
+					// Start near the body, so that the two touch.
+					origin = b3Add( pose.p, b3MulSV( 0.15f, origin ) );
+					b3BodyPlaneResult results[8];
+					int resultCount = b3Body_CollideMover( target, results, 8, origin, &mover, filter, pose );
+					for ( int j = 0; j < resultCount; ++j )
+					{
+						log.count += 1;
+						logPlane( &log, results[j].shapeId, &results[j].result );
+					}
+				}
+				b3PlaneSolverResult r = b3SolvePlanes( b3MulSV( 0.1f, translation ), log.planes, log.planeCount );
+				n += put3( out + n, r.delta );
+				out[n++] = (float)r.iterationCount;
+				n += put3( out + n, b3ClipVector( translation, log.planes, log.planeCount ) );
+				for ( int j = 0; j < log.planeCount; ++j )
+				{
+					log.digest = digestWords( log.digest, &log.planes[j].push, sizeof( float ) );
+				}
+				break;
+			}
+
+			case 10:
+				translation = b3MulAdd( b3Sub( pose.p, origin ), 0.2f, translation );
+				n += putBodyCast( out + n, b3Body_CastRay( target, origin, translation, filter, maxFraction, pose ) );
+				break;
+
+			case 11:
+				translation = b3MulAdd( b3Sub( pose.p, origin ), 0.2f, translation );
+				n += putBodyCast( out + n, b3Body_CastShape( target, origin, &proxy, translation, filter, maxFraction,
+															 pick % 2 == 0, pose ) );
+				break;
+
+			case 12:
+				origin = b3Add( pose.p, b3MulSV( 0.6f, origin ) );
+				out[n++] = (float)b3Body_OverlapShape( target, origin, &proxy, filter, pose );
+				break;
+
+			case 13:
+			{
+				b3Transform pose2 = { b3MulAdd( pose.p, 0.2f, translation ), pickRotation( pick / 19 ) };
+				translation = b3MulAdd( b3Sub( pose.p, origin ), 0.1f, translation );
+				b3BodyTOIResult r = b3Body_TimeOfImpactMover( target, origin, &mover, translation, filter, pose, pose2 );
+				n += put3( out + n, r.point );
+				n += put3( out + n, r.normal );
+				out[n++] = r.fraction;
+				out[n++] = (float)r.shapeId.index1;
+				break;
+			}
+
+			case 14:
+			{
+				if ( pick % 2 )
+				{
+					// Inside more than one shape.
+					origin = b3Add( b3Body_GetPosition( target ), b3MulSV( 0.1f, origin ) );
+				}
+				b3Vec3 point;
+				out[n++] = b3Body_GetClosestPoint( target, &point, origin );
+				n += put3( out + n, point );
+				b3ShapeId shapeIds[3];
+				int shapeCount = b3Body_GetShapes( target, shapeIds, 3 );
+				translation = b3MulAdd( b3Sub( b3Body_GetPosition( target ), origin ), 0.2f, translation );
+				for ( int j = 0; j < shapeCount; ++j )
+				{
+					n += put3( out + n, b3Shape_GetClosestPoint( shapeIds[j], origin ) );
+					b3WorldCastOutput r = b3Shape_RayCast( shapeIds[j], origin, translation );
+					n += put3( out + n, r.point );
+					n += put3( out + n, r.normal );
+					out[n++] = r.fraction;
+					out[n++] = (float)r.hit;
+				}
+				break;
+			}
+
+			case 15:
+			{
+				b3ExplosionDef def = b3DefaultExplosionDef();
+				def.maskBits = filter.maskBits;
+				def.position = pick % 5 ? origin : b3Body_GetWorldCenter( target );
+				def.radius = 0.5f * ( pick % 4 );
+				def.falloff = 0.7f * ( pick / 4 % 3 );
+				def.impulsePerArea = pick % 7 ? 500.0f : -300.0f;
+				if ( pick % 2 )
+				{
+					b3Body_SetAwake( target, false );
+					def.position = b3Add( b3Body_GetPosition( target ), b3MulSV( 0.5f, origin ) );
+				}
+				b3World_Explode( worldId, &def );
+				out[n++] = (float)b3World_GetAwakeBodyCount( worldId );
+				n += putBits( out + n, b3HashWorldState( world ) );
+				break;
+			}
+
+			case 16:
+				b3Body_SetAwake( target, pick % 5 == 0 );
+				break;
+
+			default:
+				b3Body_SetTransform( target, origin, pickRotation( pick / 23 ) );
+				break;
+		}
+		n += putLog( out + n, &log );
+	}
+	out[n++] = (float)b3World_GetAwakeBodyCount( worldId );
+	n += putBits( out + n, b3HashWorldState( world ) );
+	b3DestroyWorld( worldId );
+	return n;
+}
+
+// Writes the events of the last step and the overlaps of every sensor.
+static int putSensors( float* out, b3WorldId worldId, b3World* world )
+{
+	uint64_t events = 14695981039346656037ull, overlaps = events;
+	b3SensorEvents e = b3World_GetSensorEvents( worldId );
+	for ( int i = 0; i < e.beginCount; ++i )
+	{
+		events = digestInt( events, e.beginEvents[i].sensorShapeId.index1 );
+		events = digestInt( events, e.beginEvents[i].sensorShapeId.generation );
+		events = digestInt( events, e.beginEvents[i].visitorShapeId.index1 );
+		events = digestInt( events, e.beginEvents[i].visitorShapeId.generation );
+	}
+	for ( int i = 0; i < e.endCount; ++i )
+	{
+		events = digestInt( events, e.endEvents[i].sensorShapeId.index1 );
+		events = digestInt( events, e.endEvents[i].sensorShapeId.generation );
+		events = digestInt( events, e.endEvents[i].visitorShapeId.index1 );
+		events = digestInt( events, e.endEvents[i].visitorShapeId.generation );
+	}
+	for ( int i = 0; i < world->shapes.count; ++i )
+	{
+		const b3Shape* shape = world->shapes.data + i;
+		if ( shape->id == B3_NULL_INDEX )
+		{
+			continue;
+		}
+		b3ShapeId shapeId = { i + 1, world->worldId, shape->generation };
+		b3ShapeId visitorIds[64];
+		int count = b3Shape_GetSensorData( shapeId, visitorIds, 64 );
+		overlaps = digestInt( overlaps, shape->sensorIndex );
+		overlaps = digestInt( overlaps, count );
+		for ( int j = 0; j < count; ++j )
+		{
+			overlaps = digestInt( overlaps, visitorIds[j].index1 );
+			overlaps = digestInt( overlaps, visitorIds[j].generation );
+		}
+	}
+	int n = 0;
+	out[n++] = (float)e.beginCount;
+	out[n++] = (float)e.endCount;
+	n += putBits( out + n, events );
+	n += putBits( out + n, overlaps );
+	return n + putBits( out + n, b3HashWorldState( world ) );
+}
+
+// A thin shape lets a fast body pass it in one step.
+static void createSensorShape( b3BodyId bodyId, int pick )
+{
+	b3ShapeDef def = b3DefaultShapeDef();
+	def.isSensor = pick % 5 < 2;
+	def.enableSensorEvents = pick % 11 != 0;
+	def.enableCustomFiltering = pick % 13 == 0;
+	def.enablePreSolveEvents = pick % 17 == 0;
+	def.filter.categoryBits = 1ull << ( pick % 3 );
+	def.filter.maskBits = pick % 7 ? B3_DEFAULT_MASK_BITS : 3;
+	def.filter.groupIndex = pick % 19 < 6 ? 1 : pick % 19 < 9 ? -1 : 0;
+	pick /= 11;
+	float size = 0.5f + 0.4f * ( pick % 4 );
+	pick /= 4;
+	if ( pick % 4 == 0 )
+	{
+		b3Sphere sphere = { { 0.1f * ( pick % 5 ), 0.0f, 0.0f }, 0.4f * size };
+		b3CreateSphereShape( bodyId, &def, &sphere );
+	}
+	else if ( pick % 4 == 1 )
+	{
+		b3Capsule capsule = { { -0.4f * size, 0.0f, 0.0f }, { 0.4f * size, 0.0f, 0.0f }, 0.2f * size };
+		b3CreateCapsuleShape( bodyId, &def, &capsule );
+	}
+	else
+	{
+		b3BoxHull box = b3MakeBoxHull( size, pick % 4 == 2 ? 0.05f : 0.5f * size, size );
+		b3CreateHullShape( bodyId, &def, &box.base );
+	}
+}
+
+// Moves bodies through sensors, and changes the shapes between the steps.
+static int sensorSteps( float* out, const float* f, int count )
+{
+	int settings = (int)f[0];
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.gravity = settings % 3 ? b3Vec3_zero : (b3Vec3){ 0.0f, -10.0f, 0.0f };
+	worldDef.enableContinuous = settings % 5 != 0;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+	b3World* world = b3GetWorldFromId( worldId );
+	b3World_SetPreSolveCallback( worldId, pickHit, NULL );
+	b3World_SetCustomFilterCallback( worldId, pickPair, NULL );
+	b3BodyId bodies[128];
+	int bodyCount = 0, n = 0;
+	for ( int i = 1; i + 1 < count; i += 2 )
+	{
+		int kind = (int)f[i], pick = (int)f[i + 1];
+		if ( kind == 0 || bodyCount == 0 )
+		{
+			b3BodyDef def = b3DefaultBodyDef();
+			def.type = pick % 4 == 0 ? b3_staticBody : pick % 4 == 1 ? b3_kinematicBody : b3_dynamicBody;
+			def.position = pickPlace( pick / 4, 0.6f );
+			def.rotation = pick % 3 ? b3Quat_identity : pickRotation( pick / 5 );
+			def.linearVelocity = b3MulSV( pick % 5 ? 10.0f : 120.0f, pickVelocity( 3 * ( pick / 7 ) ) );
+			def.isBullet = pick % 9 < 3;
+			bodies[bodyCount] = b3CreateBody( worldId, &def );
+			for ( int j = 0; j <= pick / 9 % 2; ++j )
+			{
+				createSensorShape( bodies[bodyCount], pick / ( 2 + j ) );
+			}
+			bodyCount += 1;
+			continue;
+		}
+		b3BodyId target = bodies[pick % bodyCount];
+		b3ShapeId shapeIds[16];
+		int shapeCount = b3Body_GetShapes( target, shapeIds, 16 );
+		b3ShapeId shapeId = shapeCount ? shapeIds[pick / 7 % shapeCount] : b3_nullShapeId;
+		if ( kind < 10 )
+		{
+			for ( int j = 0; j <= pick % 3; ++j )
+			{
+				b3World_Step( worldId, pick % 10 ? 1.0f / 60.0f : 0.0f, 4 );
+				n += putSensors( out + n, worldId, world );
+			}
+		}
+		else if ( kind < 12 )
+		{
+			b3Body_SetTransform( target, pickPlace( pick / 5, 0.6f ), b3Body_GetRotation( target ) );
+		}
+		else if ( kind < 14 )
+		{
+			b3Body_SetLinearVelocity( target, b3MulSV( 120.0f, pickVelocity( 3 * ( pick / 7 ) ) ) );
+		}
+		else if ( kind == 14 )
+		{
+			createSensorShape( target, pick / 3 );
+		}
+		else if ( kind == 15 && shapeCount > 0 )
+		{
+			b3Shape_EnableSensorEvents( shapeId, !b3Shape_AreSensorEventsEnabled( shapeId ) );
+		}
+		else if ( kind == 16 && shapeCount > 0 )
+		{
+			// A new shape often takes the slot at once.
+			b3DestroyShape( shapeId, true );
+			if ( pick % 2 )
+			{
+				createSensorShape( target, pick / 3 );
+			}
+		}
+		else if ( kind == 17 && bodyCount > 4 )
+		{
+			b3DestroyBody( target );
+			bodies[pick % bodyCount] = bodies[bodyCount - 1];
+			bodyCount -= 1;
+		}
+		else if ( kind == 18 )
+		{
+			b3RayResult r = b3World_CastRayClosest( worldId, pickPlace( pick / 3, 1.0f ), pickPlace( pick / 11, 2.0f ),
+													b3DefaultQueryFilter() );
+			out[n++] = (float)r.shapeId.index1;
+			out[n++] = r.hit ? (float)b3Shape_IsSensor( r.shapeId ) : 0.0f;
+		}
+	}
+	b3DestroyWorld( worldId );
+	return n;
+}
+
 #define CASES( NAME, COUNT, KINDS, ... )                                                                               \
 	do                                                                                                                 \
 	{                                                                                                                  \
@@ -4265,6 +4770,29 @@ int main( void )
 			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
 		}
 		outCount = jointSteps( out, in, inCount );
+	} );
+	CASES( "worldQueries", 200, "", {
+		inCount = 248;
+		for ( int i = 0; i < inCount; i += 8 )
+		{
+			in[i] = (float)( i < 80 ? 0 : 1 + ( randomBits() >> 8 ) % 17 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			put3( in + i + 2, (b3Vec3){ randomRange( -2, 2 ), randomRange( -2, 2 ), randomRange( -2, 2 ) } );
+			bool still = ( randomBits() >> 8 ) % 16 == 0;
+			put3( in + i + 5, still ? b3Vec3_zero
+									: (b3Vec3){ randomRange( -4, 4 ), randomRange( -4, 4 ), randomRange( -4, 4 ) } );
+		}
+		outCount = worldQueries( out, in, inCount );
+	} );
+	CASES( "sensorSteps", 200, "", {
+		inCount = 121;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 2 )
+		{
+			in[i] = (float)( i < 41 ? 0 : 1 + ( randomBits() >> 8 ) % 18 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = sensorSteps( out, in, inCount );
 	} );
 
 	return 0;

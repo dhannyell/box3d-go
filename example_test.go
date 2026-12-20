@@ -2,6 +2,7 @@ package b3_test
 
 import (
 	"fmt"
+	"math"
 
 	b3 "github.com/dhannyell/box3d-go"
 )
@@ -414,4 +415,141 @@ func ExampleWorldId_GetJointEvents() {
 	// Output:
 	// the rope breaks
 	// the load falls: true
+}
+
+// Look for the ground below a point, for example to place a wheel or a foot.
+func ExampleWorldId_CastRayClosest() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateHullShape(b3.CreateBody(world, &bodyDef), &shapeDef, b3.MakeBoxHull(10, 1, 10))
+
+	// The ray starts 5 meters up and goes 8 meters down.
+	result := world.CastRayClosest(b3.Pos{Y: 5}, b3.Vec3{Y: -8}, b3.DefaultQueryFilter())
+	if result.Hit {
+		fmt.Printf("ground at y %.1f, %.1f meters below\n", result.Point.Y, 8*result.Fraction)
+	}
+	// Output: ground at y 1.0, 4.0 meters below
+}
+
+// Find every body near a point, for example for the area of a spell.
+func ExampleWorldId_OverlapShape() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	shapeDef := b3.DefaultShapeDef()
+	for _, x := range []float32{0, 2, 4, 6} {
+		bodyDef := b3.DefaultBodyDef()
+		bodyDef.Position.X = x
+		b3.CreateSphereShape(b3.CreateBody(world, &bodyDef), &shapeDef, &b3.Sphere{Radius: 0.5})
+	}
+
+	// A proxy with one point and a radius is a ball.
+	ball := b3.ShapeProxy{Points: []b3.Vec3{{}}, Radius: 2}
+	count := 0
+	world.OverlapShape(b3.Pos{X: 5}, &ball, b3.DefaultQueryFilter(), func(shape b3.ShapeId) bool {
+		count++
+		return true
+	})
+	fmt.Println(count, "shapes")
+	// Output: 2 shapes
+}
+
+// Walk a character without a body. Each frame finds the planes around its
+// capsule, and slides along them. This one walks into a wall at an angle.
+func ExampleSolvePlanes() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	wallDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	wallDef.Position.X = 2
+	b3.CreateHullShape(b3.CreateBody(world, &wallDef), &shapeDef, b3.MakeBoxHull(0.5, 2, 10))
+
+	capsule := b3.Capsule{Center1: b3.Vec3{Y: -0.5}, Center2: b3.Vec3{Y: 0.5}, Radius: 0.3}
+	filter := b3.DefaultQueryFilter()
+	var position b3.Pos
+	velocity := b3.Vec3{X: 3, Z: 2}
+	var planes []b3.CollisionPlane
+
+	const timeStep = 1.0 / 60
+	for range 60 {
+		planes = planes[:0]
+		world.CollideMover(position, &capsule, filter, func(shape b3.ShapeId, result b3.PlaneResult) bool {
+			planes = append(planes, b3.CollisionPlane{Plane: result.Plane, PushLimit: math.MaxFloat32, ClipVelocity: true})
+			return true
+		})
+		move := b3.SolvePlanes(velocity.Mul(timeStep), planes).Delta
+
+		// The cast stops a fast character before it enters a wall.
+		free := world.CastMover(position, &capsule, move, filter, nil)
+		position = position.Add(move.Mul(free))
+		velocity = b3.ClipVector(velocity, planes)
+	}
+	fmt.Printf("x %.1f, z %.1f\n", position.X, position.Z)
+	fmt.Printf("velocity %.1f along the wall, %.1f into it\n", velocity.Z, velocity.X)
+	// Output:
+	// x 1.2, z 2.0
+	// velocity 2.0 along the wall, 0.0 into it
+}
+
+// Throw a crate with an explosion next to it.
+func ExampleWorldId_Explode() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	crate := b3.CreateBody(world, &bodyDef)
+	shapeDef.Density = 100
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	explosion := b3.DefaultExplosionDef()
+	explosion.Position.X = -2
+	explosion.Radius = 3
+	explosion.ImpulsePerArea = 400
+	world.Explode(&explosion)
+
+	fmt.Printf("%.1f m/s\n", crate.GetLinearVelocity().X)
+	// Output: 4.0 m/s
+}
+
+// Open a door when a player comes near. A sensor watches the area in front of
+// the door, and both shapes ask for sensor events.
+func ExampleWorldId_GetSensorEvents() {
+	worldDef := b3.DefaultWorldDef()
+	worldDef.Gravity = b3.Vec3{}
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	areaDef, sensorDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	areaDef.Position.X = 5
+	sensorDef.IsSensor = true
+	sensorDef.EnableSensorEvents = true
+	b3.CreateHullShape(b3.CreateBody(world, &areaDef), &sensorDef, b3.MakeCubeHull(1))
+
+	playerDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	playerDef.Type = b3.DynamicBody
+	playerDef.LinearVelocity.X = 5
+	playerDef.Name = "player"
+	shapeDef.EnableSensorEvents = true
+	b3.CreateSphereShape(b3.CreateBody(world, &playerDef), &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	for range 120 {
+		world.Step(1.0/60, 4)
+		events := world.GetSensorEvents()
+		for _, event := range events.BeginEvents {
+			fmt.Println("open the door for the", event.VisitorShapeId.GetBody().GetName())
+		}
+		for range events.EndEvents {
+			fmt.Println("close the door")
+		}
+	}
+	// Output:
+	// open the door for the player
+	// close the door
 }
