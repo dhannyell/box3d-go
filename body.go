@@ -183,6 +183,15 @@ func (w *world) wakeBody(b *body) {
 	}
 }
 
+// setBodyFlag turns a flag on or off in the body, the sim and the state.
+func (w *world) setBodyFlag(b *body, flag uint32, on bool) {
+	b.flags &^= flag
+	if on {
+		b.flags |= flag
+	}
+	w.syncBodyFlags(b)
+}
+
 // syncBodyFlags copies the flags of a body to its sim and its state.
 func (w *world) syncBodyFlags(b *body) {
 	sim := w.bodySim(b)
@@ -331,7 +340,7 @@ func DestroyBody(bodyId BodyId) {
 		key = j.edges[key&1].nextKey
 		w.destroyJoint(j, true)
 	}
-	w.destroyBodyContacts(b)
+	w.destroyBodyContacts(b, true)
 	for shapeId := b.headShapeId; shapeId != nullIndex; {
 		next := w.shapes[shapeId].nextShapeId
 		w.freeShape(&w.shapes[shapeId])
@@ -626,11 +635,7 @@ func (id BodyId) SetAngularVelocity(angularVelocity Vec3) {
 // off. See [BodyDef].IsBullet.
 func (id BodyId) SetBullet(flag bool) {
 	w, b := changeBody(id, false)
-	b.flags &^= isBullet
-	if flag {
-		b.flags |= isBullet
-	}
-	w.syncBodyFlags(b)
+	w.setBodyFlag(b, isBullet, flag)
 }
 
 // IsBullet reports whether the body is a bullet.

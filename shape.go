@@ -71,6 +71,13 @@ func (w *world) shapeFromId(id ShapeId) *shape {
 	return &w.shapes[id.index1-1]
 }
 
+func (s *shape) setFlag(flag shapeFlags, on bool) {
+	s.flags &^= flag
+	if on {
+		s.flags |= flag
+	}
+}
+
 func (w *world) makeShapeId(s *shape) ShapeId {
 	return ShapeId{index1: int32(s.id) + 1, world0: w.worldId, generation: s.generation}
 }
@@ -109,6 +116,18 @@ func isValidMaterial(m *SurfaceMaterial) bool {
 		isValidNonNegative(m.RollingResistance) && IsValidVec3(m.TangentVelocity)
 }
 
+func checkSphere(sphere *Sphere, name string) {
+	if !IsValidVec3(sphere.Center) || !isValidNonNegative(sphere.Radius) {
+		panic("box3d: " + name + " needs a valid sphere")
+	}
+}
+
+func checkCapsule(capsule *Capsule, name string) {
+	if !IsValidVec3(capsule.Center1) || !IsValidVec3(capsule.Center2) || !isValidNonNegative(capsule.Radius) {
+		panic("box3d: " + name + " needs a valid capsule")
+	}
+}
+
 // createShape adds a shape to a body. The argument geometry holds only the
 // type and the geometry.
 func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
@@ -145,17 +164,12 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 	s.userData = def.UserData
 	s.name = def.Name
 
-	setFlag := func(flag shapeFlags, on bool) {
-		if on {
-			s.flags |= flag
-		}
-	}
-	setFlag(enableSensorEvents, def.EnableSensorEvents)
-	setFlag(enableContactEvents, def.EnableContactEvents)
-	setFlag(enableCustomFiltering, def.EnableCustomFiltering)
-	setFlag(enableHitEvents, def.EnableHitEvents)
-	setFlag(enablePreSolveEvents, def.EnablePreSolveEvents)
-	setFlag(enableSpeculative, def.EnableSpeculativeContact)
+	s.setFlag(enableSensorEvents, def.EnableSensorEvents)
+	s.setFlag(enableContactEvents, def.EnableContactEvents)
+	s.setFlag(enableCustomFiltering, def.EnableCustomFiltering)
+	s.setFlag(enableHitEvents, def.EnableHitEvents)
+	s.setFlag(enablePreSolveEvents, def.EnablePreSolveEvents)
+	s.setFlag(enableSpeculative, def.EnableSpeculativeContact)
 
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()
@@ -198,18 +212,14 @@ func createShape(bodyId BodyId, def *ShapeDef, geometry shape) ShapeId {
 // CreateSphereShape adds a sphere to a body. Start the definition from
 // [DefaultShapeDef]. The package keeps neither the definition nor the sphere.
 func CreateSphereShape(bodyId BodyId, def *ShapeDef, sphere *Sphere) ShapeId {
-	if !IsValidVec3(sphere.Center) || !isValidNonNegative(sphere.Radius) {
-		panic("box3d: CreateSphereShape needs a valid sphere")
-	}
+	checkSphere(sphere, "CreateSphereShape")
 	return createShape(bodyId, def, shape{shapeType: SphereShape, sphere: *sphere})
 }
 
 // CreateCapsuleShape adds a capsule to a body. A capsule shorter than
 // [LinearSlop] becomes a sphere. Start the definition from [DefaultShapeDef].
 func CreateCapsuleShape(bodyId BodyId, def *ShapeDef, capsule *Capsule) ShapeId {
-	if !IsValidVec3(capsule.Center1) || !IsValidVec3(capsule.Center2) || !isValidNonNegative(capsule.Radius) {
-		panic("box3d: CreateCapsuleShape needs a valid capsule")
-	}
+	checkCapsule(capsule, "CreateCapsuleShape")
 	if capsule.Center1.DistanceSq(capsule.Center2) <= LinearSlop*LinearSlop {
 		sphere := Sphere{Center: Lerp(capsule.Center1, capsule.Center2, 0.5), Radius: capsule.Radius}
 		return createShape(bodyId, def, shape{shapeType: SphereShape, sphere: sphere})
@@ -244,8 +254,8 @@ func CreateTransformedHullShape(bodyId BodyId, def *ShapeDef, hull *HullData, tr
 	return CreateHullShape(bodyId, def, baked), nil
 }
 
-// freeShape removes the proxy and the sensor and gives the slot back. The slot keeps its
-// generation and drops the references of the user.
+// freeShape removes the proxy and the sensor and gives the slot back. The slot
+// keeps its generation and drops the references of the user.
 func (w *world) freeShape(s *shape) {
 	if s.sensorIndex != nullIndex {
 		w.destroySensor(s)
@@ -256,8 +266,8 @@ func (w *world) freeShape(s *shape) {
 }
 
 // DestroyShape removes a shape from its body. It wakes the bodies that touch
-// the shape. Turn updateBodyMass off to
-// remove several shapes, and then call ApplyMassFromShapes once.
+// the shape. Turn updateBodyMass off to remove several shapes, and then call
+// ApplyMassFromShapes once.
 func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 	w := getWorld(shapeId.world0).mustBeUnlocked()
 	s := w.shapeFromId(shapeId)

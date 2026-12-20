@@ -304,12 +304,38 @@ func (w *world) destroyContact(c *contact, wakeBodies bool) {
 }
 
 // destroyBodyContacts destroys the contacts of a body.
-func (w *world) destroyBodyContacts(b *body) {
+func (w *world) destroyBodyContacts(b *body, wakeBodies bool) {
 	for key := b.headContactKey; key != nullIndex; {
 		c := &w.contacts[key>>1]
 		key = c.edges[key&1].nextKey
-		w.destroyContact(c, true)
+		w.destroyContact(c, wakeBodies)
 	}
+}
+
+// invalidateRecycling makes the next step compute the contacts of a shape
+// again, even when the bodies do not move.
+func (w *world) invalidateRecycling(s *shape) {
+	for key := w.bodies[s.bodyId].headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		key = c.edges[key&1].nextKey
+		if c.shapeIdA == s.id || c.shapeIdB == s.id {
+			c.flags &^= relativeTransformValid
+		}
+	}
+}
+
+// touchingContacts returns the contacts of a body whose shapes touch. With a
+// shapeId, it returns only the ones of that shape.
+func (w *world) touchingContacts(b *body, shapeId int) []ContactData {
+	var contacts []ContactData
+	for key := b.headContactKey; key != nullIndex; {
+		c := &w.contacts[key>>1]
+		key = c.edges[key&1].nextKey
+		if c.flags&contactTouchingFlag != 0 && (shapeId == nullIndex || c.shapeIdA == shapeId || c.shapeIdB == shapeId) {
+			contacts = append(contacts, w.makeContactId(c).GetData())
+		}
+	}
+	return contacts
 }
 
 // destroyShapeContacts destroys the contacts of one shape of a body.

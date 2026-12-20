@@ -553,3 +553,86 @@ func ExampleWorldId_GetSensorEvents() {
 	// open the door for the player
 	// close the door
 }
+
+// Raise an elevator with a crate on it. A kinematic body has no mass, so the
+// crate cannot stop it.
+func ExampleBodyId_SetTargetTransform() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.KinematicBody
+	elevator := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(elevator, &shapeDef, b3.MakeBoxHull(2, 0.5, 2))
+
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 1
+	crate := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	const timeStep = 1.0 / 60
+	target := elevator.GetTransform()
+	for range 120 {
+		target.P.Y += 2 * timeStep
+		elevator.SetTargetTransform(target, timeStep, true)
+		world.Step(timeStep, 4)
+	}
+	fmt.Printf("elevator at %.1f m, crate at %.1f m\n", elevator.GetPosition().Y, crate.GetPosition().Y)
+	// Output: elevator at 4.0 m, crate at 5.0 m
+}
+
+// Float a wooden crate. Its density is half the density of the water, so half
+// of it stays below the surface.
+func ExampleShapeId_ApplyBuoyancy() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 2
+	crate := b3.CreateBody(world, &bodyDef)
+	shapeDef.Density = 500
+	shape := b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	sea := b3.Water{
+		Normal:      b3.Vec3{Y: 1},
+		Density:     1000,
+		LinearDrag:  3,
+		AngularDrag: 3,
+	}
+	for range 600 {
+		shape.ApplyBuoyancy(&sea, true)
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("the center is %.1f m from the surface\n", b3.AbsFloat(crate.GetPosition().Y))
+	// Output: the center is 0.0 m from the surface
+}
+
+// Freeze a crate in the air, and let it fall later.
+func ExampleBodyId_Disable() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	bodyDef.Type = b3.DynamicBody
+	crate := b3.CreateBody(world, &bodyDef)
+	b3.CreateHullShape(crate, &shapeDef, b3.MakeCubeHull(0.5))
+
+	fall := func() float32 {
+		start := crate.GetPosition().Y
+		for range 60 {
+			world.Step(1.0/60, 4)
+		}
+		return start - crate.GetPosition().Y
+	}
+	crate.Disable()
+	fmt.Printf("disabled: falls %.0f m\n", fall())
+	crate.Enable()
+	fmt.Printf("enabled: falls %.0f m\n", fall())
+	// Output:
+	// disabled: falls 0 m
+	// enabled: falls 5 m
+}

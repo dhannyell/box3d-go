@@ -51,6 +51,35 @@ type Capacity struct {
 	ContactCount int
 }
 
+// Counters holds the size of a world, after its last step.
+type Counters struct {
+	BodyCount    int
+	ShapeCount   int
+	ContactCount int
+	JointCount   int
+
+	// IslandCount is the number of groups of bodies that touch or that joints
+	// connect.
+	IslandCount int
+
+	// AwakeContactCount is the number of contacts that the next step updates.
+	AwakeContactCount int
+
+	// RecycledContactCount is how many contacts the last step did not compute
+	// again, because their bodies almost did not move.
+	RecycledContactCount int
+
+	// The trees find the shapes that are close. TreeHeight is for the shapes
+	// that move. A search in a higher tree is slower.
+	StaticTreeHeight int
+	TreeHeight       int
+
+	// ColorCounts holds the contacts and the joints of each color. The solver
+	// handles the ones of a color together. The last count is the rest, which
+	// it handles one by one.
+	ColorCounts [graphColorCount]int
+}
+
 // WorldDef holds the settings of a new world. Start from [DefaultWorldDef].
 type WorldDef struct {
 	// Gravity is an acceleration. The package has no up direction.
