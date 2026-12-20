@@ -58,6 +58,9 @@ type joint struct {
 	frameA, frameB Transform
 	deltaCenter    Vec3
 
+	// rotationA is the rotation of body A at the start of the step.
+	rotationA Quat
+
 	// separation goes from anchor A to anchor B at the start of the step, and
 	// the deltas are how far each center moved since then.
 	separation     Vec3
@@ -106,6 +109,10 @@ type jointSolver interface {
 // jointStep is what a sub-step gives to a joint.
 type jointStep struct {
 	h, invH float32
+
+	// A joint that stands for a contact is as stiff as a contact.
+	contactSoftness, staticSoftness softness
+	contactSpeed                    float32
 
 	// useBias is false in the second pass, which removes the velocity that the
 	// position error added.
@@ -583,6 +590,7 @@ func (context *stepContext) prepareJoint(j *joint) {
 	//	(p - c) + rotate(q, f) = rotate(q, f - localCenter)
 	j.frameA = simA.jointFrame(&j.localFrameA)
 	j.frameB = simB.jointFrame(&j.localFrameB)
+	j.rotationA = simA.transform.Q
 	j.deltaCenter = simB.center.Sub(simA.center)
 	j.separation = simB.center.Add(j.frameB.P).Sub(simA.center.Add(j.frameA.P))
 
@@ -635,7 +643,12 @@ func (context *stepContext) warmStartJoints(jointIds []int) {
 }
 
 func (context *stepContext) solveJoints(jointIds []int, useBias bool) {
-	step := jointStep{h: context.h, invH: context.invH, useBias: useBias}
+	step := jointStep{
+		h: context.h, invH: context.invH,
+		contactSoftness: context.contactSoftness, staticSoftness: context.staticSoftness,
+		contactSpeed: context.world.contactSpeed,
+		useBias:      useBias,
+	}
 	for _, jointId := range jointIds {
 		j := &context.world.joints[jointId]
 		j.loadBodies(context.states)
@@ -712,6 +725,19 @@ func (j *joint) applyAngular(impulse Vec3) {
 	j.bodyB.w = j.bodyB.w.Add(MulMV(j.bodyB.invI, impulse))
 }
 
+// applyCentral gives an impulse at the centers of mass, which turns no body.
+func (j *joint) applyCentral(impulse Vec3) {
+	j.bodyA.v = MulSub(j.bodyA.v, j.bodyA.invMass, impulse)
+	j.bodyB.v = MulAdd(j.bodyB.v, j.bodyB.invMass, impulse)
+}
+
+// axialMass returns the mass that an impulse on an axis at the anchors moves.
+func (j *joint) axialMass(rA, rB, axis Vec3) float32 {
+	a, b := &j.bodyA, &j.bodyB
+	crA, crB := Cross(rA, axis), Cross(rB, axis)
+	return inverseMass(a.invMass + b.invMass + crA.Dot(MulMV(a.invI, crA)) + crB.Dot(MulMV(b.invI, crB)))
+}
+
 // inverseMass returns 1 / k, or zero when nothing can move.
 func inverseMass(k float32) float32 {
 	if k > 0 {
@@ -781,6 +807,16 @@ func addWithin(total *Vec3, delta Vec3, maxImpulse float32) Vec3 {
 		*total = total.Normalize().Mul(maxImpulse)
 	}
 	return total.Sub(old)
+}
+
+// addWithin2 is addWithin in a plane.
+func addWithin2(total *Vec2, delta Vec2, maxImpulse float32) Vec2 {
+	old := *total
+	*total = add2(old, delta)
+	if dot2(*total, *total) > maxImpulse*maxImpulse {
+		*total = mulSV2(maxImpulse/length2(*total), *total)
+	}
+	return sub2(*total, old)
 }
 
 // tuning returns the softness of the constraint. It is rigid in the second

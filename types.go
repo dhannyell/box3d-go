@@ -535,7 +535,10 @@ const (
 	SphericalJoint  JointType = 6
 	WeldJoint       JointType = 7
 	WheelJoint      JointType = 8
+	MoverJoint      JointType = 9
+	PogoJoint       JointType = 10
 	MotionLockJoint JointType = 11
+	TireJoint       JointType = 12
 )
 
 // JointDef holds what the definitions of all the joints share.
@@ -896,6 +899,146 @@ func DefaultWheelJointDef() WheelJointDef {
 		SuspensionDampingRatio: 0.7,
 		SteeringHertz:          1,
 		SteeringDampingRatio:   0.7,
+	}
+}
+
+// MoverJointDef defines a joint that walks a character. It drives body B
+// relative to body A, in the xz plane of frame B. Use a pogo joint for the y
+// axis, and a fixed rotation to keep the character upright.
+type MoverJointDef struct {
+	JointDef
+
+	// LinearVelocity is the velocity of body B relative to body A, in meters per
+	// second and in world space.
+	LinearVelocity Vec3
+
+	// MaxForce is the largest force, in newtons. The joint is off while it is
+	// zero.
+	MaxForce float32
+}
+
+// DefaultMoverJointDef returns a mover that does nothing yet.
+func DefaultMoverJointDef() MoverJointDef { return MoverJointDef{JointDef: defaultJointDef()} }
+
+// PogoJointDef defines a spring that holds a character above the ground. Body A
+// is the ground, and anchor A is the point where the character stands. The y
+// axis of frame B is the axis of the pogo.
+//
+// A game finds the ground again in each frame. It can keep one joint, or make a
+// new one with the Impulse and the Velocity of the old one.
+type PogoJointDef struct {
+	JointDef
+
+	// Normal is the normal of the ground, with a length of one. It is in world
+	// space.
+	Normal Vec3
+
+	// Hertz is the stiffness of the spring, in cycles per second. The joint is
+	// off while it is zero.
+	Hertz float32
+
+	// DampingRatio is the damping of the spring. At 1 it does not swing.
+	DampingRatio float32
+
+	// RestLength is the length that the spring wants, in meters.
+	RestLength float32
+
+	// MaxTensionForce is how hard the spring pulls the character down to the
+	// ground, and MaxCompressionForce is how hard it pushes up. Both are in
+	// newtons.
+	MaxTensionForce     float32
+	MaxCompressionForce float32
+
+	// Impulse and Velocity go on from an old joint. See
+	// [PogoJointId.GetImpulse] and [PogoJointId.GetCurrentSpeed].
+	Impulse  float32
+	Velocity float32
+}
+
+// DefaultPogoJointDef returns a pogo on a flat ground. It does nothing until it
+// has a Hertz and a largest force.
+func DefaultPogoJointDef() PogoJointDef {
+	return PogoJointDef{JointDef: defaultJointDef(), Normal: Vec3AxisY()}
+}
+
+// TireJointDef defines a wheel of a vehicle that has no body of its own. Body A
+// is the ground, and body B is the vehicle. Anchor A is the contact point.
+// Anchor B is where the suspension starts on the vehicle. The x axis of frame B
+// points up along the suspension, and its z axis is the axle.
+//
+// A [WheelJointDef] gives a wheel with a body. A tire needs no body, but the
+// game must find the contact point. The functions of a tire can still change in
+// a later version.
+type TireJointDef struct {
+	JointDef
+
+	// Normal is the normal of the contact, with a length of one. It is in world
+	// space.
+	Normal Vec3
+
+	// Radius is the radius of the wheel, and HalfWidth is half of its width. Both
+	// are in meters.
+	Radius    float32
+	HalfWidth float32
+
+	// MaxSuspensionLength is the length of the suspension in the air, in meters.
+	// The spring wants RestLength. A longer RestLength makes a spring that pushes
+	// from the start.
+	MaxSuspensionLength float32
+	RestLength          float32
+
+	// SuspensionHertz is the stiffness of the suspension, in cycles per second.
+	// SuspensionDampingRatio is the damping while it gets longer, and
+	// BumpDampingRatio while it gets shorter. MaxSuspensionForce is in newtons.
+	SuspensionHertz        float32
+	SuspensionDampingRatio float32
+	BumpDampingRatio       float32
+	MaxSuspensionForce     float32
+
+	// BumpStopHertz is the stiffness of the stop at the end of the suspension.
+	// With zero, the stop is as stiff as a contact.
+	BumpStopHertz        float32
+	BumpStopDampingRatio float32
+
+	// LateralFriction is the grip to the side, and RollingFriction is the grip
+	// for the brakes.
+	LateralFriction float32
+	RollingFriction float32
+
+	// RollingResistance slows the tire. It is a part of the suspension force.
+	RollingResistance float32
+
+	// BrakeForce is the force of the brakes, in newtons.
+	BrakeForce float32
+
+	// TireForceHeight moves the friction up from the ground, in meters. A vehicle
+	// turns over less easily then.
+	TireForceHeight float32
+
+	// These go on from an old joint that this one replaces, in newton-seconds.
+	SuspensionImpulse float32
+	StopImpulse       float32
+	LateralImpulse    float32
+	RollingImpulse    float32
+}
+
+// DefaultTireJointDef returns a tire with a radius of half a meter, on a flat
+// ground and without brakes.
+func DefaultTireJointDef() TireJointDef {
+	return TireJointDef{
+		JointDef:               defaultJointDef(),
+		Normal:                 Vec3AxisY(),
+		Radius:                 0.5,
+		MaxSuspensionLength:    0.1,
+		RestLength:             0.1,
+		SuspensionHertz:        2,
+		SuspensionDampingRatio: 0.5,
+		BumpDampingRatio:       0.5,
+		MaxSuspensionForce:     math.MaxFloat32,
+		BumpStopDampingRatio:   1,
+		LateralFriction:        0.8,
+		RollingFriction:        0.8,
+		RollingResistance:      0.02,
 	}
 }
 

@@ -228,10 +228,7 @@ func (d *distanceJoint) isSoft() bool {
 
 func (d *distanceJoint) prepare(j *joint, h float32, warmStarting bool) {
 	rA, rB := j.frameA.P, j.frameB.P
-	a, b := &j.bodyA, &j.bodyB
-	axis := rB.Sub(rA).Add(j.deltaCenter).Normalize()
-	crA, crB := Cross(rA, axis), Cross(rB, axis)
-	d.axialMass = inverseMass(a.invMass + b.invMass + crA.Dot(MulMV(a.invI, crA)) + crB.Dot(MulMV(b.invI, crB)))
+	d.axialMass = j.axialMass(rA, rB, rB.Sub(rA).Add(j.deltaCenter).Normalize())
 	d.spring = makeSoft(d.hertz, d.dampingRatio, h)
 
 	if !warmStarting {

@@ -297,6 +297,90 @@ func ExampleCreateMotionLockJoint() {
 	// Output: x 3.0, z 0.0
 }
 
+// A character walks on a flat ground. The pogo joint holds it above the ground,
+// and the mover joint walks it.
+func ExampleCreateMoverJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	groundDef := b3.DefaultBodyDef()
+	ground := b3.CreateBody(world, &groundDef)
+
+	heroDef := b3.DefaultBodyDef()
+	heroDef.Type = b3.DynamicBody
+	heroDef.Position.Y = 1
+	heroDef.FixedRotation = true
+	hero := b3.CreateBody(world, &heroDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateSphereShape(hero, &shapeDef, &b3.Sphere{Radius: 0.3})
+	weight := 10 * hero.GetMassData().Mass
+
+	pogoDef := b3.DefaultPogoJointDef()
+	pogoDef.BodyIdA, pogoDef.BodyIdB = ground, hero
+	pogoDef.RestLength = 1
+	pogoDef.Hertz = 5
+	pogoDef.DampingRatio = 1
+	pogoDef.MaxTensionForce = weight
+	pogoDef.MaxCompressionForce = 10 * weight
+	b3.CreatePogoJoint(world, &pogoDef)
+
+	moverDef := b3.DefaultMoverJointDef()
+	moverDef.BodyIdA, moverDef.BodyIdB = ground, hero
+	moverDef.LinearVelocity = b3.Vec3{X: 2}
+	moverDef.MaxForce = 4 * weight
+	b3.CreateMoverJoint(world, &moverDef)
+
+	for range 60 {
+		world.Step(1.0/60, 4)
+	}
+	position := hero.GetPosition()
+	fmt.Printf("x %.1f, y %.1f\n", position.X, position.Y)
+	// Output: x 2.0, y 1.0
+}
+
+// A car brakes on four tires. A game casts a ray down from each tire in each
+// frame, and calls SetContact. On this flat ground one contact is enough.
+func ExampleCreateTireJoint() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	groundDef := b3.DefaultBodyDef()
+	ground := b3.CreateBody(world, &groundDef)
+
+	carDef := b3.DefaultBodyDef()
+	carDef.Type = b3.DynamicBody
+	carDef.Position.Y = 0.6
+	carDef.LinearVelocity.X = 10
+	car := b3.CreateBody(world, &carDef)
+	shapeDef := b3.DefaultShapeDef()
+	b3.CreateHullShape(car, &shapeDef, b3.MakeBoxHull(2, 0.2, 1))
+
+	// The x axis of frame B points up, and the z axis is the axle.
+	up := b3.MakeQuatFromAxisAngle(b3.Vec3AxisZ(), b3.Pi/2)
+	var tires []b3.TireJointId
+	for _, corner := range []b3.Vec3{{X: 1.5, Z: 1}, {X: 1.5, Z: -1}, {X: -1.5, Z: 1}, {X: -1.5, Z: -1}} {
+		tireDef := b3.DefaultTireJointDef()
+		tireDef.BodyIdA, tireDef.BodyIdB = ground, car
+		tireDef.LocalFrameB = b3.Transform{P: corner, Q: up}
+		tireDef.Radius = 0.4
+		tireDef.MaxSuspensionLength, tireDef.RestLength = 0.3, 0.3
+		tires = append(tires, b3.CreateTireJoint(world, &tireDef))
+	}
+
+	for frame := range 120 {
+		if frame == 30 {
+			for _, tire := range tires {
+				tire.SetBrakeForce(10000)
+			}
+		}
+		world.Step(1.0/60, 4)
+	}
+	fmt.Printf("%.1f meters, %.1f meters per second\n", car.GetPosition().X, car.GetLinearVelocity().Len())
+	// Output: 11.1 meters, 0.0 meters per second
+}
+
 func ExampleWorldId_GetJointEvents() {
 	worldDef := b3.DefaultWorldDef()
 	world := b3.CreateWorld(&worldDef)

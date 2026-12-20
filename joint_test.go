@@ -58,10 +58,10 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 	hertz, damping := pickNumber(part, 18, 5, 0, 2.5), pickNumber(part, 90, 4, 0, 0.5)
 	lower, upper := pickNumber(part, 23, 5, -1, 0.25), pickNumber(part, 29, 6, 0, 0.25)
 	strength, speed := pickNumber(part, 31, 6, 0, 400), pickNumber(part, 37, 5, -4, 2)
-	switch pick % 10 {
+	switch pick % 13 {
 	case 0:
 		def := DefaultDistanceJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		// Two anchors at one point have no axis.
 		def.LocalFrameB.P = Vec3{}
 		def.Length = pickNumber(part, 41, 6, 0.3, 0.3)
@@ -83,11 +83,11 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreateDistanceJoint(worldId, &def).JointId
 	case 1:
 		def := DefaultFilterJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		return CreateFilterJoint(worldId, &def)
 	case 2:
 		def := DefaultPrismaticJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		def.EnableSpring = spring
 		def.Hertz, def.DampingRatio, def.TargetTranslation = hertz, damping, 0.5*speed
 		def.EnableLimit = limit
@@ -97,7 +97,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreatePrismaticJoint(worldId, &def).JointId
 	case 3:
 		def := DefaultRevoluteJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		def.EnableSpring = spring
 		def.Hertz, def.DampingRatio, def.TargetAngle = hertz, damping, speed
 		if part%5 == 0 {
@@ -113,7 +113,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreateRevoluteJoint(worldId, &def).JointId
 	case 4:
 		def := DefaultSphericalJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		def.EnableSpring = spring
 		def.Hertz, def.DampingRatio, def.TargetRotation = hertz, damping, pickRotation(part/43)
 		def.EnableConeLimit, def.ConeAngle = part%5 < 3, upper
@@ -124,7 +124,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreateSphericalJoint(worldId, &def).JointId
 	case 5:
 		def := DefaultMotorJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		def.LinearVelocity = Vec3{X: speed, Y: upper, Z: lower}
 		if motor {
 			def.MaxVelocityForce = 4 * strength
@@ -144,7 +144,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreateMotorJoint(worldId, &def).JointId
 	case 6:
 		def := DefaultParallelJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		def.Hertz, def.DampingRatio = hertz, damping
 		if spring {
 			def.MaxTorque = strength
@@ -152,7 +152,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		return CreateParallelJoint(worldId, &def).JointId
 	case 7:
 		def := DefaultMotionLockJointDef()
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 		if part%3 == 0 {
 			// An anchor at the center of mass cannot turn body B.
 			def.LocalFrameB.P = Vec3{}
@@ -164,7 +164,7 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		def := DefaultWheelJointDef()
 		// An odd number starts the joint at rest. Its mass is too old for a wheel
 		// that is far from its axis, which tears the world apart.
-		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10|1)
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13|1)
 		def.ForceThreshold, def.TorqueThreshold = 4*strength, 0.5*strength
 		def.EnableSuspensionSpring = spring
 		def.SuspensionHertz, def.SuspensionDampingRatio = hertz, damping
@@ -178,9 +178,28 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 		def.EnableSteeringLimit = part%7 < 4
 		def.LowerSteeringLimit, def.UpperSteeringLimit = lower, upper
 		return CreateWheelJoint(worldId, &def).JointId
+	case 9:
+		def := DefaultMoverJointDef()
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
+		def.LinearVelocity = Vec3{X: speed, Y: upper, Z: lower}
+		def.MaxForce = 4 * strength
+		return CreateMoverJoint(worldId, &def).JointId
+	case 10:
+		def := DefaultPogoJointDef()
+		def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
+		def.Normal = RotateVector(pickRotation(part/43), Vec3AxisY())
+		def.Hertz, def.DampingRatio, def.RestLength = hertz, damping, upper
+		if spring {
+			def.MaxTensionForce = strength
+		}
+		def.MaxCompressionForce = 4 * strength
+		def.Impulse, def.Velocity = 2*lower, speed
+		return CreatePogoJoint(worldId, &def).JointId
+	case 11:
+		return createTraceTire(worldId, bodyIdA, bodyIdB, pick, part)
 	}
 	def := DefaultWeldJointDef()
-	def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/10)
+	def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
 	if spring {
 		def.LinearHertz = hertz
 	}
@@ -189,6 +208,62 @@ func createTraceJoint(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) 
 	}
 	def.LinearDampingRatio, def.AngularDampingRatio = damping, 0.5*damping
 	return CreateWeldJoint(worldId, &def).JointId
+}
+
+func createTraceTire(worldId WorldId, bodyIdA, bodyIdB BodyId, pick, part int) JointId {
+	hertz, damping := pickNumber(part, 18, 5, 0, 2.5), pickNumber(part, 90, 4, 0, 0.5)
+	lower, upper := pickNumber(part, 23, 5, -1, 0.25), pickNumber(part, 29, 6, 0, 0.25)
+	strength, speed := pickNumber(part, 31, 6, 0, 400), pickNumber(part, 37, 5, -4, 2)
+
+	def := DefaultTireJointDef()
+	def.JointDef = pickJoint(def.JointDef, bodyIdA, bodyIdB, pick/13)
+	rotationB := bodyIdB.GetRotation()
+	if part%5 > 0 {
+		// The suspension points up, more or less.
+		up := NormalizeQuat(Quat{V: Vec3{Z: 1}, S: 1})
+		tilt := pickRotation(part / 47)
+		if part%5 > 2 {
+			tilt = QuatIdentity()
+		}
+		def.LocalFrameB.Q = NormalizeQuat(InvMulQuat(rotationB, MulQuat(tilt, up)))
+		slope := 37
+		if part%25 < 5 {
+			slope = part / 53
+		}
+		def.Normal = RotateVector(pickRotation(slope), Vec3AxisY())
+	}
+	def.Radius = pickNumber(part, 41, 5, 0, 0.1)
+	if part%3 == 0 {
+		def.HalfWidth = 0.5 * def.Radius
+	}
+	def.MaxSuspensionLength = pickNumber(part, 7, 5, 0, 0.1)
+	def.RestLength = def.MaxSuspensionLength
+	switch part % 4 {
+	case 0:
+		def.RestLength = 0.5 + upper
+	case 1:
+		def.RestLength = 0.5 * def.MaxSuspensionLength
+	}
+	// Lift the mount, so that the suspension has any length.
+	lift := Vec3{Y: def.Radius + pickNumber(part, 11, 9, -0.1, 0.075)}
+	def.LocalFrameB.P = def.LocalFrameB.P.Add(InvRotateVector(rotationB, lift))
+	def.SuspensionHertz, def.SuspensionDampingRatio, def.BumpDampingRatio = hertz, damping, 0.5*damping
+	if part/2%3 != 0 {
+		def.MaxSuspensionForce = 8 * strength
+	}
+	if part%2 != 0 {
+		def.BumpStopHertz = 2 * hertz
+	}
+	def.BumpStopDampingRatio = damping
+	def.LateralFriction, def.RollingFriction = pickNumber(part, 13, 4, 0, 0.3), pickNumber(part, 17, 4, 0, 0.3)
+	def.RollingResistance = pickNumber(part, 19, 3, 0, 0.02)
+	if part/6%3 == 0 {
+		def.BrakeForce = 2 * strength
+	}
+	def.TireForceHeight = upper
+	def.SuspensionImpulse, def.StopImpulse = float32(2*lower)+1, lower
+	def.LateralImpulse, def.RollingImpulse = 0.25*speed, -0.5*speed
+	return CreateTireJoint(worldId, &def).JointId
 }
 
 // checkSetter panics when a Get function does not return what Set got.
@@ -226,6 +301,23 @@ func changeTraceJoint(id JointId, pick, part int) {
 	}
 	function := pick / 20
 	switch id.GetType() {
+	case MoverJoint:
+		joint, velocity := MoverJointId{id}, Vec3{X: 3 * other, Y: value, Z: other}
+		joint.SetLinearVelocity(velocity)
+		joint.SetMaxVelocityForce(2000 * value)
+		checkSetter(joint.GetLinearVelocity(), velocity)
+		checkSetter(joint.GetMaxVelocityForce(), 2000*value)
+	case PogoJoint:
+		changePogoJoint(PogoJointId{id}, function%4, value, RotateVector(frame.Q, Vec3AxisY()))
+	case TireJoint:
+		joint := TireJointId{id}
+		if flag {
+			joint.SetContact(frame.P, RotateVector(frame.Q, Vec3AxisY()))
+			checkSetter(id.GetLocalFrameA().P, frame.P)
+		} else {
+			joint.SetBrakeForce(1000 * value)
+			checkSetter(joint.GetBrakeForce(), 1000*value)
+		}
 	case DistanceJoint:
 		changeDistanceJoint(DistanceJointId{id}, function%9, flag, value, other)
 	case PrismaticJoint:
@@ -444,6 +536,27 @@ func changeMotorJoint(id MotorJointId, function int, value, other float32) {
 	}
 }
 
+func changePogoJoint(id PogoJointId, function int, value float32, normal Vec3) {
+	switch function {
+	case 0:
+		id.SetRestLength(value)
+		checkSetter(id.GetRestLength(), value)
+	case 1:
+		id.SetSpringHertz(4 * value)
+		id.SetSpringDampingRatio(value)
+		checkSetter(id.GetSpringHertz(), 4*value)
+		checkSetter(id.GetSpringDampingRatio(), value)
+	case 2:
+		id.SetMaxTensionForce(1000 * value)
+		id.SetMaxCompressionForce(4000 * value)
+		checkSetter(id.GetMaxTensionForce(), 1000*value)
+		checkSetter(id.GetMaxCompressionForce(), 4000*value)
+	default:
+		id.SetNormal(normal)
+		checkSetter(id.GetNormal(), normal)
+	}
+}
+
 func changeWheelJoint(id WheelJointId, function int, flag bool, value, other float32) {
 	lower, upper := min(value, other), max(value, other)
 	switch function {
@@ -509,7 +622,7 @@ func flatJoints(worldId WorldId) []float32 {
 
 		id := w.makeJointId(j)
 		torque := id.GetConstraintTorque()
-		numbers := [6]float32{id.GetLinearSeparation(), id.GetAngularSeparation()}
+		numbers := [9]float32{id.GetLinearSeparation(), id.GetAngularSeparation()}
 		switch id.GetType() {
 		case DistanceJoint:
 			joint := DistanceJointId{id}
@@ -528,6 +641,19 @@ func flatJoints(worldId WorldId) []float32 {
 			joint := WheelJointId{id}
 			numbers[2], numbers[3] = joint.GetSpinSpeed(), joint.GetSpinTorque()
 			numbers[4], numbers[5] = joint.GetSteeringAngle(), joint.GetSteeringTorque()
+		case PogoJoint:
+			joint := PogoJointId{id}
+			numbers[2], numbers[3], numbers[4] = joint.GetCurrentLength(), joint.GetCurrentSpeed(), joint.GetImpulse()
+		case TireJoint:
+			joint := TireJointId{id}
+			if joint.IsSaturated() {
+				numbers[0] = 1
+			}
+			numbers[1], numbers[2] = joint.GetSuspensionLength(), joint.GetNormalForce()
+			numbers[3], numbers[4] = joint.GetLateralForce(), joint.GetRollingForce()
+			numbers[5], numbers[6] = joint.GetSuspensionImpulse(), joint.GetStopImpulse()
+			numbers[7], numbers[8] = joint.GetLateralImpulse(), joint.GetRollingImpulse()
+			torque = joint.GetNormal()
 		}
 		hashValues(values, id.GetConstraintForce(), torque, numbers)
 	}
@@ -812,10 +938,29 @@ func TestInvalidJointsPanic(t *testing.T) {
 
 	wheel := DefaultWheelJointDef()
 	wheel.JointDef = base
-	tire := CreateWheelJoint(worldId, &wheel)
-	expectPanic(t, "SetSuspensionLimits", func() { tire.SetSuspensionLimits(1, 0) })
-	expectPanic(t, "SetSteeringLimits", func() { tire.SetSteeringLimits(1, 0) })
-	expectPanic(t, "SetSpinMotorSpeed", func() { tire.SetSpinMotorSpeed(nan) })
+	front := CreateWheelJoint(worldId, &wheel)
+	expectPanic(t, "SetSuspensionLimits", func() { front.SetSuspensionLimits(1, 0) })
+	expectPanic(t, "SetSteeringLimits", func() { front.SetSteeringLimits(1, 0) })
+	expectPanic(t, "SetSpinMotorSpeed", func() { front.SetSpinMotorSpeed(nan) })
+
+	mover := DefaultMoverJointDef()
+	mover.JointDef = base
+	legs := CreateMoverJoint(worldId, &mover)
+	expectPanic(t, "SetLinearVelocity", func() { legs.SetLinearVelocity(Vec3{X: nan}) })
+	mover.LinearVelocity.X = nan
+	expectPanic(t, "LinearVelocity", func() { CreateMoverJoint(worldId, &mover) })
+
+	pogo := DefaultPogoJointDef()
+	pogo.JointDef, pogo.Normal = base, Vec3{Y: 2}
+	expectPanic(t, "Normal", func() { CreatePogoJoint(worldId, &pogo) })
+
+	tire := DefaultTireJointDef()
+	tire.JointDef = base
+	contact := CreateTireJoint(worldId, &tire)
+	expectPanic(t, "SetContact", func() { contact.SetContact(Vec3{X: nan}, Vec3AxisY()) })
+	expectPanic(t, "SetContact normal", func() { contact.SetContact(Vec3{}, Vec3{}) })
+	tire.HalfWidth = 1
+	expectPanic(t, "HalfWidth", func() { CreateTireJoint(worldId, &tire) })
 }
 
 // The impulses of the last step start the next one, so a Set function must not

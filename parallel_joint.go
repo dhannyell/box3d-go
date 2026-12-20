@@ -86,14 +86,9 @@ func (d *parallelJoint) solve(j *joint, step jointStep) {
 	relQ := relativeRotation(quatA, quatB)
 	d.perpAxes = makeHingeAxes(quatA, relQ)
 
-	old := d.perpImpulse
 	invMass := d.perpAxes.invMass(j.invInertiaSum())
-	d.perpImpulse = add2(old, j.hingeImpulse(&d.perpAxes, invMass, d.spring, relQ, old))
-	maxImpulse := float32(step.h * d.maxTorque)
-	if dot2(d.perpImpulse, d.perpImpulse) > maxImpulse*maxImpulse {
-		d.perpImpulse = mulSV2(maxImpulse/length2(d.perpImpulse), d.perpImpulse)
-	}
-	j.applyAngular(d.perpAxes.blend(sub2(d.perpImpulse, old)))
+	impulse := j.hingeImpulse(&d.perpAxes, invMass, d.spring, relQ, d.perpImpulse)
+	j.applyAngular(d.perpAxes.blend(addWithin2(&d.perpImpulse, impulse, float32(step.h*d.maxTorque))))
 }
 
 func (d *parallelJoint) angularImpulse(Quat, Quat) Vec3 { return d.perpAxes.blend(d.perpImpulse) }
