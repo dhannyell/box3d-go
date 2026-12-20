@@ -8,8 +8,8 @@ A port of [Box3D](https://github.com/erincatto/box3d), the 3D physics engine,
 to pure Go. It needs no cgo and has no dependencies.
 
 > **This port is at its start.** Convex bodies collide, stack and
-> sleep, and joints connect them. Meshes, queries and sensors are not
-> here yet. The API can change until the first release.
+> sleep, joints connect them, and queries find them. Meshes and sensors are
+> not here yet. The API can change until the first release.
 
 ## What works
 
@@ -25,8 +25,11 @@ to pure Go. It needs no cgo and has no dependencies.
 | Contact solver: friction, restitution, rolling resistance and stacks | Done |
 | Continuous collision of fast bodies and bullets | Done |
 | Joints: distance, revolute, spherical, prismatic, weld, wheel, motor, parallel, motion lock, mover, pogo, tire and filter | Done |
+| World queries: ray casts, shape casts and overlaps | Done |
+| Character mover without a body | Done |
+| Explosions | Done |
 | Meshes, height fields and compound shapes | Planned |
-| Sensors and world queries | Planned |
+| Sensors | Planned |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
 

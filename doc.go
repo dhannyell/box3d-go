@@ -7,8 +7,11 @@
 //
 // A joint connects two bodies. [CreateRevoluteJoint] makes a hinge, for example.
 //
-// The port is at its start. Convex bodies collide, stack and sleep, and
-// joints connect them. Meshes, queries and sensors are not here yet. See
+// A query asks what is in the world. [WorldId.CastRayClosest] finds the first
+// shape on a line, and [WorldId.OverlapShape] finds the shapes in an area.
+//
+// The port is at its start. Convex bodies collide, stack and sleep, joints
+// connect them, and queries find them. Meshes and sensors are not here yet. See
 // PORTING.md for the order of the work.
 //
 // # Scalars

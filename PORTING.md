@@ -222,7 +222,7 @@ precisions are left out; see D-004.
 
 ## Progress
 
-Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 have landed, with these gaps:
+Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 and 41 have landed, with these gaps:
 
 - Order 1: each sizing constant waits for the file that reads it.
 - Order 2: the version has no reader yet. The definition cookie is in
@@ -280,6 +280,13 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 38 have landed, with these gaps:
   the executor lands.
 - Order 34: the compound pairs wait for `shapes2`, and the split between workers for the executor; see D-014.
 - Order 36: the draw scale of a joint waits for debug draw.
+- Order 39: the queries of a world, of a body and of a shape are in `query.go`,
+  and the explosion is in `explosion.go`. These parts wait:
+  - the mesh, height field and compound shapes of the queries, at `shapes2`;
+  - the four queries of only the static tree, which the reference lets another
+    thread call during a step. They wait for the executor;
+  - the recording of a query;
+  - the rest of the public surface.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
@@ -292,6 +299,8 @@ only ones that set it. The hits of a sensor land with the sensors.
 
 The broad phase, the islands and the graph landed before the solver, because no
 contact touches without them. Orders 36 and 37, the joints, have landed.
+The queries of order 39 came next, because the characters and the vehicles need
+a ray to find the ground.
 
 ## The map
 

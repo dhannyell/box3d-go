@@ -346,6 +346,92 @@ func (s *shape) proxy(buffer *[2]Vec3) ShapeProxy {
 	}
 }
 
+// rayCast casts a ray against the shape at a pose.
+func (s *shape) rayCast(transform Transform, input *RayCastInput) CastOutput {
+	local := RayCastInput{
+		Origin:      InvTransformPoint(transform, input.Origin),
+		Translation: InvRotateVector(transform.Q, input.Translation),
+		MaxFraction: input.MaxFraction,
+	}
+	var output CastOutput
+	switch s.shapeType {
+	case CapsuleShape:
+		output = RayCastCapsule(&s.capsule, &local)
+	case SphereShape:
+		output = RayCastSphere(&s.sphere, &local)
+	default:
+		output = RayCastHull(s.hull, &local)
+	}
+	output.Point = TransformPoint(transform, output.Point)
+	output.Normal = RotateVector(transform.Q, output.Normal)
+	return output
+}
+
+// shapeCast casts a proxy against the shape at a pose.
+func (s *shape) shapeCast(transform Transform, input *ShapeCastInput) CastOutput {
+	var points [MaxHullVertices]Vec3
+	for i, p := range input.Proxy.Points {
+		points[i] = InvTransformPoint(transform, p)
+	}
+	local := *input
+	local.Proxy.Points = points[:len(input.Proxy.Points)]
+	local.Translation = InvRotateVector(transform.Q, input.Translation)
+
+	var buffer [2]Vec3
+	output := s.proxy(&buffer).cast(&local)
+	output.Point = TransformPoint(transform, output.Point)
+	output.Normal = RotateVector(transform.Q, output.Normal)
+	return output
+}
+
+// overlaps reports whether the shape at a pose overlaps a proxy.
+func (s *shape) overlaps(transform Transform, proxy *ShapeProxy) bool {
+	var buffer [2]Vec3
+	return s.proxy(&buffer).overlaps(transform, proxy)
+}
+
+// collideMover returns the plane that keeps a mover out of the shape at a pose,
+// or false when the two are apart.
+func (s *shape) collideMover(transform Transform, mover *Capsule) (PlaneResult, bool) {
+	local := Capsule{
+		Center1: InvTransformPoint(transform, mover.Center1),
+		Center2: InvTransformPoint(transform, mover.Center2),
+		Radius:  mover.Radius,
+	}
+	var result PlaneResult
+	var ok bool
+	switch s.shapeType {
+	case CapsuleShape:
+		result, ok = collideMoverAndCapsule(&s.capsule, &local)
+	case SphereShape:
+		result, ok = collideMoverAndSphere(&s.sphere, &local)
+	default:
+		result, ok = collideMoverAndHull(s.hull, &local)
+	}
+	if !ok {
+		return PlaneResult{}, false
+	}
+	result.Plane.Normal = RotateVector(transform.Q, result.Plane.Normal)
+	result.Point = TransformPoint(transform, result.Point)
+	return result, true
+}
+
+// projectedArea returns the area of the shadow of the shape along a local
+// direction.
+func (s *shape) projectedArea(direction Vec3) float32 {
+	switch s.shapeType {
+	case CapsuleShape:
+		radius := s.capsule.Radius
+		axis := s.capsule.Center2.Sub(s.capsule.Center1)
+		cylinder := float32(2 * radius * Cross(axis, direction).Len())
+		return float32(Pi*radius*radius) + cylinder
+	case SphereShape:
+		return float32(Pi * s.sphere.Radius * s.sphere.Radius)
+	default:
+		return computeHullProjectedArea(s.hull, direction)
+	}
+}
+
 func (s *shape) computeMass() MassData {
 	switch s.shapeType {
 	case CapsuleShape:

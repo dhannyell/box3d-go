@@ -251,3 +251,23 @@ divergence keeps its number and gains a `Resolved` line.
   a note about it.
 - Test: TestMathConformance in conformance_test.go and the tests in
   joint_test.go
+
+### D-019 A query gives its callback one plain value
+
+- File: query.go and explosion.go (upstream the queries of `physics_world.c`,
+  `body.c` and `shape.c`)
+- Tier: T2
+- Reason: a cast callback of the reference has seven arguments and a context
+  pointer. Go has closures, so the port passes one `CastHit`. A mover callback
+  receives one plane at a time, so that no buffer is on the heap, and the mover
+  query of a body uses the same callback instead of an array with a capacity.
+  A query with an argument that is not valid panics, as does a query during a
+  step. The reference logs the first and returns nothing.
+- Behaviour: the same hits, in the same order, with the same numbers, bit for
+  bit. These parts look wrong in the reference, and the port keeps them: a false
+  result of an overlap or of a mover callback ends only the tree of one body
+  type; a cast callback that returns 1 after a fraction lets the next tree look
+  past that fraction; and the closest point of a body ignores the radius of a
+  sphere and of a capsule, but the closest point of a shape does not.
+- Test: TestMathConformance in conformance_test.go and the tests in
+  query_test.go

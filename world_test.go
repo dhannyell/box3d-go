@@ -1103,6 +1103,7 @@ func TestInvalidCallsPanic(t *testing.T) {
 	w.locked = true
 	expectPanic(t, "a step in a locked world", func() { worldId.Step(1.0/60, 4) })
 	expectPanic(t, "a body in a locked world", func() { CreateBody(worldId, &bodyDef) })
+	expectPanic(t, "a query in a locked world", func() { worldId.CastRayClosest(Vec3{}, Vec3AxisX(), DefaultQueryFilter()) })
 	expectPanic(t, "a move in a locked world", func() { body.SetTransform(Vec3{}, QuatIdentity()) })
 	w.locked = false
 

@@ -55,5 +55,8 @@ for bodies with a mass, which fall, push each other, slide, roll and bounce.
 joints between the steps. It also writes a hash of the links, the forces and
 the events of the joints.
 
+`worldQueries` asks a world every kind of query, between steps, moves and
+explosions. It writes a hash of what each callback receives.
+
 `solveSimplex` and `separation` call static functions of `distance.c`. `math.c`
 includes a second copy of that file to reach them.
