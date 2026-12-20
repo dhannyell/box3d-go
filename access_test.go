@@ -286,6 +286,7 @@ func (a *traceArgs) surfaceSteps(ground traceGround) []float32 {
 	meshes, terrain := ground != plainGround, ground == terrainGround
 	settings := int(a.f())
 	worldDef := DefaultWorldDef()
+	a.drawing.addCallbacks(&worldDef)
 	worldId := CreateWorld(&worldDef)
 	defer DestroyWorld(worldId)
 	worldId.SetPreSolveCallback(func(shapeIdA, shapeIdB ShapeId, point Pos, normal Vec3) bool {
@@ -479,6 +480,7 @@ func (a *traceArgs) surfaceSteps(ground traceGround) []float32 {
 			ground.stopBelts(target)
 		}
 		out = append(out, flatAccess(worldId, target, pickPlace(part, 0.3))...)
+		out = append(out, a.drawing.flat(worldId, part)...)
 	}
 	return out
 }

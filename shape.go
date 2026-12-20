@@ -51,6 +51,9 @@ type shape struct {
 	userData any
 	name     string
 
+	// userShape comes from WorldDef.CreateDebugShape.
+	userShape any
+
 	// generation grows when the slot is used again, so that an old id stops
 	// working.
 	generation uint16
@@ -280,6 +283,7 @@ func CreateTransformedHullShape(bodyId BodyId, def *ShapeDef, hull *HullData, tr
 // freeShape removes the proxy and the sensor and gives the slot back. The slot
 // keeps its generation and drops the references of the user.
 func (w *world) freeShape(s *shape) {
+	w.destroyUserShape(s)
 	if s.sensorIndex != nullIndex {
 		w.destroySensor(s)
 	}

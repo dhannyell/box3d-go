@@ -40,6 +40,8 @@ type joint struct {
 	constraintHertz        float32
 	constraintDampingRatio float32
 
+	drawScale float32
+
 	// solver is the part of one type of joint.
 	solver jointSolver
 
@@ -92,6 +94,9 @@ type jointSolver interface {
 
 	// force returns the force on body B, in world space.
 	force(j *joint, rotationA Quat, offset Vec3, invH float32) Vec3
+
+	// draw shows the joint. The frames are in world space.
+	draw(d *drawer, j *joint, frameA, frameB Transform, scale float32)
 
 	// angularImpulse is on body B, in world space. It takes the world rotations
 	// of the two frames.
@@ -146,6 +151,7 @@ func (def *JointDef) check() {
 	checkNonNegative(def.TorqueThreshold, "TorqueThreshold")
 	checkNonNegative(def.ConstraintHertz, "ConstraintHertz")
 	checkNonNegative(def.ConstraintDampingRatio, "ConstraintDampingRatio")
+	checkFloat(def.DrawScale, "DrawScale")
 }
 
 // destroyContactsBetween removes the contacts of two bodies. It wakes none of
@@ -212,6 +218,7 @@ func (w *world) createJoint(def *JointDef, solver jointSolver) JointId {
 		torqueThreshold:        def.TorqueThreshold,
 		constraintHertz:        def.ConstraintHertz,
 		constraintDampingRatio: def.ConstraintDampingRatio,
+		drawScale:              def.DrawScale,
 		solver:                 solver,
 		collideConnected:       def.CollideConnected,
 		generation:             j.generation + 1,
@@ -516,6 +523,10 @@ func (w *world) jointPose(j *joint) (rotationA, rotationB Quat, offset Vec3) {
 // step, in newtons. It is in world space.
 func (id JointId) GetConstraintForce() Vec3 {
 	w, j := readJoint(id)
+	return w.constraintForce(j)
+}
+
+func (w *world) constraintForce(j *joint) Vec3 {
 	rotationA, _, offset := w.jointPose(j)
 	return j.solver.force(j, rotationA, offset, w.invH)
 }
@@ -524,6 +535,10 @@ func (id JointId) GetConstraintForce() Vec3 {
 // step, in newton-meters. It is in world space.
 func (id JointId) GetConstraintTorque() Vec3 {
 	w, j := readJoint(id)
+	return w.constraintTorque(j)
+}
+
+func (w *world) constraintTorque(j *joint) Vec3 {
 	rotationA, rotationB, _ := w.jointPose(j)
 	quatA, quatB := MulQuat(rotationA, j.localFrameA.Q), MulQuat(rotationB, j.localFrameB.Q)
 	return j.solver.angularImpulse(quatA, quatB).Mul(w.invH)

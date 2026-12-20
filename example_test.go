@@ -795,3 +795,26 @@ func ExampleCreateBakedCompoundShape() {
 	fmt.Printf("the ray hits child %d at a height of %.1f m\n", hit.ChildIndex, hit.Point.Y)
 	// Output: the ray hits child 2 at a height of 1.2 m
 }
+
+func ExampleWorldId_Draw() {
+	worldDef := b3.DefaultWorldDef()
+	world := b3.CreateWorld(&worldDef)
+	defer b3.DestroyWorld(world)
+
+	groundDef, ballDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	b3.CreateHullShape(b3.CreateBody(world, &groundDef), &shapeDef, b3.MakeBoxHull(10, 1, 10))
+	ballDef.Type, ballDef.Position = b3.DynamicBody, b3.Vec3{Y: 5}
+	b3.CreateSphereShape(b3.CreateBody(world, &ballDef), &shapeDef, &b3.Sphere{Radius: 0.5})
+
+	// A renderer would draw the shape here.
+	draw := b3.DefaultDebugDraw()
+	draw.DrawShapes = true
+	draw.DrawShape = func(shape b3.ShapeId, _ any, transform b3.WorldTransform, color b3.HexColor) {
+		red, green, blue := color.RGB()
+		if shape.GetType() == b3.SphereShape {
+			fmt.Printf("a ball at a height of %.1f m, color %d %d %d\n", transform.P.Y, red, green, blue)
+		}
+	}
+	world.Draw(&draw)
+	// Output: a ball at a height of 5.0 m, color 210 180 140
+}

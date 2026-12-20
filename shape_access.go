@@ -239,6 +239,7 @@ func (id ShapeId) GetCompound() *CompoundData {
 
 // setGeometry replaces the geometry of a shape.
 func (w *world) setGeometry(s *shape, g geometry) {
+	w.destroyUserShape(s)
 	s.geometry = g
 	s.localCentroid = s.centroid()
 	s.aabbMargin = s.computeMargin()

@@ -66,7 +66,12 @@ type body struct {
 	sleepThreshold float32
 
 	// sleepTime is how long the body has been slower than sleepThreshold.
-	sleepTime    float32
+	sleepTime float32
+
+	// sleepVelocity is the speed that the last step compared with
+	// sleepThreshold. Only debug draw reads it.
+	sleepVelocity float32
+
 	safetyFactor float32
 	mass         float32
 

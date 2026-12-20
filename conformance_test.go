@@ -12,7 +12,11 @@ import (
 )
 
 // traceArgs hands out the inputs of one trace case in order.
-type traceArgs struct{ in []float32 }
+type traceArgs struct {
+	in []float32
+
+	drawing *traceDrawing
+}
 
 func (a *traceArgs) f() float32 {
 	f := a.in[0]
@@ -406,6 +410,8 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"heightFieldSteps": traceHeightFieldSteps,
 	"queryCompound":    traceQueryCompound,
 	"compoundSteps":    traceCompoundSteps,
+	"drawSteps":        traceDrawSteps,
+	"drawJoints":       traceDrawJoints,
 	"updateContact":    traceUpdateContact,
 }
 

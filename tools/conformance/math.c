@@ -2420,6 +2420,145 @@ static b3Quat pickRotation( int pick )
 }
 
 // Most joints start at rest. The others must pull their bodies together first.
+// The worlds of drawSteps and drawJoints also draw themselves.
+static bool draws;
+static uint64_t drawDigest;
+static int drawCount;
+static intptr_t userShapeCount;
+
+static void logDraw( int tag, b3HexColor color )
+{
+	drawCount += 1;
+	drawDigest = digestInt( digestInt( drawDigest, tag ), (int)color );
+}
+
+static void* createUserShape( const b3DebugShape* debugShape, void* context )
+{
+	(void)context;
+	userShapeCount += 1;
+	drawDigest = digestInt( digestInt( drawDigest, debugShape->shapeId.index1 ), (int)debugShape->type );
+	return (void*)userShapeCount;
+}
+
+static void destroyUserShape( void* userShape, void* context )
+{
+	(void)context;
+	drawDigest = digestInt( drawDigest, -(int)(intptr_t)userShape );
+}
+
+static void drawTraceShape( void* userShape, b3WorldTransform transform, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 1, color );
+	drawDigest = digestInt( drawDigest, (int)(intptr_t)userShape );
+	drawDigest = digestWords( drawDigest, &transform, sizeof( transform ) );
+}
+
+static void drawTraceSegment( b3Pos p1, b3Pos p2, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 2, color );
+	drawDigest = digestWords( digestWords( drawDigest, &p1, sizeof( p1 ) ), &p2, sizeof( p2 ) );
+}
+
+static void drawTraceTransform( b3WorldTransform transform, void* context )
+{
+	(void)context;
+	logDraw( 3, 0 );
+	drawDigest = digestWords( drawDigest, &transform, sizeof( transform ) );
+}
+
+static void drawTracePoint( b3Pos p, float size, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 4, color );
+	drawDigest = digestWords( digestWords( drawDigest, &p, sizeof( p ) ), &size, sizeof( size ) );
+}
+
+static void drawTraceBounds( b3AABB box, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 5, color );
+	drawDigest = digestWords( drawDigest, &box, sizeof( box ) );
+}
+
+static void drawTraceBox( b3Vec3 extents, b3WorldTransform transform, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 6, color );
+	drawDigest = digestWords( digestWords( drawDigest, &extents, sizeof( extents ) ), &transform, sizeof( transform ) );
+}
+
+static void drawTraceString( b3Pos p, const char* text, b3HexColor color, void* context )
+{
+	(void)context;
+	logDraw( 7, color );
+	drawDigest = digestWords( digestWords( drawDigest, &p, sizeof( p ) ), text, (int)strlen( text ) );
+}
+
+static b3WorldDef makeTraceWorldDef( void )
+{
+	b3WorldDef def = b3DefaultWorldDef();
+	if ( draws )
+	{
+		drawDigest = 14695981039346656037ull;
+		userShapeCount = 0;
+		def.createDebugShape = createUserShape;
+		def.destroyDebugShape = destroyUserShape;
+	}
+	return def;
+}
+
+// Draws a world and writes what the callbacks got since the last time.
+static int putDrawing( float* out, b3WorldId worldId, b3World* world, int pick )
+{
+	for ( int i = 0; i < world->bodies.count; ++i )
+	{
+		b3Body* body = world->bodies.data + i;
+		if ( body->id != B3_NULL_INDEX && i % 3 )
+		{
+			char name[16];
+			snprintf( name, sizeof( name ), "body %d", i );
+			b3Body_SetName( b3MakeBodyId( world, i ), name );
+		}
+	}
+
+	b3DebugDraw draw = b3DefaultDebugDraw();
+	draw.DrawShapeFcn = drawTraceShape;
+	draw.DrawSegmentFcn = drawTraceSegment;
+	draw.DrawTransformFcn = drawTraceTransform;
+	draw.DrawPointFcn = drawTracePoint;
+	draw.DrawBoundsFcn = drawTraceBounds;
+	draw.DrawBoxFcn = drawTraceBox;
+	draw.DrawStringFcn = drawTraceString;
+	draw.drawShapes = pick & 1;
+	draw.drawJoints = pick & 6;
+	draw.drawJointExtras = pick & 8;
+	draw.drawBounds = pick & 16;
+	draw.drawMass = pick & 32;
+	draw.drawSleep = pick & 64;
+	draw.drawBodyNames = pick & 128;
+	draw.drawContacts = pick & 0x300;
+	draw.drawAnchorA = pick & 0x400;
+	draw.drawGraphColors = ( pick & 0x1800 ) == 0;
+	draw.drawIslands = pick & 0x2000;
+	draw.drawContactNormals = ( pick >> 14 ) % 5 == 0;
+	draw.drawContactForces = ( pick >> 14 ) % 5 < 3;
+	draw.drawContactFeatures = ( pick >> 14 ) % 5 == 3;
+	draw.forceScale = pickNumber( pick, 7, 3, 0.001f, 0.1f );
+	draw.jointScale = pickNumber( pick, 11, 4, 0.0f, 0.7f );
+	if ( pick % 13 == 0 )
+	{
+		draw.drawingBounds = (b3AABB){ { -1.0f, -2.0f, -1.0f }, { 2.0f, 1.0f, 1.5f } };
+	}
+	drawCount = 0;
+	b3World_Draw( worldId, &draw, pick % 17 == 0 ? 2 : B3_DEFAULT_MASK_BITS );
+	out[0] = (float)drawCount;
+	int n = 1 + putBits( out + 1, drawDigest );
+	drawDigest = 14695981039346656037ull;
+	return n;
+}
+
 static void pickJoint( b3JointDef* def, b3BodyId bodyIdA, b3BodyId bodyIdB, int pick )
 {
 	def->bodyIdA = bodyIdA;
@@ -2443,6 +2582,10 @@ static void pickJoint( b3JointDef* def, b3BodyId bodyIdA, b3BodyId bodyIdB, int 
 	def->constraintHertz = pick % 11 == 0 ? pickNumber( pick, 13, 5, 0.0f, 30.0f ) : 60.0f;
 	def->constraintDampingRatio = pick % 13 == 0 ? pickNumber( pick, 11, 4, 1.0f, 1.0f ) : 2.0f;
 	def->collideConnected = pick % 9 < 3;
+	if ( draws )
+	{
+		def->drawScale = pickNumber( pick, 3, 4, 0.5f, 0.6f );
+	}
 }
 
 static b3JointId createTraceJoint( b3WorldId worldId, b3BodyId bodyIdA, b3BodyId bodyIdB, int pick, int part )
@@ -3093,7 +3236,7 @@ static bool isTornApart( b3World* world )
 static int jointSteps( float* out, const float* f, int count )
 {
 	int worldKind = (int)f[0], settings = (int)f[1], subStepCount = (int)f[2];
-	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldDef worldDef = makeTraceWorldDef();
 	worldDef.enableContinuous = settings % 2 == 0;
 	worldDef.gravity = worldKind == 2 ? b3Vec3_zero : (b3Vec3){ 0.5f, -10.0f, 0.0f };
 	b3WorldId worldId = b3CreateWorld( &worldDef );
@@ -3158,6 +3301,7 @@ static int jointSteps( float* out, const float* f, int count )
 			n += putImpulses( out + n, world );
 			n += putIslands( out + n, world );
 			n += putJoints( out + n, world );
+			n += draws ? putDrawing( out + n, worldId, world, pick / 40 ) : 0;
 			continue;
 		}
 		if ( kind == 10 )
@@ -4300,7 +4444,7 @@ static int surfaceSteps( float* out, const float* f, int count, int ground )
 {
 	bool meshes = ground != plainGround, terrain = ground == terrainGround, compounds = ground == compoundGround;
 	int settings = (int)f[0];
-	b3WorldDef worldDef = b3DefaultWorldDef();
+	b3WorldDef worldDef = makeTraceWorldDef();
 	b3WorldId worldId = b3CreateWorld( &worldDef );
 	b3World* world = b3GetWorldFromId( worldId );
 	b3World_SetPreSolveCallback( worldId, compounds ? pickHitPair : pickHit, NULL );
@@ -4501,6 +4645,7 @@ static int surfaceSteps( float* out, const float* f, int count, int ground )
 			stopBelts( target, compounds );
 		}
 		n += putAccess( out + n, worldId, world, target, pickPlace( part, 0.3f ) );
+		n += draws ? putDrawing( out + n, worldId, world, part ) : 0;
 	}
 	b3DestroyWorld( worldId );
 	return n;
@@ -6267,5 +6412,31 @@ int main( void )
 		}
 		outCount = surfaceSteps( out, in, inCount, compoundGround );
 	} );
+	draws = true;
+	CASES( "drawSteps", 60, "", {
+		inCount = 241;
+		in[0] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		for ( int i = 1; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 55 ? 0 : 1 + ( randomBits() >> 8 ) % 28 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = surfaceSteps( out, in, inCount, meshGround );
+	} );
+	CASES( "drawJoints", 60, "", {
+		inCount = 222;
+		in[0] = (float)( c % 3 );
+		in[1] = (float)( ( randomBits() >> 8 ) % 1000000 );
+		in[2] = (float)( 1 + c % 5 );
+		for ( int i = 3; i < inCount; i += 3 )
+		{
+			in[i] = (float)( i < 48 ? 0 : i < 120 ? 1 : ( randomBits() >> 8 ) % 22 );
+			in[i + 1] = (float)( ( randomBits() >> 8 ) % 8000000 );
+			in[i + 2] = (float)( ( randomBits() >> 8 ) % 8000000 );
+		}
+		outCount = jointSteps( out, in, inCount );
+	} );
+	draws = false;
 	return 0;
 }

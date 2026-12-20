@@ -237,7 +237,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   only when a build asks for more than four points in a manifold. The hull map
   does not cross either; see D-009.
 - Order 12: `types.go` holds the world, body and shape definitions, the filters
-  and the material. Debug draw lands with the functions that use it.
+  and the material. The colors and debug draw are in other files; see the note
+  on debug draw.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. The
   names of the bodies and the shapes in a cache wait for order 42.
@@ -266,7 +267,6 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   queries of the continuous stage wait for the executor. The marks are plain writes until
   the executor lands.
 - Order 34: the split between workers waits for the executor; see D-014.
-- Order 36: the draw scale of a joint waits for debug draw.
 - Order 39: the settings of a world are in `world_settings.go`, the accessors of
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
   change with enable and disable in `body_type.go`. The wind and the buoyancy
@@ -285,6 +285,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   `height_field_query.go`, and `triangle_query.go` holds what its queries share
   with the mesh; see D-024. The compound shape is in `compound.go`; see D-025.
   `b3IsValidMesh` does not cross: it checks a mesh that comes from a file.
+- Debug draw: `b3World_Draw` is in `debug_draw.go`, the drawing of each joint
+  type is in `joint_draw.go`, and the colors are in `color.go`; see D-026.
 
 Every function of these files that computes a value matches the C reference bit
 for bit on the trace in `testdata/conformance/math.txt`. The budget is zero.
