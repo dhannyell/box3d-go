@@ -198,7 +198,7 @@ func (d *motorJoint) hasAngularSpring() bool { return d.maxSpringTorque > 0 && d
 func (d *motorJoint) prepare(j *joint, h float32, warmStarting bool) {
 	d.linearSpring = makeSoft(d.linearHertz, d.linearDampingRatio, h)
 	d.angularSpring = makeSoft(d.angularHertz, d.angularDampingRatio, h)
-	d.angularMass = InvertMatrix(j.invInertiaSum())
+	invertTo(&d.angularMass, &j.inertiaSum)
 
 	if !warmStarting || !d.hasLinearSpring() {
 		d.linearSpringImpulse = Vec3{}

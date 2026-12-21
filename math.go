@@ -645,7 +645,30 @@ func Det(m Mat3) float32 { return m.Cx.Dot(Cross(m.Cy, m.Cz)) }
 
 // InvertMatrix returns the inverse of m. A singular matrix returns the zero
 // matrix.
-func InvertMatrix(m Mat3) Mat3 { return Transpose(InvertT(m)) }
+func InvertMatrix(m Mat3) Mat3 {
+	var out Mat3
+	invertTo(&out, &m)
+	return out
+}
+
+// invertTo is InvertMatrix without copies. It stores one float at a time,
+// because a wide load of a Mat3 waits for the narrow stores of a literal.
+func invertTo(out, m *Mat3) {
+	x := Cross(m.Cy, m.Cz)
+	det := m.Cx.Dot(x)
+	if !(AbsFloat(det) > scalarTiny) {
+		*out = Mat3{}
+		return
+	}
+
+	inv := 1 / det
+	x = x.Mul(inv)
+	y := Cross(m.Cz, m.Cx).Mul(inv)
+	z := Cross(m.Cx, m.Cy).Mul(inv)
+	out.Cx.X, out.Cx.Y, out.Cx.Z = x.X, y.X, z.X
+	out.Cy.X, out.Cy.Y, out.Cy.Z = x.Y, y.Y, z.Y
+	out.Cz.X, out.Cz.Y, out.Cz.Z = x.Z, y.Z, z.Z
+}
 
 // InvertT returns the transpose of the inverse of m. The two are the same
 // for a symmetric matrix, such as an inertia tensor. A singular matrix

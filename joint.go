@@ -598,8 +598,10 @@ func (context *stepContext) prepareJoint(j *joint) {
 	j.indexA, j.indexB = decodeAwakeIndex(bodyA.encodeBodySimIndex()), decodeAwakeIndex(bodyB.encodeBodySimIndex())
 	j.bodyA.invMass, j.bodyA.invI = simA.invMass, simA.invInertiaWorld
 	j.bodyB.invMass, j.bodyB.invI = simB.invMass, simB.invInertiaWorld
-	j.inertiaSum = AddMM(j.bodyA.invI, j.bodyB.invI)
-	j.fixedRotation = Det(j.inertiaSum) < scalarTiny
+	// One column at a time, for the reason in invertTo.
+	sum, invIA, invIB := &j.inertiaSum, &simA.invInertiaWorld, &simB.invInertiaWorld
+	sum.Cx, sum.Cy, sum.Cz = invIA.Cx.Add(invIB.Cx), invIA.Cy.Add(invIB.Cy), invIA.Cz.Add(invIB.Cz)
+	j.fixedRotation = sum.Cx.Dot(Cross(sum.Cy, sum.Cz)) < scalarTiny
 
 	// The center cancels out of the point, which keeps its precision:
 	//
