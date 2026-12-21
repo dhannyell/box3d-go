@@ -288,7 +288,7 @@ func traceUpdateContact(a *traceArgs) []float32 {
 		c.flags |= relativeTransformValid
 		c.cachedRotationA, c.cachedRotationB = simA.transform.Q, simB.transform.Q
 		preSolve = make([]float32, 6)
-		out = append(out, flat(w.updateContact(c, simA, simB))...)
+		out = append(out, flat(w.updateContact(c, simA, simB, &w.workerContexts[0].meshScratch))...)
 		out = append(out, preSolve...)
 		out = append(out, flatContact(c)...)
 
@@ -374,7 +374,7 @@ func TestUpdateContactDoesNotAllocate(t *testing.T) {
 	if n := testing.AllocsPerRun(10, func() {
 		for _, height := range []float32{0.99, 2} {
 			b.transform.P.Y = height
-			if touching := w.updateContact(&w.contacts[0], a, b); touching != (height < 1) {
+			if touching := w.updateContact(&w.contacts[0], a, b, &w.workerContexts[0].meshScratch); touching != (height < 1) {
 				t.Errorf("at height %v: touching is %v", height, touching)
 			}
 		}

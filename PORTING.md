@@ -254,18 +254,18 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 26: the collide stage of `physics_world.c` is in `collide.go`. The
   counters of the separating axis test wait.
 - Order 28: `solver.go` runs the stages one after the other, on one worker. The
-  blocks wait for the executor.
+  blocks wait for the second part of the executor.
 - Order 29: one family of wide functions serves the convex contacts and the mesh
   contacts, with a list of manifolds; see D-016.
 - Orders 30 and 31: a color has one list for the convex contacts and one for the
   mesh contacts. The validation is a test helper.
-- Order 32: the union of two sets waits for the executor.
+- Order 32: the union of two sets is in `bitset.go`.
 - Order 33: the byte count, the files and the validation of a tree do not
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
   and the refit of a tree without order are for the tests of the reference. The
   view of a tree does not cross, because a compound keeps its tree. The relaxed
-  queries of the continuous stage wait for the executor. The marks are plain writes until
-  the executor lands.
+  queries of the continuous stage wait for the executor. The marks above a proxy
+  are atomic, because many workers finalize bodies.
 - Order 34: the split between workers waits for the executor; see D-014.
 - Order 39: the settings of a world are in `world_settings.go`, the accessors of
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
@@ -275,8 +275,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   - the four queries of only the static tree, which the reference lets another
     thread call during a step. They wait for the executor;
   - the recording of a query;
-  - the profile of a step, the counters of the workers, and the worker count,
-    which wait for the executor;
+  - the profile of a step and the counters of the workers, which wait for the
+    executor. The worker count is in `world_settings.go`;
   - the functions that write a world or a shape to a file.
 - Order 40: the split between workers waits for the executor; see D-020.
 - `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
@@ -364,7 +364,7 @@ for a stage that has no order yet.
 | `src/algorithm.h` | none | — | — | — | `B3_SWAP` exists because C has no typed swap. Go assignment replaces it. |
 | `src/platform.h` | none | — | — | — | Compiler and platform detection. |
 | `src/timer.c` | `time`, `sync` packages | T2 | — | — | Clocks, mutexes, semaphores and threads. Timing never enters a deterministic result. |
-| `src/scheduler.h`, `src/scheduler.c`, `src/parallel_for.h`, `src/parallel_for.c` | the executor | T2 | — | — | The port owns its workers. The reference task callbacks do not cross as an API. See finding 9 for the pull form. |
+| `src/scheduler.h`, `src/scheduler.c`, `src/parallel_for.h`, `src/parallel_for.c` | `executor.go` | T2 | — | — | The port owns its workers: a pool of goroutines, with the blocks of a loop taken by an atomic counter. The reference task callbacks do not cross as an API. See finding 9 for the pull form. |
 | `src/simd.c`, `src/simd_wide.h`, `src/simd_sse2.h`, `src/simd_avx2.h`, `src/simd_neon.h`, `src/wide4.c`, `src/wide8.c` | none | — | — | — | Vector paths, width selection and run-time dispatch. Only the scalar types cross, at order 4. |
 | `src/CMakeLists.txt`, `src/box3d.natvis`, `src/box3d.pc.in` | none | — | — | — | The build system, the package description and the debugger visualizers do not apply. |
 

@@ -279,8 +279,9 @@ divergence keeps its number and gains a `Resolved` line.
 - Tier: T2
 - Reason: the reference finds the overlaps on several workers, marks the sensors
   that changed, and writes the events later on one thread. The port has one
-  worker, so it writes the events of each sensor at once, and a fast body gives
-  its hits to the sensor directly. This splits again with the executor.
+  worker for the sensors, so it writes the events of each sensor at once. A fast
+  body keeps its hits in the context of its worker, as in the reference, and the
+  step gives them to the sensors after the bullets.
   `GetSensorOverlaps` returns a slice. The reference calls it `GetSensorData`,
   with a capacity.
 - Behaviour: the same events, in the same order. As in the reference, a fast body

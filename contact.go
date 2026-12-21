@@ -445,7 +445,7 @@ func (c *contact) updateConvexManifold(shapeA *shape, xfA WorldTransform, shapeB
 
 // updateContact computes the manifolds and the mixed material of a contact. It
 // reports whether the shapes touch. The shapes can be anywhere.
-func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
+func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim, scratch *meshScratch) bool {
 	shapeA, shapeB := &w.shapes[c.shapeIdA], &w.shapes[c.shapeIdB]
 	xfA, xfB := bodySimA.transform, bodySimB.transform
 
@@ -454,9 +454,9 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 	touching := false
 	switch {
 	case shapeA.shapeType == CompoundShape:
-		touching = w.updateCompoundContact(c, shapeA, xfA, shapeB, xfB, fast)
+		touching = w.updateCompoundContact(c, shapeA, xfA, shapeB, xfB, fast, scratch)
 	case c.flags&simMeshContact != 0:
-		touching = w.updateMeshContact(c, shapeA, xfA, shapeB, xfB, fast)
+		touching = w.updateMeshContact(c, shapeA, xfA, shapeB, xfB, fast, scratch)
 	default:
 		touching = w.updateConvexContact(c, shapeA, xfA, shapeB, xfB)
 	}
@@ -485,8 +485,8 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim) bool {
 }
 
 // updateMeshContact does the part of updateContact for a mesh or a height field.
-func (w *world) updateMeshContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool) bool {
-	if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, &w.meshScratch) {
+func (w *world) updateMeshContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool, scratch *meshScratch) bool {
+	if !c.updateMeshManifolds(shapeA, xfA, shapeB, xfB, fast, scratch) {
 		c.flags &^= simEnableHitEvent
 		return false
 	}

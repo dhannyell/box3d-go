@@ -53,3 +53,6 @@ const (
 	// MinScale is the smallest scale of a collision mesh along an axis.
 	MinScale float32 = 0.01
 )
+
+// MaxWorkers is the largest worker count of a world.
+const MaxWorkers = 32

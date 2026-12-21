@@ -1,6 +1,9 @@
 package b3
 
-import "math"
+import (
+	"math"
+	"sync/atomic"
+)
 
 // A node index or a proxy id takes the low 30 bits of treeNode.flagIndex.
 const (
@@ -442,9 +445,14 @@ func (t *DynamicTree) EnlargeProxy(proxyId int, aabb AABB) {
 
 // markMoved marks a node and the nodes above it. It stops at a marked node,
 // because the nodes above that one have the mark already.
+// Many workers can mark one tree, so the flags change with atomics. A worker
+// stops at a node that another worker marked.
 func (t *DynamicTree) markMoved(index int32) {
-	for index != nullIndex && !t.nodes[index].isMoved() {
-		t.nodes[index].flagIndex |= movedNode
+	for index != nullIndex {
+		flags := &t.nodes[index].flagIndex
+		if atomic.LoadUint32(flags)&movedNode != 0 || atomic.OrUint32(flags, movedNode)&movedNode != 0 {
+			return
+		}
 		index = t.parents[index]
 	}
 }

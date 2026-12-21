@@ -29,13 +29,11 @@ type stepContext struct {
 	anyRestitution bool
 	anyHitEvents   bool
 
+	// deferRecycled lets the solver update the contacts that did not move much.
+	deferRecycled bool
+
 	// bullets holds the fast bullets, by their index in sims.
 	bullets []int
-
-	// The island that must split before it can sleep, and how long its body has
-	// been at rest. The longest rest wins.
-	splitIslandId int
-	splitTime     float32
 }
 
 // Step moves the world forward by timeStep seconds. Use the same time step for
@@ -63,13 +61,20 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w.invDt = 0
 	w.updateMaxCapacity()
 	w.locked = true
+	w.executor.serial = len(w.fixedSets[awakeSet].bodySims) < serialBodyThreshold
 	w.updatePairs()
-	w.collide(timeStep > 0)
+
+	// The workers keep a pointer to the context, so it lives in the world.
+	context := &w.stepContext
+	*context = stepContext{world: w}
 	if timeStep > 0 {
-		context := w.makeStepContext(timeStep, subStepCount)
+		*context = w.makeStepContext(timeStep, subStepCount)
+	}
+	w.collide(context, timeStep > 0)
+	if timeStep > 0 {
 		w.invH = context.invH
 		w.invDt = context.invDt
-		w.solve(&context)
+		w.solve(context)
 	}
 	w.updateSensors()
 	w.endEventIndex = 1 - w.endEventIndex
@@ -80,13 +85,12 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 
 func (w *world) makeStepContext(timeStep float32, subStepCount int) stepContext {
 	context := stepContext{
-		world:         w,
-		dt:            timeStep,
-		invDt:         1 / timeStep,
-		h:             timeStep / float32(subStepCount),
-		subStepCount:  subStepCount,
-		bullets:       w.bullets[:0],
-		splitIslandId: nullIndex,
+		world:        w,
+		dt:           timeStep,
+		invDt:        1 / timeStep,
+		h:            timeStep / float32(subStepCount),
+		subStepCount: subStepCount,
+		bullets:      w.bullets[:0],
 	}
 	context.invH = float32(float32(subStepCount) * context.invDt)
 	if w.enableWarmStarting {

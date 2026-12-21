@@ -345,11 +345,11 @@ func (c *CompoundData) timeOfImpact(input *TOIInput, fast *shape, swept AABB) TO
 
 // updateCompoundContact does the part of updateContact for the child of a
 // compound. The anchors end up relative to the origin of each body.
-func (w *world) updateCompoundContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool) bool {
+func (w *world) updateCompoundContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, fast bool, scratch *meshScratch) bool {
 	source := &shapeA.compound.children[c.childIndex]
 
 	// The child looks like a shape with the flags and the id of the compound.
-	child := &w.meshScratch.child
+	child := &scratch.child
 	*child = *shapeA
 	child.geometry = source.geometry
 	child.materials = shapeA.materials[source.firstMaterial : source.firstMaterial+source.materialCount]
@@ -360,7 +360,7 @@ func (w *world) updateCompoundContact(c *contact, shapeA *shape, xfA WorldTransf
 
 	touching := false
 	if source.shapeType == MeshShape {
-		touching = w.updateMeshContact(c, child, xfChild, shapeB, xfB, fast)
+		touching = w.updateMeshContact(c, child, xfChild, shapeB, xfB, fast, scratch)
 	} else {
 		touching = w.updateConvexContact(c, child, xfChild, shapeB, xfB)
 	}
