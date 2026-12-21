@@ -3996,6 +3996,9 @@ static int putAccess( float* out, b3WorldId worldId, b3World* world, b3BodyId bo
 	worldHash = digestWords( worldHash, &bounds, sizeof( bounds ) );
 	worldHash = digestWords( worldHash, counts, sizeof( counts ) );
 	worldHash = digestWords( worldHash, s.colorCounts, sizeof( s.colorCounts ) );
+	int narrow[] = { s.satCallCount, s.satCacheHitCount, s.distanceIterations, s.pushBackIterations, s.rootIterations };
+	worldHash = digestWords( worldHash, narrow, sizeof( narrow ) );
+	worldHash = digestWords( worldHash, s.manifoldCounts, sizeof( s.manifoldCounts ) );
 	worldHash = digestWords( worldHash, capacities, sizeof( capacities ) );
 	worldHash = digestWords( worldHash, settings, sizeof( settings ) );
 	worldHash = digestWords( worldHash, &gravity, sizeof( gravity ) );

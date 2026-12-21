@@ -25,13 +25,21 @@ func (w *world) collide(context *stepContext, deferRecycled bool) {
 	}
 	contactIds = append(contactIds, w.fixedSets[awakeSet].contactIndices...)
 	w.collideContacts = contactIds
+	context.deferRecycled = deferRecycled
+	if len(contactIds) == 0 {
+		// As in the reference, the counts of the narrow phase stay from the
+		// last step with contacts.
+		w.recycledContactCount = 0
+		return
+	}
 
 	workers := w.workerContexts[:w.executor.activeWorkerCount()]
 	for i := range workers {
 		workers[i].changedContacts.reset(len(w.contacts))
 		workers[i].recycledContactCount = 0
+		workers[i].manifoldCounts = [maxManifolds]int{}
+		workers[i].meshScratch.satCalls, workers[i].meshScratch.satCacheHits = 0, 0
 	}
-	context.deferRecycled = deferRecycled
 	w.executor.parallelFor(len(contactIds), collideMinRange, collideTask, context)
 
 	changed := &workers[0].changedContacts
@@ -39,6 +47,17 @@ func (w *world) collide(context *stepContext, deferRecycled bool) {
 	for i := 1; i < len(workers); i++ {
 		changed.union(&workers[i].changedContacts)
 		w.recycledContactCount += workers[i].recycledContactCount
+	}
+	w.satCallCount, w.satCacheHitCount, w.manifoldCounts = 0, 0, [maxManifolds]int{}
+	for i := range workers {
+		// A step without time does not count its hull tests.
+		if deferRecycled {
+			w.satCallCount += workers[i].meshScratch.satCalls
+			w.satCacheHitCount += workers[i].meshScratch.satCacheHits
+		}
+		for j, count := range workers[i].manifoldCounts {
+			w.manifoldCounts[j] += count
+		}
 	}
 	w.updateChangedContacts(changed)
 }
@@ -53,6 +72,9 @@ func collideTask(startIndex, endIndex, workerIndex int, context *stepContext) {
 		c := &w.contacts[contactId]
 		if w.collideContact(c, context.deferRecycled, &worker.meshScratch) {
 			worker.recycledContactCount++
+		}
+		if n := min(len(c.manifolds), maxManifolds); n > 0 && c.flags&simDisjoint == 0 {
+			worker.manifoldCounts[n-1]++
 		}
 		if c.flags&simChanged != 0 {
 			worker.changedContacts.set(contactId)

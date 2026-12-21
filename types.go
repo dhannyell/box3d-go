@@ -78,6 +78,54 @@ type Counters struct {
 	// handles the ones of a color together. The last count is the rest, which
 	// it handles one by one.
 	ColorCounts [graphColorCount]int
+
+	// SATCallCount is the number of hull pairs that the last step tested.
+	// SATCacheHitCount is how many of them kept the axis of the step before.
+	SATCallCount     int
+	SATCacheHitCount int
+
+	// ManifoldCounts holds the contacts with 1, 2 and more manifolds.
+	ManifoldCounts [maxManifolds]int
+
+	// The largest iteration counts of a time of impact since the world began.
+	// High counts mean that fast bodies are hard to stop.
+	DistanceIterations int
+	PushBackIterations int
+	RootIterations     int
+}
+
+// Profile holds the times of the last step, in milliseconds. The stages of
+// the solver add up over the sub-steps.
+type Profile struct {
+	Step    float32
+	Pairs   float32
+	Collide float32
+
+	// Solve holds every time from SolverSetup to SleepIslands.
+	Solve       float32
+	SolverSetup float32
+
+	// Constraints is the loop of the solver, from PrepareConstraints to
+	// StoreImpulses. SplitIslands runs beside it.
+	Constraints         float32
+	PrepareConstraints  float32
+	IntegrateVelocities float32
+	WarmStart           float32
+	SolveImpulses       float32
+	IntegratePositions  float32
+	RelaxImpulses       float32
+	Restitution         float32
+	StoreImpulses       float32
+	SplitIslands        float32
+
+	Transforms   float32
+	JointEvents  float32
+	HitEvents    float32
+	Refit        float32
+	Bullets      float32
+	SensorHits   float32
+	SleepIslands float32
+	Sensors      float32
 }
 
 // WorldDef holds the settings of a new world. Start from [DefaultWorldDef].

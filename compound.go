@@ -362,7 +362,7 @@ func (w *world) updateCompoundContact(c *contact, shapeA *shape, xfA WorldTransf
 	if source.shapeType == MeshShape {
 		touching = w.updateMeshContact(c, child, xfChild, shapeB, xfB, fast, scratch)
 	} else {
-		touching = w.updateConvexContact(c, child, xfChild, shapeB, xfB)
+		touching = w.updateConvexContact(c, child, xfChild, shapeB, xfB, scratch)
 	}
 
 	offset := RotateVector(xfA.Q, source.transform.P)

@@ -51,6 +51,9 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		panic("box3d: Step needs at least one sub-step")
 	}
 	w := getWorldFromId(id).mustBeUnlocked()
+	start := now()
+	w.profile = Profile{}
+	mark := start
 
 	w.bodyMoveEvents = w.bodyMoveEvents[:0]
 	w.sensorBeginEvents = w.sensorBeginEvents[:0]
@@ -67,10 +70,12 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	context := &w.stepContext
 	*context = stepContext{world: w}
 	w.updatePairs(context)
+	w.profile.Pairs = lap(&mark)
 	if timeStep > 0 {
 		*context = w.makeStepContext(timeStep, subStepCount)
 	}
 	w.collide(context, timeStep > 0)
+	w.profile.Collide = lap(&mark)
 	if timeStep > 0 {
 		w.invH = context.invH
 		w.invDt = context.invDt
@@ -80,12 +85,19 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		// The step did not reach the solver.
 		w.rebuildTrees()
 	}
+	w.profile.Solve = lap(&mark)
 	w.updateSensors(context)
+	w.profile.Sensors = lap(&mark)
 	w.endEventIndex = 1 - w.endEventIndex
 	w.sensorEndEvents[w.endEventIndex] = w.sensorEndEvents[w.endEventIndex][:0]
 	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
+	w.profile.Step = lap(&start)
 	w.locked = false
 }
+
+// GetProfile returns the times of the last step. They change from run to run,
+// and never change a result.
+func (id WorldId) GetProfile() Profile { return getWorldFromId(id).mustBeUnlocked().profile }
 
 func (w *world) makeStepContext(timeStep float32, subStepCount int) stepContext {
 	context := stepContext{

@@ -304,14 +304,16 @@ divergence keeps its number and gains a `Resolved` line.
 - Reason: `ApplyBuoyancy` takes a `Water` struct. The reference has eight
   arguments, and three of them are vectors. `GetContactData` returns a slice, so
   the functions that return a capacity do not cross. `Counters` leaves out the
-  counts of bytes, of workers, of tasks and of calls to the narrow phase, which
-  the port does not have. `SetHull` compares the points and the edges of two
+  counts of bytes, of the stack, of the arena and of tasks, which the port does
+  not have. On Windows, the profile reads the performance counter, because
+  `time.Now` moves in steps of half a millisecond there. `SetHull` compares the points and the edges of two
   hulls, because the port has no hull map; see D-009. `EnableSpeculative` does
   not cross, because no step of the reference reads the setting. A setter with a
   value that is not valid panics.
-- Behaviour: the same numbers, bit for bit, except that `RecycledContactCount` is
-  zero after a step without an awake contact. The reference keeps the old count.
-  These parts look wrong in the reference, and the port keeps them: a sleeping
+- Behaviour: the same numbers, bit for bit. After a step without an awake
+  contact, `RecycledContactCount` is zero and the counts of the narrow phase stay
+  from the step before, as in the reference. A time of the profile never changes
+  a result. These parts look wrong in the reference, and the port keeps them: a sleeping
   set whose last body is disabled stays empty until a joint wakes it or the world
   ends; `SetFilter` without `updateContacts` leaves the contacts that the new
   filter rejects; and `BodyId.EnableHitEvents` does not make the next step
@@ -419,3 +421,16 @@ divergence keeps its number and gains a `Resolved` line.
 - Behaviour: the same calls in the same order with the same values, bit for bit.
 - Test: TestMathConformance, TestDrawSkipsMissingFunctions and
   TestDebugShapesAreDestroyed
+
+### D-027 No query runs beside a step
+
+- File: query.go (upstream `b3World_OverlapAABB_Static`,
+  `b3World_OverlapShape_Static`, `b3World_CastRay_Static` and
+  `b3World_CastShape_Static`, and the relaxed queries of `dynamic_tree.c`)
+- Tier: T2
+- Reason: the reference marks these four queries as a workaround for one game,
+  which it can remove later. In Go, a query beside a step needs an atomic load
+  of every node flag of the static tree, and a test of the lock that is not a
+  data race. The race detector rejects a query without them.
+- Behaviour: a query during a step panics, as in D-008.
+- Test: TestInvalidQueriesPanic in query_test.go

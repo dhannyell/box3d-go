@@ -214,6 +214,7 @@ type workerContext struct {
 	// The collision of the contacts.
 	changedContacts      bitSet
 	recycledContactCount int
+	manifoldCounts       [maxManifolds]int
 
 	// The finalization of the bodies.
 	awakeIslands  bitSet
@@ -222,11 +223,25 @@ type workerContext struct {
 	splitIslandId int
 	splitTime     float32
 
+	toiIterations toiIterations
+
 	// The solver.
 	loadedJoints   bitSet
 	hitContacts    bitSet
 	anyHitEvents   bool
 	anyRestitution bool
+}
+
+// toiIterations holds the largest iteration counts of the hits of a time of
+// impact.
+type toiIterations struct {
+	distance, pushBack, root int
+}
+
+func (t *toiIterations) join(other toiIterations) {
+	t.distance = max(t.distance, other.distance)
+	t.pushBack = max(t.pushBack, other.pushBack)
+	t.root = max(t.root, other.root)
 }
 
 // continuousSensorHit is a sensor that a fast body reached in its sweep.

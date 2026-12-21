@@ -1284,10 +1284,40 @@ func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
 		worldId.Step(1.0/60, 4)
 		events = foldSensorEvents(events, worldId.GetSensorEvents())
 		if i%20 == 0 {
-			checksums = append(checksums, Checksum(worldId), events)
+			// The counters are sums and maxima, so the workers cannot change them.
+			c := worldId.GetCounters()
+			checksums = append(checksums, Checksum(worldId), events, uint64(c.SATCallCount), uint64(c.SATCacheHitCount),
+				uint64(c.DistanceIterations), uint64(c.PushBackIterations), uint64(c.RootIterations))
+			for _, count := range c.ManifoldCounts {
+				checksums = append(checksums, uint64(count))
+			}
 		}
 	}
 	return append(checksums, uint64(worldId.GetAwakeBodyCount())), worldId.GetWorkerCount()
+}
+
+// The parts of a step take no more time than the step.
+func TestProfileCoversTheStep(t *testing.T) {
+	worldId := createTestWorld(t)
+	shapeDef := DefaultShapeDef()
+	CreateHullShape(CreateBody(worldId, new(DefaultBodyDef())), &shapeDef, MakeOffsetBoxHull(10, 1, 10, Vec3{Y: -1}))
+	bodyDef := DefaultBodyDef()
+	bodyDef.Type = DynamicBody
+	for i := range 10 {
+		bodyDef.Position = Vec3{Y: 0.5 + float32(i)}
+		CreateHullShape(CreateBody(worldId, &bodyDef), &shapeDef, MakeBoxHull(0.5, 0.5, 0.5))
+	}
+	for range 10 {
+		worldId.Step(1.0/60, 4)
+	}
+	p := worldId.GetProfile()
+	if !(p.Step > 0 && p.Constraints > 0 && p.SolveImpulses > 0) {
+		t.Fatalf("the profile misses a stage: %+v", p)
+	}
+	const rounding = 1e-3
+	if parts := p.Pairs + p.Collide + p.Solve + p.Sensors; parts > p.Step+rounding {
+		t.Errorf("the parts take %v ms, more than the step of %v ms", parts, p.Step)
+	}
 }
 
 // foldSensorEvents mixes the sensor events of a step, in order, into a hash.

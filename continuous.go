@@ -26,6 +26,8 @@ type continuousSweep struct {
 
 	sensorHits     [maxContinuousSensorHits]sensorHit
 	sensorHitCount int
+
+	iterations toiIterations
 }
 
 // relativeSweep returns the motion of a body in the step, from a base.
@@ -105,6 +107,7 @@ func (c *continuousSweep) testShape(s *shape) {
 		}
 	}
 	c.fraction = output.Fraction
+	c.iterations.join(toiIterations{output.DistanceIterations, output.PushBackIterations, output.RootIterations})
 }
 
 // sweptBox returns a box around the motion of the fast shape, up to the first
@@ -248,6 +251,8 @@ func (context *stepContext) solveContinuous(simIndex int, worker *workerContext)
 			tree.markProxyMoved(proxyId, w.fatAABBs[shapeId])
 		}
 	}
+
+	worker.toiIterations.join(c.iterations)
 
 	// The body did not reach the sensors behind the hit.
 	for _, hit := range c.sensorHits[:c.sensorHitCount] {
