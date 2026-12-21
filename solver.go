@@ -913,9 +913,7 @@ func (w *world) solve(context *stepContext) {
 
 	w.broadPhase.trees[KinematicBody].refit()
 	w.broadPhase.trees[DynamicBody].refit()
-	for _, simIndex := range context.bullets {
-		context.solveContinuous(simIndex, &workers[0])
-	}
+	w.executor.parallelFor(len(context.bullets), bulletMinRange, bulletTask, context)
 	for i := range workers {
 		for _, hit := range workers[i].sensorHits {
 			sensor := &w.sensors[hit.sensorIndex]
@@ -940,6 +938,18 @@ func (w *world) solve(context *stepContext) {
 
 // finalizeMinRange is the smallest block of bodies for one worker.
 const finalizeMinRange = 8
+
+// bulletMinRange is the smallest block of bullets for one worker.
+const bulletMinRange = 8
+
+// bulletTask sweeps the bullets. A bullet writes only its own body, and the
+// hits go to the worker.
+func bulletTask(startIndex, endIndex, workerIndex int, context *stepContext) {
+	worker := &context.world.workerContexts[workerIndex]
+	for _, simIndex := range context.bullets[startIndex:endIndex] {
+		context.solveContinuous(simIndex, worker)
+	}
+}
 
 // joinFinalize joins the results of the workers into the first one, and
 // returns the islands that stay awake. The order of the bullets does not

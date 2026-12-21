@@ -256,7 +256,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 28: `solver.go` runs the stages on the workers, with sync indices on the
   blocks as in the reference. The prepare and store stages use the blocks of
   the colors, so one block type serves the convex and the mesh contacts. The
-  island split runs after the solver, not beside it.
+  island split runs after the solver, not beside it. The bullets sweep on the
+  workers.
 - Order 29: one family of wide functions serves the convex contacts and the mesh
   contacts, with a list of manifolds; see D-016.
 - Orders 30 and 31: a color has one list for the convex contacts and one for the
@@ -268,7 +269,9 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   view of a tree does not cross, because a compound keeps its tree. The relaxed
   queries of the continuous stage wait for the executor. The marks above a proxy
   are atomic, because many workers finalize bodies.
-- Order 34: the split between workers waits for the executor; see D-014.
+- Order 34: the cross seeds and the moved siblings split the pairs between the
+  workers, as in the reference. The trees rebuild after the pairs, not beside
+  the collide stage.
 - Order 39: the settings of a world are in `world_settings.go`, the accessors of
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
   change with enable and disable in `body_type.go`. The wind and the buoyancy
@@ -280,7 +283,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   - the profile of a step and the counters of the workers, which wait for the
     executor. The worker count is in `world_settings.go`;
   - the functions that write a world or a shape to a file.
-- Order 40: the split between workers waits for the executor; see D-020.
+- Order 40: the workers find the overlaps of the sensors, and the events go out
+  in the order of the sensors.
 - `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
   `mesh_query.go`. The mesh contacts are in `mesh_contact.go` and
   `mesh_cull.go`; see D-023. The height field is in `height_field.go` and

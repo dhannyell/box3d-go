@@ -84,9 +84,37 @@ func (w *world) sensorOverlaps(sensorShape *shape, sensorTransform Transform, s 
 	return sensorShape.overlaps(TransformIdentity(), &proxy)
 }
 
+// sensorMinRange is the smallest block of sensors for one worker.
+const sensorMinRange = 16
+
 // updateSensors finds the overlaps of every sensor and reports the changes.
-func (w *world) updateSensors() {
+// The events follow the order of the sensors.
+func (w *world) updateSensors(context *stepContext) {
+	if len(w.sensors) == 0 {
+		return
+	}
+	workers := w.workerContexts[:w.executor.activeWorkerCount()]
+	for i := range workers {
+		workers[i].changedSensors.reset(len(w.sensors))
+	}
+	w.executor.parallelFor(len(w.sensors), sensorMinRange, sensorTask, context)
+
+	changed := &workers[0].changedSensors
+	for i := 1; i < len(workers); i++ {
+		changed.union(&workers[i].changedSensors)
+	}
 	for i := range w.sensors {
+		if changed.get(i) {
+			sensor := &w.sensors[i]
+			w.reportSensorChanges(sensor, &w.shapes[sensor.shapeId])
+		}
+	}
+}
+
+func sensorTask(startIndex, endIndex, workerIndex int, context *stepContext) {
+	w := context.world
+	changed := &w.workerContexts[workerIndex].changedSensors
+	for i := startIndex; i < endIndex; i++ {
 		sensor := &w.sensors[i]
 		s := &w.shapes[sensor.shapeId]
 		sensor.previous, sensor.current = sensor.current, append(sensor.previous[:0], sensor.hits...)
@@ -96,7 +124,9 @@ func (w *world) updateSensors() {
 		if w.bodies[s.bodyId].setIndex != disabledSet && s.flags&enableSensorEvents != 0 {
 			w.findVisitors(sensor, s)
 		}
-		w.reportSensorChanges(sensor, s)
+		if !slices.Equal(sensor.previous, sensor.current) {
+			changed.set(i)
+		}
 	}
 }
 

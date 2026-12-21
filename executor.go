@@ -205,6 +205,12 @@ func (e *executor) parallelFor(itemCount, minRange int, fn taskFunc, context *st
 type workerContext struct {
 	meshScratch meshScratch
 
+	// The search for pairs.
+	pairs pairScratch
+
+	// The sensors.
+	changedSensors bitSet
+
 	// The collision of the contacts.
 	changedContacts      bitSet
 	recycledContactCount int
