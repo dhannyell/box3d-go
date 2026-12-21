@@ -116,14 +116,14 @@ var (
 	zeroManifold Manifold
 )
 
-// prepareColor loads the contacts of a color.
-func prepareColor(color *graphColor, context *stepContext) {
-	for i := range color.constraints {
-		context.prepareContactsW(&color.constraints[i], color.group(i))
+// prepareGroups loads the contact groups [startIndex, endIndex) of a color.
+func prepareGroups(color *graphColor, startIndex, endIndex int, context *stepContext, worker *workerContext) {
+	for i := startIndex; i < endIndex; i++ {
+		context.prepareContactsW(&color.constraints[i], color.group(i), worker)
 	}
 }
 
-func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds []int) {
+func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds []int, worker *workerContext) {
 	var (
 		contacts     [laneCount]*contact
 		simsA, simsB [laneCount]*bodySim
@@ -175,8 +175,8 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 	}
 
 	sampleRestitution := !c.restitution.where(c.restitution.greater(floatW{})).isZero()
-	context.anyHitEvents = context.anyHitEvents || sampleHits
-	context.anyRestitution = context.anyRestitution || sampleRestitution
+	worker.anyHitEvents = worker.anyHitEvents || sampleHits
+	worker.anyRestitution = worker.anyRestitution || sampleRestitution
 	if sampleHits || sampleRestitution {
 		c.sampleVelocities(context.states, &contacts)
 	}
@@ -306,11 +306,11 @@ func (m *manifoldConstraintW) prepare(
 	m.twistMass = one.div(kTwist).where(kTwist.greater(floatW{}))
 }
 
-// warmStartColor applies the impulses of the last sub-step.
-func warmStartColor(color *graphColor, context *stepContext) {
+// warmStartContactsW applies the impulses of the last sub-step.
+func warmStartContactsW(constraints []contactConstraintW, context *stepContext) {
 	var bodyA, bodyB bodyStateW
-	for i := range color.constraints {
-		c := &color.constraints[i]
+	for i := range constraints {
+		c := &constraints[i]
 		anyRolling := !c.rollingResistance.isZero()
 
 		var linearImpulse, angularImpulseA, angularImpulseB vec3W
@@ -376,15 +376,15 @@ func (p *pointConstraintW) separation(motion *normalMotion) floatW {
 	return motion.separation.add(rotated).add(p.baseSeparation)
 }
 
-// pushColor keeps the shapes apart. See pushOverflow.
-func pushColor(color *graphColor, context *stepContext) {
+// pushContactsW keeps the shapes apart. See pushOverflow.
+func pushContactsW(constraints []contactConstraintW, context *stepContext) {
 	invH := splatW(context.invH)
 	contactSpeed := splatW(-context.world.contactSpeed)
 	var bodyA, bodyB bodyStateW
 	var motion normalMotion
 	var relative, uA, uB, mass, push vec3W
-	for i := range color.constraints {
-		c := &color.constraints[i]
+	for i := range constraints {
+		c := &constraints[i]
 		gatherBodies(context.states, &c.indexA, &bodyA)
 		gatherBodies(context.states, &c.indexB, &bodyB)
 		biasRate, massScale, impulseScale := context.contactSoftnessW(c)
@@ -447,15 +447,15 @@ func (context *stepContext) contactSoftnessW(c *contactConstraintW) (biasRate, m
 	return biasRate, massScale, impulseScale
 }
 
-// solveColor solves the contacts again without the push, and then the friction.
+// solveContactsW solves the contacts again without the push, and then the friction.
 // See solveOverflow.
-func solveColor(color *graphColor, context *stepContext) {
+func solveContactsW(constraints []contactConstraintW, context *stepContext) {
 	invH := splatW(context.invH)
 	var bodyA, bodyB bodyStateW
 	var motion normalMotion
 	var linearVelocity, uA, uB, mass, impulse vec3W
-	for i := range color.constraints {
-		c := &color.constraints[i]
+	for i := range constraints {
+		c := &constraints[i]
 		gatherBodies(context.states, &c.indexA, &bodyA)
 		gatherBodies(context.states, &c.indexB, &bodyB)
 		anyRolling := !c.rollingResistance.isZero()
@@ -578,16 +578,16 @@ func (m *manifoldConstraintW) solveFriction(
 	bodyB.w.addMul(&c.invIB, &arm)
 }
 
-// restituteColor makes the fast contacts bounce. See restituteOverflow.
-func restituteColor(color *graphColor, context *stepContext) {
+// restituteContactsW makes the fast contacts bounce. See restituteOverflow.
+func restituteContactsW(constraints []contactConstraintW, context *stepContext) {
 	w := context.world
 	invH := splatW(context.invH)
 	threshold := splatW(-w.restitutionThreshold)
 	var bodyA, bodyB bodyStateW
 	var motion normalMotion
 	var vrA, vrB, push, arm vec3W
-	for i := range color.constraints {
-		c := &color.constraints[i]
+	for i := range constraints {
+		c := &constraints[i]
 		if !w.enableRestitutionPropagation && c.restitution.isZero() {
 			continue
 		}
@@ -641,11 +641,12 @@ func restituteColor(color *graphColor, context *stepContext) {
 	}
 }
 
-// storeColor keeps the impulses for the next step and for the application.
-func storeColor(color *graphColor, context *stepContext) {
+// storeContactsW keeps the impulses for the next step and for the
+// application. It adds the contacts that hit to hits.
+func storeContactsW(constraints []contactConstraintW, context *stepContext, hits *bitSet) {
 	w := context.world
-	for i := range color.constraints {
-		constraint := &color.constraints[i]
+	for i := range constraints {
+		constraint := &constraints[i]
 		for j := range constraint.manifolds {
 			m := &constraint.manifolds[j]
 			friction := m.tangent1.mul(m.frictionImpulse.x).add(m.tangent2.mul(m.frictionImpulse.y)).lanes()
@@ -671,7 +672,7 @@ func storeColor(color *graphColor, context *stepContext) {
 		}
 		for _, contactId := range constraint.contactIds {
 			if contactId != nullIndex {
-				w.checkHit(&w.contacts[contactId])
+				w.checkHit(&w.contacts[contactId], hits)
 			}
 		}
 	}

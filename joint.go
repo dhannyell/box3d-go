@@ -672,9 +672,8 @@ func (context *stepContext) solveJoints(jointIds []int, useBias bool) {
 	}
 }
 
-// checkJointThresholds keeps the joints that pass a threshold for
-// reportJoints.
-func (context *stepContext) checkJointThresholds(jointIds []int) {
+// checkJointThresholds adds the joints that pass a threshold to loaded.
+func (context *stepContext) checkJointThresholds(jointIds []int, loaded *bitSet) {
 	w := context.world
 	for _, jointId := range jointIds {
 		j := &w.joints[jointId]
@@ -684,7 +683,7 @@ func (context *stepContext) checkJointThresholds(jointIds []int) {
 		force := float32(j.solver.linearImpulse() * context.invH)
 		torque := j.solver.angularImpulse(j.frameA.Q, j.frameB.Q).Mul(context.invH).Len()
 		if force >= j.forceThreshold || torque >= j.torqueThreshold {
-			w.loadedJoints.set(jointId)
+			loaded.set(jointId)
 		}
 	}
 }

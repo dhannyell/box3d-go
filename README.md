@@ -78,6 +78,18 @@ GOEXPERIMENT=simd go build -tags box3d_simd ./...
 The results are the same bits as without the tag. A stack of boxes steps about
 40% faster. On other architectures, the tag changes nothing.
 
+### Many workers
+
+A world steps on one goroutine by default. Set `WorkerCount` to use more:
+
+```go
+worldDef := b3.DefaultWorldDef()
+worldDef.WorkerCount = 0 // every core, up to b3.MaxWorkers
+```
+
+Every worker count gives the same bits. A pyramid of 820 boxes steps about
+4.5 times faster with 8 workers. WebAssembly always uses one worker.
+
 ## First world
 
 The package is named `b3`, so a call reads like the reference:

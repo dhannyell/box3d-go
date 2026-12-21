@@ -253,8 +253,10 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   triangle.
 - Order 26: the collide stage of `physics_world.c` is in `collide.go`. The
   counters of the separating axis test wait.
-- Order 28: `solver.go` runs the stages one after the other, on one worker. The
-  blocks wait for the second part of the executor.
+- Order 28: `solver.go` runs the stages on the workers, with sync indices on the
+  blocks as in the reference. The prepare and store stages use the blocks of
+  the colors, so one block type serves the convex and the mesh contacts. The
+  island split runs after the solver, not beside it.
 - Order 29: one family of wide functions serves the convex contacts and the mesh
   contacts, with a list of manifolds; see D-016.
 - Orders 30 and 31: a color has one list for the convex contacts and one for the
