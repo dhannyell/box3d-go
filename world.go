@@ -99,6 +99,13 @@ type world struct {
 
 	recycledContactCount int
 	maxCapacity          Capacity
+	satCallCount         int
+	satCacheHitCount     int
+	manifoldCounts       [maxManifolds]int
+
+	// toiIterations holds the largest counts since the world began.
+	toiIterations toiIterations
+	profile       Profile
 
 	gravity                      Vec3
 	hitEventThreshold            float32

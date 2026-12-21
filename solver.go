@@ -697,7 +697,9 @@ func (s *solverState) runSolver(solverIndex int, context *stepContext) {
 func (s *solverState) runSideTask(task sideTask, w *world) {
 	switch task {
 	case sideSplitIsland:
+		start := now()
 		w.splitIsland(w.splitIslandId)
+		w.profile.SplitIslands = lap(&start)
 	case sideRebuildTrees:
 		w.rebuildTrees()
 	}
@@ -734,6 +736,8 @@ func (s *solverState) orchestrate(workerIndex int, context *stepContext) {
 	colorCount := s.activeColorCount
 	overflowJoints := w.constraintGraph[overflowIndex].joints
 	graphSync, bodySync := int32(1), int32(1)
+	profile := &w.profile
+	mark := now()
 
 	s.runStage(0, graphSync, workerIndex, context)
 	graphSync++
@@ -747,31 +751,37 @@ func (s *solverState) orchestrate(workerIndex int, context *stepContext) {
 	if context.anyHitEvents {
 		w.saveHitVelocities(context.states)
 	}
+	profile.PrepareConstraints = lap(&mark)
 
 	for range context.subStepCount {
 		stage := 1
 		s.runStage(stage, bodySync, workerIndex, context)
 		stage++
 		bodySync++
+		profile.IntegrateVelocities += lap(&mark)
 
 		context.warmStartJoints(overflowJoints)
 		warmStartOverflow(context)
 		stage = s.runColorStages(stage, graphSync, workerIndex, context)
 		graphSync++
+		profile.WarmStart += lap(&mark)
 
 		context.solveJoints(overflowJoints, true)
 		pushOverflow(context)
 		stage = s.runColorStages(stage, graphSync, workerIndex, context)
 		graphSync++
+		profile.SolveImpulses += lap(&mark)
 
 		s.runStage(stage, bodySync, workerIndex, context)
 		stage++
 		bodySync++
+		profile.IntegratePositions += lap(&mark)
 
 		context.solveJoints(overflowJoints, false)
 		solveOverflow(context)
 		s.runColorStages(stage, graphSync, workerIndex, context)
 		graphSync++
+		profile.RelaxImpulses += lap(&mark)
 	}
 
 	stage := 3 + 3*colorCount
@@ -783,9 +793,11 @@ func (s *solverState) orchestrate(workerIndex int, context *stepContext) {
 		}
 	}
 	stage += colorCount
+	profile.Restitution = lap(&mark)
 
 	storeOverflow(context)
 	s.runStage(stage, graphSync, workerIndex, context)
+	profile.StoreImpulses = lap(&mark)
 }
 
 // runColorStages runs one stage for each active color, and returns the next
@@ -799,7 +811,7 @@ func (s *solverState) runColorStages(stage int, syncIndex int32, workerIndex int
 }
 
 // solveConstraints runs the stages of the solver on the workers.
-func (w *world) solveConstraints(context *stepContext) {
+func (w *world) solveConstraints(context *stepContext, mark *stamp) {
 	workers := w.workerContexts[:w.executor.activeWorkerCount()]
 	for i := range workers {
 		worker := &workers[i]
@@ -818,7 +830,9 @@ func (w *world) solveConstraints(context *stepContext) {
 	if w.broadPhase.rebuildPending {
 		s.sideTasks = append(s.sideTasks, sideRebuildTrees)
 	}
+	w.profile.SolverSetup = lap(mark)
 	w.executor.parallelFor(len(s.sideTasks)+len(workers), 1, solverTask, context)
+	w.profile.Constraints = lap(mark)
 	w.splitIslandId = nullIndex
 
 	w.loadedJoints.reset(len(w.joints))
@@ -927,11 +941,13 @@ func (w *world) solve(context *stepContext) {
 	context.sims = awake.bodySims
 	context.states = awake.bodyStates
 
+	profile := &w.profile
+	mark := now()
 	context.staticSims = w.fixedSets[staticSet].bodySims
 	w.bodyMoveEvents = resizeScratch(w.bodyMoveEvents, count)
 
 	w.allocateConstraints()
-	w.solveConstraints(context)
+	w.solveConstraints(context, &mark)
 	workers := w.workerContexts[:w.executor.activeWorkerCount()]
 	for i := range workers {
 		worker := &workers[i]
@@ -943,24 +959,32 @@ func (w *world) solve(context *stepContext) {
 	}
 	w.executor.parallelFor(count, finalizeMinRange, finalizeBodies, context)
 	awakeIslands := w.joinFinalize(context, workers)
+	profile.Transforms = lap(&mark)
 	w.reportJoints()
+	profile.JointEvents = lap(&mark)
 	if context.anyHitEvents {
 		w.reportHits()
 	}
+	profile.HitEvents = lap(&mark)
 
 	w.broadPhase.trees[KinematicBody].refit()
 	w.broadPhase.trees[DynamicBody].refit()
+	profile.Refit = lap(&mark)
 	w.executor.parallelFor(len(context.bullets), bulletMinRange, bulletTask, context)
+	profile.Bullets = lap(&mark)
 	for i := range workers {
+		w.toiIterations.join(workers[i].toiIterations)
 		for _, hit := range workers[i].sensorHits {
 			sensor := &w.sensors[hit.sensorIndex]
 			sensor.hits = append(sensor.hits, hit.visitor)
 		}
 	}
+	profile.SensorHits = lap(&mark)
 	for _, simIndex := range context.bullets {
 		w.enlargeBulletProxies(&context.sims[simIndex])
 	}
 	w.bullets = context.bullets
+	profile.Bullets += lap(&mark)
 
 	if w.enableSleep {
 		w.splitIslandId = workers[0].splitIslandId
@@ -971,6 +995,16 @@ func (w *world) solve(context *stepContext) {
 			}
 		}
 	}
+	profile.SleepIslands = lap(&mark)
+}
+
+// lap returns the milliseconds since mark, and moves mark to now. A time never
+// changes a result.
+func lap(mark *stamp) float32 {
+	end := now()
+	ms := float32(float64(end-*mark) * msPerTick)
+	*mark = end
+	return ms
 }
 
 // finalizeMinRange is the smallest block of bodies for one worker.

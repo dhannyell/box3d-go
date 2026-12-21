@@ -240,8 +240,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   and the material. The colors and debug draw are in other files; see the note
   on debug draw.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
-  keeps their mass, their extents and their boxes. The
-  names of the bodies and the shapes in a cache wait for order 42.
+  keeps their mass, their extents and their boxes. A body and a shape keep their
+  names. The cache of names is for the recording, and it comes back with it.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
   their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
@@ -251,8 +251,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   `b3BuildTriangleAndHullFaceContact` snap a normal to the triangle. The `snap`
   method of `mesh_contact.go` does it with the methods that clip against the
   triangle.
-- Order 26: the collide stage of `physics_world.c` is in `collide.go`. The
-  counters of the separating axis test wait.
+- Order 26: the collide stage of `physics_world.c` is in `collide.go`. Each
+  worker counts its hull tests and its manifolds, and the stage adds them up.
 - Order 28: `solver.go` runs the stages on the workers, with sync indices on the
   blocks as in the reference. The prepare and store stages use the blocks of
   the colors, so one block type serves the convex and the mesh contacts. The
@@ -267,8 +267,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   cross. The validation is a test helper. `b3DynamicTree_GatherMovedProxies`
   and the refit of a tree without order are for the tests of the reference. The
   view of a tree does not cross, because a compound keeps its tree. The relaxed
-  queries of the continuous stage wait for the executor. The marks above a proxy
-  are atomic, because many workers finalize bodies.
+  queries serve only the static queries of order 39, so they do not cross. The
+  marks above a proxy are atomic, because many workers finalize bodies.
 - Order 34: the cross seeds and the moved siblings split the pairs between the
   workers, as in the reference. The trees rebuild beside the solver, not from
   the collide stage on.
@@ -276,12 +276,11 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
   change with enable and disable in `body_type.go`. The wind and the buoyancy
   are in `fluid.go`, with the submerged volumes of orders 10 and 11. The queries
-  are in `query.go`, and the explosion is in `explosion.go`. These parts wait:
-  - the four queries of only the static tree, which the reference lets another
-    thread call during a step. They wait for the executor;
+  are in `query.go`, and the explosion is in `explosion.go`. The worker count
+  and the counters are in `world_settings.go`, and the profile of a step is in
+  `step.go`. The four queries of only the static tree do not cross; see D-027.
+  These parts wait:
   - the recording of a query;
-  - the profile of a step and the counters of the workers, which wait for the
-    executor. The worker count is in `world_settings.go`;
   - the functions that write a world or a shape to a file.
 - Order 40: the workers find the overlaps of the sensors, and the events go out
   in the order of the sensors.

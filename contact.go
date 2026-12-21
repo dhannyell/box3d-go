@@ -396,8 +396,11 @@ func (c *contact) collide(shapeA, shapeB *shape, transformBtoA Transform) LocalM
 // updateConvexManifold computes the manifold of two convex shapes, and keeps
 // the impulses of the points that stay. The anchors start at the origin of each
 // body. It reports whether the shapes touch.
-func (c *contact) updateConvexManifold(shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform) bool {
+func (c *contact) updateConvexManifold(shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, scratch *meshScratch) bool {
 	local := c.collide(shapeA, shapeB, InvMulTransforms(xfA, xfB))
+	if shapeA.shapeType == HullShape && shapeB.shapeType == HullShape {
+		scratch.countSAT(&c.satCache)
+	}
 	if local.PointCount == 0 {
 		c.resizeManifolds(0)
 		return false
@@ -458,7 +461,7 @@ func (w *world) updateContact(c *contact, bodySimA, bodySimB *bodySim, scratch *
 	case c.flags&simMeshContact != 0:
 		touching = w.updateMeshContact(c, shapeA, xfA, shapeB, xfB, fast, scratch)
 	default:
-		touching = w.updateConvexContact(c, shapeA, xfA, shapeB, xfB)
+		touching = w.updateConvexContact(c, shapeA, xfA, shapeB, xfB, scratch)
 	}
 	if !touching {
 		return false
@@ -504,13 +507,13 @@ func (m *Manifold) flip() {
 }
 
 // updateConvexContact does the part of updateContact for two convex shapes.
-func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform) bool {
+func (w *world) updateConvexContact(c *contact, shapeA *shape, xfA WorldTransform, shapeB *shape, xfB WorldTransform, scratch *meshScratch) bool {
 	// Only the child of a compound can have the lower rank.
 	flipped := shapeA.shapeType.collideRank() < shapeB.shapeType.collideRank()
 	if flipped {
 		shapeA, xfA, shapeB, xfB = shapeB, xfB, shapeA, xfA
 	}
-	if !c.updateConvexManifold(shapeA, xfA, shapeB, xfB) {
+	if !c.updateConvexManifold(shapeA, xfA, shapeB, xfB, scratch) {
 		return false
 	}
 	manifold := &c.manifolds[0]

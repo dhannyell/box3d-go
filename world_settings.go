@@ -178,6 +178,12 @@ func (id WorldId) GetCounters() Counters {
 		RecycledContactCount: w.recycledContactCount,
 		StaticTreeHeight:     trees[StaticBody].GetHeight(),
 		TreeHeight:           max(trees[DynamicBody].GetHeight(), trees[KinematicBody].GetHeight()),
+		SATCallCount:         w.satCallCount,
+		SATCacheHitCount:     w.satCacheHitCount,
+		ManifoldCounts:       w.manifoldCounts,
+		DistanceIterations:   w.toiIterations.distance,
+		PushBackIterations:   w.toiIterations.pushBack,
+		RootIterations:       w.toiIterations.root,
 	}
 	for i := range w.constraintGraph {
 		color := &w.constraintGraph[i]

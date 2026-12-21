@@ -79,6 +79,8 @@ func flatAccess(worldId WorldId, id BodyId, point Vec3) []float32 {
 	hashInts(worldHash, c.BodyCount, c.ShapeCount, c.ContactCount, c.JointCount, c.IslandCount, c.AwakeContactCount,
 		c.RecycledContactCount, c.StaticTreeHeight, c.TreeHeight)
 	hashInts(worldHash, c.ColorCounts[:]...)
+	hashInts(worldHash, c.SATCallCount, c.SATCacheHitCount, c.DistanceIterations, c.PushBackIterations, c.RootIterations)
+	hashInts(worldHash, c.ManifoldCounts[:]...)
 	hashInts(worldHash, m.StaticShapeCount, m.DynamicShapeCount, m.StaticBodyCount, m.DynamicBodyCount, m.ContactCount)
 	propagate := float32(0)
 	if worldId.IsRestitutionPropagationEnabled() {

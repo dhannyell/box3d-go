@@ -267,6 +267,19 @@ func TestInvalidQueriesPanic(t *testing.T) {
 	for _, def := range []ExplosionDef{{Position: nan}, {Radius: -1}, {Falloff: -1}, {ImpulsePerArea: nan.X}} {
 		expectPanic(t, "an explosion that is not valid", func() { worldId.Explode(&def) })
 	}
+
+	// The workers of the step change the trees while a callback runs.
+	shapeDef := DefaultShapeDef()
+	shapeDef.EnablePreSolveEvents = true
+	CreateSphereShape(body, &shapeDef, &Sphere{Radius: 1})
+	bodyDef.Type = DynamicBody
+	CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 1})
+	worldId.SetPreSolveCallback(func(ShapeId, ShapeId, Pos, Vec3) bool {
+		worldId.OverlapAABB(AABB{UpperBound: Vec3AxisX()}, filter, nil)
+		return true
+	})
+	expectPanic(t, "a query during a step", func() { worldId.Step(1.0/60, 4) })
+	getWorldFromId(worldId).locked = false
 }
 
 // A game asks many questions every frame, so a query must not leave work to the

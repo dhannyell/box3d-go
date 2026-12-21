@@ -68,6 +68,10 @@ type meshScratch struct {
 	clusterPoints []meshPoint
 	cull          []cullPoint
 
+	// The hull tests of the worker, for Counters.
+	satCalls     int
+	satCacheHits int
+
 	// child is the child of a compound, as a shape.
 	child shape
 }
@@ -459,7 +463,16 @@ func (c *meshCollision) collideTriangle(triangle *[3]Vec3, cache *triangleCache)
 		if c.isFast && cache.satCache.Type == EdgePairAxis {
 			cache.satCache = SATCache{}
 		}
-		return CollideTriangleAndHull(triangle, c.shape.hull, &cache.satCache, c.speculative, c.clip)
+		manifold := CollideTriangleAndHull(triangle, c.shape.hull, &cache.satCache, c.speculative, c.clip)
+		c.countSAT(&cache.satCache)
+		return manifold
+	}
+}
+
+func (s *meshScratch) countSAT(cache *SATCache) {
+	s.satCalls++
+	if cache.Hit {
+		s.satCacheHits++
 	}
 }
 
