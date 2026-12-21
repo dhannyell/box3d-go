@@ -17,7 +17,7 @@ func (w *world) contactBodySim(encoded, bodyId int) *bodySim {
 // collide finds the points of every awake contact, and then handles the
 // contacts that begin or end. With deferRecycled, the solver updates the
 // contacts that did not move much.
-func (w *world) collide(deferRecycled bool) {
+func (w *world) collide(context *stepContext, deferRecycled bool) {
 	contactIds := w.collideContacts[:0]
 	for i := range w.constraintGraph {
 		contactIds = append(contactIds, w.constraintGraph[i].contacts...)
@@ -26,24 +26,44 @@ func (w *world) collide(deferRecycled bool) {
 	contactIds = append(contactIds, w.fixedSets[awakeSet].contactIndices...)
 	w.collideContacts = contactIds
 
-	w.recycledContactCount = 0
-	w.changedContacts.reset(len(w.contacts))
-	for _, contactId := range contactIds {
+	workers := w.workerContexts[:w.executor.activeWorkerCount()]
+	for i := range workers {
+		workers[i].changedContacts.reset(len(w.contacts))
+		workers[i].recycledContactCount = 0
+	}
+	context.deferRecycled = deferRecycled
+	w.executor.parallelFor(len(contactIds), collideMinRange, collideTask, context)
+
+	changed := &workers[0].changedContacts
+	w.recycledContactCount = workers[0].recycledContactCount
+	for i := 1; i < len(workers); i++ {
+		changed.union(&workers[i].changedContacts)
+		w.recycledContactCount += workers[i].recycledContactCount
+	}
+	w.updateChangedContacts(changed)
+}
+
+// collideMinRange is the smallest block of contacts for one worker.
+const collideMinRange = 20
+
+func collideTask(startIndex, endIndex, workerIndex int, context *stepContext) {
+	w := context.world
+	worker := &w.workerContexts[workerIndex]
+	for _, contactId := range w.collideContacts[startIndex:endIndex] {
 		c := &w.contacts[contactId]
-		if w.collideContact(c, deferRecycled) {
-			w.recycledContactCount++
+		if w.collideContact(c, context.deferRecycled, &worker.meshScratch) {
+			worker.recycledContactCount++
 		}
 		if c.flags&simChanged != 0 {
-			w.changedContacts.set(contactId)
+			worker.changedContacts.set(contactId)
 		}
 	}
-	w.updateChangedContacts()
 }
 
 // collideContact updates one contact, and reports whether it kept the old
 // manifolds. It writes nothing else but the scratch memory of a mesh, so many
 // workers can run it when each one has its own.
-func (w *world) collideContact(c *contact, deferRecycled bool) (recycled bool) {
+func (w *world) collideContact(c *contact, deferRecycled bool, scratch *meshScratch) (recycled bool) {
 	if !boxesOverlap(&w.fatAABBs[c.shapeIdA], &w.fatAABBs[c.shapeIdB]) {
 		c.flags |= simDisjoint
 		return false
@@ -69,7 +89,7 @@ func (w *world) collideContact(c *contact, deferRecycled bool) (recycled bool) {
 	c.cachedRotationB = simB.transform.Q
 	c.cachedRelativePose = relativePose
 
-	touching := w.updateContact(c, simA, simB)
+	touching := w.updateContact(c, simA, simB, scratch)
 	if touching && !wasTouching {
 		c.flags |= simStartedTouching
 	} else if !touching && wasTouching {
@@ -126,8 +146,8 @@ func (c *contact) canRecycle(simA, simB *bodySim, relativePose Transform, tolera
 // updateChangedContacts moves the contacts that begin or end between the graph,
 // the sets and the islands. It goes by contact id, because the order is part of
 // the state of the world.
-func (w *world) updateChangedContacts() {
-	for i, word := range w.changedContacts.words {
+func (w *world) updateChangedContacts(changed *bitSet) {
+	for i, word := range changed.words {
 		for ; word != 0; word &= word - 1 {
 			c := &w.contacts[64*i+bits.TrailingZeros64(word)]
 			switch {

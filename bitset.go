@@ -35,3 +35,10 @@ func (s *bitSet) get(index int) bool {
 	word := index / 64
 	return word < len(s.words) && s.words[word]&(1<<(index%64)) != 0
 }
+
+// union adds the indices of other. Both sets must have the same size.
+func (s *bitSet) union(other *bitSet) {
+	for i, word := range other.words {
+		s.words[i] |= word
+	}
+}

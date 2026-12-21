@@ -68,11 +68,14 @@ type world struct {
 
 	// The memory that a step uses. It stays for the next one.
 	collideContacts []int
-	changedContacts bitSet
 	splitParents    []int
-	awakeIslands    bitSet
 	bullets         []int
-	meshScratch     meshScratch
+
+	executor    executor
+	stepContext stepContext
+
+	// workerContexts has one context for each worker.
+	workerContexts []workerContext
 
 	wideConstraints     []contactConstraintW
 	wideManifolds       []manifoldConstraintW
@@ -266,6 +269,7 @@ func CreateWorld(def *WorldDef) WorldId {
 		enableContinuous:             def.EnableContinuous,
 		enableWarmStarting:           true,
 	}
+	w.setWorkerCount(def.WorkerCount)
 
 	// The pool starts at zero, so these are the fixed indices.
 	for i := range w.fixedSets {
@@ -299,6 +303,7 @@ func DestroyWorld(worldId WorldId) {
 	for i := range w.shapes {
 		w.destroyUserShape(&w.shapes[i])
 	}
+	w.executor.stop()
 	*w = world{generation: w.generation + 1}
 }
 

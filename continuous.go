@@ -192,7 +192,7 @@ func (s *shape) isFast(center1, center2 Vec3, rotationChord, safetyFactor float3
 
 // solveContinuous stops a fast body where it first hits another body. A bullet
 // stops at every body, and the others stop only at a static one.
-func (context *stepContext) solveContinuous(simIndex int) {
+func (context *stepContext) solveContinuous(simIndex int, worker *workerContext) {
 	w := context.world
 	sim := &context.sims[simIndex]
 	b := &w.bodies[sim.bodyId]
@@ -252,8 +252,8 @@ func (context *stepContext) solveContinuous(simIndex int) {
 	// The body did not reach the sensors behind the hit.
 	for _, hit := range c.sensorHits[:c.sensorHitCount] {
 		if hit.fraction < c.fraction {
-			sensor := &w.sensors[w.shapes[hit.sensorShapeId].sensorIndex]
-			sensor.hits = append(sensor.hits, hit.visitor)
+			sensorIndex := w.shapes[hit.sensorShapeId].sensorIndex
+			worker.sensorHits = append(worker.sensorHits, continuousSensorHit{sensorIndex, hit.visitor})
 		}
 	}
 }

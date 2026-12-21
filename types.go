@@ -133,6 +133,12 @@ type WorldDef struct {
 	// EnableContinuous stops fast bodies from passing through static shapes.
 	EnableContinuous bool
 
+	// WorkerCount is the number of goroutines that step the world. 1 steps on
+	// the caller, and 0 uses every core, up to MaxWorkers. Every count gives
+	// the same bits. With more than one, the callbacks of the world can run on
+	// many goroutines at the same time. WebAssembly always uses one.
+	WorkerCount int
+
 	// UserData is free for the application.
 	UserData any
 
@@ -169,6 +175,7 @@ func DefaultWorldDef() WorldDef {
 		IsotropicInertiaTolerance: 0.2,
 		EnableSleep:               true,
 		EnableContinuous:          true,
+		WorkerCount:               1,
 		internalValue:             secretCookie,
 	}
 }

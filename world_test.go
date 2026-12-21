@@ -2,10 +2,13 @@ package b3
 
 import (
 	"errors"
+	"fmt"
 	"hash"
 	"hash/fnv"
 	"math"
 	"math/bits"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -1201,4 +1204,110 @@ func TestFlatHullShapeLeavesTheBody(t *testing.T) {
 	if !id.IsNull() || len(body.GetShapes()) != 0 {
 		t.Error("a hull without a volume changed the body")
 	}
+}
+
+// The worker count changes where each block runs, but never a bit. The scene
+// has meshes, sensors, fast bodies, bullets and bodies that fall asleep.
+func TestStepIsWorkerCountIndependent(t *testing.T) {
+	if platformMaxWorkers == 1 {
+		t.Skip("this platform steps on one worker")
+	}
+	defer func(threshold int) { serialBodyThreshold = threshold }(serialBodyThreshold)
+	serialBodyThreshold = 0
+
+	// The last run changes its count in the middle.
+	want, _ := stepWorkerScene(1, 1)
+	for _, counts := range [][2]int{{2, 2}, {3, 3}, {8, 8}, {2, 8}} {
+		got, workerCount := stepWorkerScene(counts[0], counts[1])
+		if !slices.Equal(got, want) {
+			t.Errorf("%v workers give the checksums %x, want %x", counts, got, want)
+		}
+		if workerCount != counts[1] {
+			t.Errorf("the world has %d workers, want %d", workerCount, counts[1])
+		}
+	}
+}
+
+// stepWorkerScene returns the checksums of the scene and the last worker count.
+func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
+	worldDef := DefaultWorldDef()
+	worldDef.WorkerCount = firstCount
+	worldId := CreateWorld(&worldDef)
+	defer DestroyWorld(worldId)
+
+	groundDef := DefaultBodyDef()
+	groundDef.Position.Y = -4
+	ground := CreateBody(worldId, &groundDef)
+	createWorldMesh(ground, 1, meshGround)
+	plateDef := DefaultShapeDef()
+	CreateHullShape(ground, &plateDef, MakeOffsetBoxHull(20, 1, 20, Vec3{Y: -1}))
+	for i := range 245 {
+		def := DefaultBodyDef()
+		def.Type = DynamicBody
+		def.Position = pickPlace(i, 1).Add(Vec3{Y: 4})
+		def.Rotation = pickRotation(i)
+		def.IsBullet = i%25 == 0
+		if i%10 == 0 {
+			def.LinearVelocity = Vec3{X: 3, Y: -90}
+		}
+		body := CreateBody(worldId, &def)
+		createSolverShape(body, i, 0.7, true)
+		if i%9 == 0 {
+			createSensorShape(body, i)
+		}
+	}
+
+	var checksums []uint64
+	for i := range 300 {
+		if i == 150 {
+			worldId.SetWorkerCount(secondCount)
+		}
+		worldId.Step(1.0/60, 4)
+		if i%20 == 0 {
+			checksums = append(checksums, Checksum(worldId))
+		}
+	}
+	return append(checksums, uint64(worldId.GetAwakeBodyCount())), worldId.GetWorkerCount()
+}
+
+// A panic on a worker reaches the caller of Step, and the world stays locked.
+func TestWorkerPanicReachesTheCaller(t *testing.T) {
+	if platformMaxWorkers == 1 {
+		t.Skip("this platform steps on one worker")
+	}
+	defer func(threshold int) { serialBodyThreshold = threshold }(serialBodyThreshold)
+	serialBodyThreshold = 0
+
+	worldDef := DefaultWorldDef()
+	worldDef.WorkerCount = 4
+	worldId := CreateWorld(&worldDef)
+	// Only the package can unlock a failed world, to free it for other tests.
+	t.Cleanup(func() {
+		getWorldFromId(worldId).locked = false
+		DestroyWorld(worldId)
+	})
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	bodyDef.Type = DynamicBody
+	for i := range 64 {
+		// The last body has a mass that it does not count, and the
+		// finalization panics.
+		shapeDef.UpdateBodyMass = i < 63
+		bodyDef.Position = pickPlace(i, 2)
+		CreateSphereShape(CreateBody(worldId, &bodyDef), &shapeDef, &Sphere{Radius: 0.5})
+	}
+
+	var failure *WorkerPanic
+	func() {
+		defer func() { failure, _ = recover().(*WorkerPanic) }()
+		worldId.Step(1.0/60, 4)
+	}()
+	if failure == nil || !strings.Contains(fmt.Sprint(failure.Value), "ApplyMassFromShapes") {
+		t.Fatalf("Step panics with %v, want a WorkerPanic about the mass", failure)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a second Step on the failed world did not panic")
+		}
+	}()
+	worldId.Step(1.0/60, 4)
 }

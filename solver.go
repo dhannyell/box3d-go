@@ -135,8 +135,9 @@ func integratePositions(startIndex, endIndex int, context *stepContext) {
 
 // finalizeBodies moves a range of awake bodies by their deltas. It also
 // measures how long each body rests, and updates its inertia and its boxes.
-func finalizeBodies(startIndex, endIndex int, context *stepContext) {
+func finalizeBodies(startIndex, endIndex, workerIndex int, context *stepContext) {
 	world := context.world
+	worker := &world.workerContexts[workerIndex]
 
 	for simIndex := startIndex; simIndex < endIndex; simIndex++ {
 		state := &context.states[simIndex]
@@ -209,32 +210,36 @@ func finalizeBodies(startIndex, endIndex int, context *stepContext) {
 		case sim.flags&isBullet != 0:
 			// A bullet can also hit the bodies that move, so it waits until
 			// they are in place.
-			context.bullets = append(context.bullets, simIndex)
+			worker.bullets = append(worker.bullets, simIndex)
 		default:
-			context.solveContinuous(simIndex)
+			context.solveContinuous(simIndex, worker)
 		}
 
 		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
-		context.checkIslandSleep(b)
+		checkIslandSleep(world, b, worker)
 	}
 }
 
 // checkIslandSleep keeps the island of a body awake, until the body rested long
 // enough. Then it can choose the island for a split.
-func (context *stepContext) checkIslandSleep(b *body) {
-	w := context.world
+func checkIslandSleep(w *world, b *body, worker *workerContext) {
 	island := &w.islands[b.islandId]
 	if b.sleepTime < TimeToSleep {
-		w.awakeIslands.set(island.localIndex)
+		worker.awakeIslands.set(island.localIndex)
 		return
 	}
 	if island.constraintRemoveCount == 0 {
 		return
 	}
-	// The id breaks a tie, so that the order of the bodies does not matter.
-	if b.sleepTime > context.splitTime || b.sleepTime == context.splitTime && b.islandId > context.splitIslandId {
-		context.splitIslandId = b.islandId
-		context.splitTime = b.sleepTime
+	worker.chooseSplit(b.islandId, b.sleepTime)
+}
+
+// chooseSplit keeps the island that rested the longest. The id breaks a tie,
+// so that the order of the bodies and of the workers does not matter.
+func (worker *workerContext) chooseSplit(islandId int, sleepTime float32) {
+	if sleepTime > worker.splitTime || sleepTime == worker.splitTime && islandId > worker.splitIslandId {
+		worker.splitIslandId = islandId
+		worker.splitTime = sleepTime
 	}
 }
 
@@ -517,8 +522,17 @@ func (w *world) solve(context *stepContext) {
 		w.splitIsland(w.splitIslandId)
 		w.splitIslandId = nullIndex
 	}
-	w.awakeIslands.reset(len(awake.islandIds))
-	finalizeBodies(0, count, context)
+	workers := w.workerContexts[:w.executor.activeWorkerCount()]
+	for i := range workers {
+		worker := &workers[i]
+		worker.awakeIslands.reset(len(awake.islandIds))
+		worker.bullets = worker.bullets[:0]
+		worker.sensorHits = worker.sensorHits[:0]
+		worker.splitIslandId = nullIndex
+		worker.splitTime = 0
+	}
+	w.executor.parallelFor(count, finalizeMinRange, finalizeBodies, context)
+	awakeIslands := w.joinFinalize(context, workers)
 	w.reportJoints()
 	if context.anyHitEvents {
 		w.reportHits()
@@ -527,7 +541,13 @@ func (w *world) solve(context *stepContext) {
 	w.broadPhase.trees[KinematicBody].refit()
 	w.broadPhase.trees[DynamicBody].refit()
 	for _, simIndex := range context.bullets {
-		context.solveContinuous(simIndex)
+		context.solveContinuous(simIndex, &workers[0])
+	}
+	for i := range workers {
+		for _, hit := range workers[i].sensorHits {
+			sensor := &w.sensors[hit.sensorIndex]
+			sensor.hits = append(sensor.hits, hit.visitor)
+		}
 	}
 	for _, simIndex := range context.bullets {
 		w.enlargeBulletProxies(&context.sims[simIndex])
@@ -535,12 +555,32 @@ func (w *world) solve(context *stepContext) {
 	w.bullets = context.bullets
 
 	if w.enableSleep {
-		w.splitIslandId = context.splitIslandId
+		w.splitIslandId = workers[0].splitIslandId
 		// From the end, because an island that sleeps leaves the list.
 		for i := len(awake.islandIds) - 1; i >= 0; i-- {
-			if !w.awakeIslands.get(i) {
+			if !awakeIslands.get(i) {
 				w.trySleepIsland(awake.islandIds[i])
 			}
 		}
 	}
+}
+
+// finalizeMinRange is the smallest block of bodies for one worker.
+const finalizeMinRange = 8
+
+// joinFinalize joins the results of the workers into the first one, and
+// returns the islands that stay awake. The order of the bullets does not
+// matter, because a bullet does not hit another bullet.
+func (w *world) joinFinalize(context *stepContext, workers []workerContext) *bitSet {
+	first := &workers[0]
+	context.bullets = append(context.bullets[:0], first.bullets...)
+	for i := 1; i < len(workers); i++ {
+		worker := &workers[i]
+		first.awakeIslands.union(&worker.awakeIslands)
+		context.bullets = append(context.bullets, worker.bullets...)
+		if worker.splitIslandId != nullIndex {
+			first.chooseSplit(worker.splitIslandId, worker.splitTime)
+		}
+	}
+	return &first.awakeIslands
 }

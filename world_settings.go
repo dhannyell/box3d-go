@@ -201,3 +201,22 @@ func (w *world) updateMaxCapacity() {
 	c.DynamicBodyCount = max(c.DynamicBodyCount, w.bodyIdPool.count()-staticBodyCount)
 	c.ContactCount = max(c.ContactCount, w.contactIdPool.count())
 }
+
+// SetWorkerCount changes the number of goroutines that step the world. See
+// [WorldDef].WorkerCount.
+func (id WorldId) SetWorkerCount(count int) {
+	getWorldFromId(id).mustBeUnlocked().setWorkerCount(count)
+}
+
+// GetWorkerCount returns the number of goroutines that step the world.
+func (id WorldId) GetWorkerCount() int { return getWorldFromId(id).executor.workerCount }
+
+func (w *world) setWorkerCount(requested int) {
+	count := effectiveWorkerCount(requested)
+	if count == w.executor.workerCount {
+		return
+	}
+	w.executor.stop()
+	w.executor.workerCount = count
+	w.workerContexts = make([]workerContext, count)
+}

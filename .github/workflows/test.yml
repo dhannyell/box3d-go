@@ -59,6 +59,10 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./...
+      # The race detector needs cgo, which the cross builds do not have.
+      - name: Test the workers for races
+        if: matrix.name == 'amd64'
+        run: CGO_ENABLED=1 go test -race -run TestStepIsWorkerCountIndependent .
       - name: Check that no operation is fused
         if: matrix.goarch == 'arm64'
         run: |
