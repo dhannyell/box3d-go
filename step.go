@@ -76,6 +76,10 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		w.invDt = context.invDt
 		w.solve(context)
 	}
+	if w.broadPhase.rebuildPending {
+		// The step did not reach the solver.
+		w.rebuildTrees()
+	}
 	w.updateSensors(context)
 	w.endEventIndex = 1 - w.endEventIndex
 	w.sensorEndEvents[w.endEventIndex] = w.sensorEndEvents[w.endEventIndex][:0]
