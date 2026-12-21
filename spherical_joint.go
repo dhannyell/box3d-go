@@ -253,14 +253,16 @@ func (id SphericalJointId) GetMotorTorque() Vec3 {
 func (*sphericalJoint) jointType() JointType { return SphericalJoint }
 
 func (d *sphericalJoint) prepare(j *joint, h float32, warmStarting bool) {
-	invInertiaSum := j.invInertiaSum()
 	coneAxis := RotateVector(j.frameA.Q, Vec3AxisZ())
 	twistAxis := RotateVector(j.frameB.Q, Vec3AxisZ())
 
 	// The swing axis is zero when the two axes are parallel.
-	swingAxis := Cross(coneAxis, twistAxis).Normalize()
+	var swingAxis Vec3
+	if d.enableConeLimit || d.enableTwistLimit {
+		swingAxis = Cross(coneAxis, twistAxis).Normalize()
+	}
 	if d.enableConeLimit {
-		d.swingMass = inverseMass(swingAxis.Dot(MulMV(invInertiaSum, swingAxis)))
+		d.swingMass = inverseMass(swingAxis.Dot(MulMV(j.inertiaSum, swingAxis)))
 		d.swingAxis = swingAxis
 	}
 	if d.enableTwistLimit {
@@ -268,11 +270,12 @@ func (d *sphericalJoint) prepare(j *joint, h float32, warmStarting bool) {
 		tanHalfSwing := sqrt((float32(relQ.V.X*relQ.V.X) + float32(relQ.V.Y*relQ.V.Y)) /
 			(float32(relQ.V.Z*relQ.V.Z) + float32(relQ.S*relQ.S)))
 		d.twistJacobian = MulAdd(coneAxis, tanHalfSwing, Cross(swingAxis, coneAxis))
-		d.twistMass = inverseMass(d.twistJacobian.Dot(MulMV(invInertiaSum, d.twistJacobian)))
+		d.twistMass = inverseMass(d.twistJacobian.Dot(MulMV(j.inertiaSum, d.twistJacobian)))
 	}
-	d.rotationMass = Mat3{}
-	if !j.fixedRotation {
-		d.rotationMass = InvertMatrix(invInertiaSum)
+	if j.fixedRotation {
+		d.rotationMass = Mat3{}
+	} else {
+		invertTo(&d.rotationMass, &j.inertiaSum)
 	}
 	d.spring = makeSoft(d.hertz, d.dampingRatio, h)
 

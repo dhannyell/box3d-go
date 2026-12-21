@@ -232,7 +232,7 @@ func (*prismaticJoint) jointType() JointType { return PrismaticJoint }
 
 func (d *prismaticJoint) prepare(j *joint, h float32, warmStarting bool) {
 	d.axes = MakeMatrixFromQuat(j.frameA.Q)
-	d.rotationMass = InvertMatrix(j.invInertiaSum())
+	invertTo(&d.rotationMass, &j.inertiaSum)
 	d.spring = makeSoft(d.hertz, d.dampingRatio, h)
 
 	if !warmStarting {

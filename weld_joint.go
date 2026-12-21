@@ -82,7 +82,7 @@ func (id WeldJointId) GetAngularDampingRatio() float32 {
 func (*weldJoint) jointType() JointType { return WeldJoint }
 
 func (d *weldJoint) prepare(j *joint, h float32, warmStarting bool) {
-	d.angularMass = InvertMatrix(j.invInertiaSum())
+	invertTo(&d.angularMass, &j.inertiaSum)
 	d.linearSpring, d.angularSpring = j.constraintSoftness, j.constraintSoftness
 	if d.linearHertz != 0 {
 		d.linearSpring = makeSoft(d.linearHertz, d.linearDampingRatio, h)
