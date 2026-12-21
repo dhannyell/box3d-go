@@ -20,8 +20,13 @@ type floatW struct {
 	v archsimd.Float32x4
 }
 
+// makeW builds the vector in registers. An array in memory is slow here: the
+// processor waits for the four small stores before it can do the wide load.
 func makeW(a, b, c, d float32) floatW {
-	return floatW{archsimd.LoadFloat32x4(&[laneCount]float32{a, b, c, d})}
+	var zero archsimd.Float32x4
+	ac := zero.SetElem(0, a).AsInt32x4().InterleaveLo(zero.SetElem(0, c).AsInt32x4())
+	bd := zero.SetElem(0, b).AsInt32x4().InterleaveLo(zero.SetElem(0, d).AsInt32x4())
+	return floatW{ac.InterleaveLo(bd).AsFloat32x4()}
 }
 
 func splatW(a float32) floatW { return floatW{archsimd.BroadcastFloat32x4(a)} }
