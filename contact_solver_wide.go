@@ -75,10 +75,10 @@ func gatherBodies(states []bodyState, indices *[laneCount]int, out *bodyStateW) 
 		}
 	}
 	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
-	out.v = gatherVec3(a.linearVelocity, b.linearVelocity, c.linearVelocity, d.linearVelocity)
-	out.w = gatherVec3(a.angularVelocity, b.angularVelocity, c.angularVelocity, d.angularVelocity)
-	out.dp = gatherVec3(a.deltaPosition, b.deltaPosition, c.deltaPosition, d.deltaPosition)
-	out.dq.v = gatherVec3(a.deltaRotation.V, b.deltaRotation.V, c.deltaRotation.V, d.deltaRotation.V)
+	out.v.gather(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
+	out.w.gather(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
+	out.dp.gather(&a.deltaPosition, &b.deltaPosition, &c.deltaPosition, &d.deltaPosition)
+	out.dq.v.gather(&a.deltaRotation.V, &b.deltaRotation.V, &c.deltaRotation.V, &d.deltaRotation.V)
 	out.dq.s = makeW(a.deltaRotation.S, b.deltaRotation.S, c.deltaRotation.S, d.deltaRotation.S)
 }
 
@@ -93,20 +93,24 @@ func gatherVelocities(states []bodyState, indices *[laneCount]int, out *bodyStat
 		}
 	}
 	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
-	out.v = gatherVec3(a.linearVelocity, b.linearVelocity, c.linearVelocity, d.linearVelocity)
-	out.w = gatherVec3(a.angularVelocity, b.angularVelocity, c.angularVelocity, d.angularVelocity)
+	out.v.gather(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
+	out.w.gather(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
 }
 
 // scatterBodies writes the velocities. It skips a body that is not dynamic,
 // because workers can share it.
 func scatterBodies(states []bodyState, indices *[laneCount]int, body *bodyStateW) {
-	v, w := body.v.lanes(), body.w.lanes()
+	var skipped bodyState
+	var lanes [laneCount]*bodyState
 	for i, index := range indices {
+		lanes[i] = &skipped
 		if index != nullIndex && states[index].flags&dynamicFlag != 0 {
-			states[index].linearVelocity = v[i]
-			states[index].angularVelocity = w[i]
+			lanes[i] = &states[index]
 		}
 	}
+	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
+	body.v.scatter(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
+	body.w.scatter(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
 }
 
 // An empty lane reads these. Nothing writes to them.
@@ -155,7 +159,8 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 	c.friction = makeW(c0.friction, c1.friction, c2.friction, c3.friction)
 	c.restitution = makeW(c0.restitution, c1.restitution, c2.restitution, c3.restitution)
 	c.rollingResistance = makeW(c0.rollingResistance, c1.rollingResistance, c2.rollingResistance, c3.rollingResistance)
-	tangentVelocity := gatherVec3(c0.tangentVelocity, c1.tangentVelocity, c2.tangentVelocity, c3.tangentVelocity)
+	var tangentVelocity vec3W
+	tangentVelocity.gather(&c0.tangentVelocity, &c1.tangentVelocity, &c2.tangentVelocity, &c3.tangentVelocity)
 
 	invI := c.invIA.add(&c.invIB)
 	if !c.rollingResistance.isZero() {
@@ -217,13 +222,15 @@ func (m *manifoldConstraintW) prepare(
 	m0, m1, m2, m3 := manifolds[0], manifolds[1], manifolds[2], manifolds[3]
 	one := splatW(1)
 
-	m.normal = gatherVec3(m0.Normal, m1.Normal, m2.Normal, m3.Normal)
+	m.normal.gather(&m0.Normal, &m1.Normal, &m2.Normal, &m3.Normal)
 	m.tangent1 = perpW(m.normal)
 	m.tangent2.setCross(&m.tangent1, &m.normal)
 	m.tangentVelocity = vec2W{dotP(tangentVelocity, &m.tangent1), dotP(tangentVelocity, &m.tangent2)}
 
-	friction := gatherVec3(m0.FrictionImpulse, m1.FrictionImpulse, m2.FrictionImpulse, m3.FrictionImpulse)
-	rolling := gatherVec3(m0.RollingImpulse, m1.RollingImpulse, m2.RollingImpulse, m3.RollingImpulse)
+	var friction vec3W
+	friction.gather(&m0.FrictionImpulse, &m1.FrictionImpulse, &m2.FrictionImpulse, &m3.FrictionImpulse)
+	var rolling vec3W
+	rolling.gather(&m0.RollingImpulse, &m1.RollingImpulse, &m2.RollingImpulse, &m3.RollingImpulse)
 	m.frictionImpulse = vec2W{
 		warmStartScale.mul(dotP(&friction, &m.tangent1)),
 		warmStartScale.mul(dotP(&friction, &m.tangent2)),
@@ -243,9 +250,9 @@ func (m *manifoldConstraintW) prepare(
 		p0, p1, p2, p3 := &m0.Points[i], &m1.Points[i], &m2.Points[i], &m3.Points[i]
 		mask := pointCounts.greater(splatW(float32(i)))
 
-		p.anchorA = gatherVec3(p0.AnchorA, p1.AnchorA, p2.AnchorA, p3.AnchorA)
+		p.anchorA.gather(&p0.AnchorA, &p1.AnchorA, &p2.AnchorA, &p3.AnchorA)
 		p.anchorA.keep(mask)
-		p.anchorB = gatherVec3(p0.AnchorB, p1.AnchorB, p2.AnchorB, p3.AnchorB)
+		p.anchorB.gather(&p0.AnchorB, &p1.AnchorB, &p2.AnchorB, &p3.AnchorB)
 		p.anchorB.keep(mask)
 		separation := makeW(p0.Separation, p1.Separation, p2.Separation, p3.Separation).where(mask)
 		impulse := makeW(p0.NormalImpulse, p1.NormalImpulse, p2.NormalImpulse, p3.NormalImpulse).where(mask)
@@ -306,6 +313,34 @@ func (m *manifoldConstraintW) prepare(
 	m.twistMass = one.div(kTwist).where(kTwist.greater(floatW{}))
 }
 
+// normalMoments returns the sum of the normal impulses, and sets the sums of the
+// anchors scaled by them. One loop for each axis keeps the sums in registers.
+func (m *manifoldConstraintW) normalMoments(momentA, momentB *vec3W) floatW {
+	points := m.points[:m.pointCount]
+	var total, a, b floatW
+	for i := range points {
+		total = total.add(points[i].normalImpulse)
+	}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.x)), b.add(p.normalImpulse.mul(p.anchorB.x))
+	}
+	momentA.x, momentB.x = a, b
+	a, b = floatW{}, floatW{}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.y)), b.add(p.normalImpulse.mul(p.anchorB.y))
+	}
+	momentA.y, momentB.y = a, b
+	a, b = floatW{}, floatW{}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.z)), b.add(p.normalImpulse.mul(p.anchorB.z))
+	}
+	momentA.z, momentB.z = a, b
+	return total
+}
+
 // warmStartContactsW applies the impulses of the last sub-step.
 func warmStartContactsW(constraints []contactConstraintW, context *stepContext) {
 	var bodyA, bodyB bodyStateW
@@ -316,25 +351,15 @@ func warmStartContactsW(constraints []contactConstraintW, context *stepContext) 
 		var linearImpulse, angularImpulseA, angularImpulseB vec3W
 		for j := range c.manifolds {
 			m := &c.manifolds[j]
-			var normalImpulse floatW
 			var momentA, momentB vec3W
-			for k := range m.pointCount {
-				p := &m.points[k]
-				normalImpulse = normalImpulse.add(p.normalImpulse)
-				momentA.addScaled(&p.anchorA, p.normalImpulse)
-				momentB.addScaled(&p.anchorB, p.normalImpulse)
-			}
+			normalImpulse := m.normalMoments(&momentA, &momentB)
 
 			var friction, twist, angularA, angularB vec3W
 			friction.setScaled(&m.tangent1, m.frictionImpulse.x)
 			friction.addScaled(&m.tangent2, m.frictionImpulse.y)
 			twist.setScaled(&m.normal, m.twistImpulse)
-			angularA.setCross(&momentA, &m.normal)
-			angularA.addCross(&m.centerA, &friction)
-			angularA.addTo(&twist)
-			angularB.setCross(&momentB, &m.normal)
-			angularB.addCross(&m.centerB, &friction)
-			angularB.addTo(&twist)
+			angularA.setCrossSum(&momentA, &m.normal, &m.centerA, &friction, &twist)
+			angularB.setCrossSum(&momentB, &m.normal, &m.centerB, &friction, &twist)
 			if anyRolling {
 				angularA.addTo(&m.rollingImpulse)
 				angularB.addTo(&m.rollingImpulse)

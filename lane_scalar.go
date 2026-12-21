@@ -80,3 +80,10 @@ func (a vec3W) lanes() [laneCount]Vec3 {
 		{X: a.x.w, Y: a.y.w, Z: a.z.w},
 	}
 }
+
+// scatter writes the vector of each lane.
+func (r *vec3W) scatter(a, b, c, d *Vec3) {
+	a.X, b.X, c.X, d.X = r.x.x, r.x.y, r.x.z, r.x.w
+	a.Y, b.Y, c.Y, d.Y = r.y.x, r.y.y, r.y.z, r.y.w
+	a.Z, b.Z, c.Z, d.Z = r.z.x, r.z.y, r.z.z, r.z.w
+}
