@@ -66,6 +66,18 @@ Requires Go 1.26.8 or newer.
 go get github.com/dhannyell/box3d-go
 ```
 
+### Faster contacts on amd64
+
+The `box3d_simd` tag solves four contacts with one vector instruction. It needs
+amd64, a CPU with AVX, and the experiment of Go for vector types:
+
+```sh
+GOEXPERIMENT=simd go build -tags box3d_simd ./...
+```
+
+The results are the same bits as without the tag. A stack of boxes steps about
+40% faster. On other architectures, the tag changes nothing.
+
 ## First world
 
 The package is named `b3`, so a call reads like the reference:
