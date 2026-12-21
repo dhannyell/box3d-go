@@ -23,6 +23,12 @@ jobs:
             runner: ubuntu-latest
             goarch: amd64
             goamd64: v3
+          # The vector form of the contact solver must give the same bits.
+          - name: amd64-simd
+            runner: ubuntu-latest
+            goarch: amd64
+            goexperiment: simd
+            tags: box3d_simd
           # A real arm64 machine, because the compiler fuses by default there.
           - name: arm64
             runner: ubuntu-24.04-arm
@@ -39,6 +45,8 @@ jobs:
       GOOS: ${{ matrix.goos || 'linux' }}
       GOARCH: ${{ matrix.goarch }}
       GOAMD64: ${{ matrix.goamd64 || 'v1' }}
+      GOEXPERIMENT: ${{ matrix.goexperiment }}
+      GOFLAGS: ${{ matrix.tags && format('-tags={0}', matrix.tags) || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -97,6 +105,13 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
+      - name: Lint the vector form
+        uses: golangci/golangci-lint-action@v8
+        env:
+          GOEXPERIMENT: simd
+        with:
+          version: v2.12.2
+          args: --build-tags=box3d_simd
       - uses: golangci/golangci-lint-action@v8
         env:
           CGO_ENABLED: "0"

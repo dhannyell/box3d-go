@@ -2,6 +2,7 @@ package b3
 
 import (
 	"go/ast"
+	"go/build"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -194,6 +195,12 @@ func unroundedProducts(t *testing.T, src any) []string {
 	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
+		}
+		// The tagged files of one type must not meet in one check.
+		if src == nil {
+			if match, err := build.Default.MatchFile(".", name); err != nil || !match {
+				continue
+			}
 		}
 		file, err := parser.ParseFile(fset, name, src, 0)
 		if err != nil {
