@@ -514,6 +514,6 @@ func storeOverflow(context *stepContext) {
 				manifold.Points[k].TotalNormalImpulse = m.points[k].totalNormalImpulse
 			}
 		}
-		w.checkHit(c)
+		w.checkHit(c, &w.hitContacts)
 	}
 }

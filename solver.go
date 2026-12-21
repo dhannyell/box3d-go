@@ -1,8 +1,12 @@
 package b3
 
 import (
+	"errors"
+	"math"
 	"math/bits"
+	"runtime"
 	"slices"
+	"sync/atomic"
 )
 
 // gyroscopicIterations is the number of Newton steps of the gyroscopic torque.
@@ -354,65 +358,434 @@ func (w *world) maxManifoldCount(contactIds []int) int {
 	return count
 }
 
-// solveConstraints runs the stages of the solver. The overflow color comes
-// before the others, because the last color to change a body wins. For the same
-// reason, the joints of the overflow color come before its contacts.
-func solveConstraints(context *stepContext) {
-	w := context.world
-	count := len(context.states)
+// stageKind is the work of a solver stage.
+type stageKind uint8
+
+const (
+	stagePrepare stageKind = iota
+	stageIntegrateVelocities
+	stageWarmStart
+	stageSolve
+	stageIntegratePositions
+	stageRelax
+	stageRestitution
+	stageStore
+)
+
+// blockKind is what the items of a solver block are.
+type blockKind uint8
+
+const (
+	bodyBlock blockKind = iota
+	jointBlock
+	contactBlock
+)
+
+// The smallest blocks of the solver, and the target count of blocks for each
+// worker. A worker that finishes early takes the blocks of the others.
+const (
+	minBodiesPerBlock     = 32
+	minJointsPerBlock     = 4
+	minContactsPerBlock   = 4
+	solverBlocksPerWorker = 4
+)
+
+// solverBlock is a range of bodies, joints or contact groups. The worker that
+// moves syncIndex from the last stage to the current one runs the block.
+type solverBlock struct {
+	syncIndex  atomic.Int32
+	startIndex int32
+	count      int32
+	kind       blockKind
+	color      uint8
+}
+
+// solverStage is one pass over some blocks. The blocks of a stage do not share
+// a dynamic body, so their order does not change the bits.
+type solverStage struct {
+	kind       stageKind
+	blocks     []solverBlock
+	completion atomic.Int32
+}
+
+// solverState is the memory of the solver stages. The stages of a color in
+// all the iterations share its blocks, so the sync indices only grow.
+type solverState struct {
+	stages      []solverStage
+	bodyBlocks  []solverBlock
+	graphBlocks []solverBlock
+
+	// colorBlockEnds holds the end of the blocks of each active color in
+	// graphBlocks.
+	colorBlockEnds   [overflowIndex]int
+	activeColorCount int
+	workerCount      int
+
+	// syncBits is the sync index (high 16 bits) and the stage index (low 16
+	// bits) that the main worker publishes. syncDone ends the followers.
+	syncBits     atomic.Uint32
+	orchestrator atomic.Bool
+}
+
+const syncDone = math.MaxUint32
+
+// blockDim returns the size and the count of the blocks for some items.
+func blockDim(itemCount, minSize, maxBlockCount int) (size, count int) {
+	if itemCount == 0 {
+		return 0, 0
+	}
+	size = minSize
+	if itemCount > minSize*maxBlockCount {
+		size = (itemCount + maxBlockCount - 1) / maxBlockCount
+	}
+	return size, (itemCount + size - 1) / size
+}
+
+// initBlocks fills the blocks of some items, and returns the blocks that are
+// left.
+func initBlocks(blocks []solverBlock, itemCount, minSize, maxBlockCount int, kind blockKind, color int) []solverBlock {
+	size, count := blockDim(itemCount, minSize, maxBlockCount)
+	for i := range count {
+		block := &blocks[i]
+		block.syncIndex.Store(0)
+		block.startIndex = int32(i * size)
+		block.count = int32(min(size, itemCount-i*size))
+		block.kind = kind
+		block.color = uint8(color)
+	}
+	return blocks[count:]
+}
+
+// buildStages makes the blocks and the stages of a step.
+func (s *solverState) buildStages(w *world, bodyCount, workerCount int) {
+	s.workerCount = workerCount
+	maxBlockCount := solverBlocksPerWorker * workerCount
 	colors := w.constraintGraph[:overflowIndex]
 
-	overflowJoints := w.constraintGraph[overflowIndex].joints
-	w.loadedJoints.reset(len(w.joints))
+	_, bodyBlockCount := blockDim(bodyCount, minBodiesPerBlock, maxBlockCount)
+	s.bodyBlocks = resizeScratch(s.bodyBlocks, bodyBlockCount)
+	initBlocks(s.bodyBlocks, bodyCount, minBodiesPerBlock, maxBlockCount, bodyBlock, 0)
+
+	graphBlockCount := 0
+	s.activeColorCount = 0
 	for i := range colors {
-		context.prepareJoints(colors[i].joints)
-		prepareColor(&colors[i], context)
+		color := &colors[i]
+		if len(color.joints)+len(color.constraints) == 0 {
+			continue
+		}
+		_, jointCount := blockDim(len(color.joints), minJointsPerBlock, maxBlockCount)
+		_, contactCount := blockDim(len(color.constraints), minContactsPerBlock, maxBlockCount)
+		graphBlockCount += jointCount + contactCount
+		s.colorBlockEnds[s.activeColorCount] = graphBlockCount
+		s.activeColorCount++
 	}
+	s.graphBlocks = resizeScratch(s.graphBlocks, graphBlockCount)
+	blocks := s.graphBlocks
+	for i := range colors {
+		color := &colors[i]
+		if len(color.joints)+len(color.constraints) == 0 {
+			continue
+		}
+		blocks = initBlocks(blocks, len(color.joints), minJointsPerBlock, maxBlockCount, jointBlock, i)
+		blocks = initBlocks(blocks, len(color.constraints), minContactsPerBlock, maxBlockCount, contactBlock, i)
+	}
+
+	// prepare, integrate velocities, warm start, solve, integrate positions,
+	// relax, restitution, store
+	colorCount := s.activeColorCount
+	s.stages = resizeScratch(s.stages, 4+4*colorCount)
+	stage := 0
+	s.initStage(&stage, stagePrepare, s.graphBlocks)
+	s.initStage(&stage, stageIntegrateVelocities, s.bodyBlocks)
+	s.initColorStages(&stage, stageWarmStart)
+	s.initColorStages(&stage, stageSolve)
+	s.initStage(&stage, stageIntegratePositions, s.bodyBlocks)
+	s.initColorStages(&stage, stageRelax)
+	s.initColorStages(&stage, stageRestitution)
+	s.initStage(&stage, stageStore, s.graphBlocks)
+}
+
+func (s *solverState) initStage(stageIndex *int, kind stageKind, blocks []solverBlock) {
+	stage := &s.stages[*stageIndex]
+	stage.kind = kind
+	stage.blocks = blocks
+	stage.completion.Store(0)
+	*stageIndex++
+}
+
+func (s *solverState) initColorStages(stageIndex *int, kind stageKind) {
+	start := 0
+	for _, end := range s.colorBlockEnds[:s.activeColorCount] {
+		s.initStage(stageIndex, kind, s.graphBlocks[start:end])
+		start = end
+	}
+}
+
+// executeBlock runs one block of a stage.
+func executeBlock(kind stageKind, block *solverBlock, context *stepContext, worker *workerContext) {
+	startIndex, endIndex := int(block.startIndex), int(block.startIndex+block.count)
+	if block.kind == bodyBlock {
+		if kind == stageIntegrateVelocities {
+			integrateVelocities(startIndex, endIndex, context)
+		} else {
+			integratePositions(startIndex, endIndex, context)
+		}
+		return
+	}
+
+	color := &context.world.constraintGraph[block.color]
+	if block.kind == jointBlock {
+		jointIds := color.joints[startIndex:endIndex]
+		switch kind {
+		case stagePrepare:
+			context.prepareJoints(jointIds)
+		case stageWarmStart:
+			context.warmStartJoints(jointIds)
+		case stageSolve:
+			context.solveJoints(jointIds, true)
+			context.checkJointThresholds(jointIds, &worker.loadedJoints)
+		case stageRelax:
+			context.solveJoints(jointIds, false)
+		}
+		return
+	}
+
+	constraints := color.constraints[startIndex:endIndex]
+	switch kind {
+	case stagePrepare:
+		prepareGroups(color, startIndex, endIndex, context, worker)
+	case stageWarmStart:
+		warmStartContactsW(constraints, context)
+	case stageSolve:
+		pushContactsW(constraints, context)
+	case stageRelax:
+		solveContactsW(constraints, context)
+	case stageRestitution:
+		restituteContactsW(constraints, context)
+	case stageStore:
+		storeContactsW(constraints, context, &worker.hitContacts)
+	}
+}
+
+// workerStartIndex spreads the first blocks of the workers, so that they do
+// not compete for the same blocks. It returns nullIndex for a worker with no
+// block.
+func workerStartIndex(workerIndex, blockCount, workerCount int) int {
+	if blockCount <= workerCount {
+		if workerIndex < blockCount {
+			return workerIndex
+		}
+		return nullIndex
+	}
+	blocksPerWorker := blockCount / workerCount
+	remainder := blockCount - blocksPerWorker*workerCount
+	return blocksPerWorker*workerIndex + min(remainder, workerIndex)
+}
+
+// executeStage runs the blocks of a stage that no other worker took.
+func (s *solverState) executeStage(stage *solverStage, syncIndex int32, workerIndex int, main bool, context *stepContext) {
+	blocks := stage.blocks
+	blockIndex := workerStartIndex(workerIndex, len(blocks), s.workerCount)
+	if blockIndex == nullIndex {
+		if !main {
+			return
+		}
+		blockIndex = 0
+	}
+
+	worker := &context.world.workerContexts[workerIndex]
+	completed := int32(0)
+	for range blocks {
+		block := &blocks[blockIndex]
+		if block.syncIndex.CompareAndSwap(syncIndex-1, syncIndex) {
+			executeBlock(stage.kind, block, context, worker)
+			completed++
+		}
+		if blockIndex++; blockIndex == len(blocks) {
+			blockIndex = 0
+		}
+	}
+	stage.completion.Add(completed)
+}
+
+// runStage runs a stage on the main worker and on the followers, and returns
+// when every block is done.
+func (s *solverState) runStage(stageIndex int, syncIndex int32, workerIndex int, context *stepContext) {
+	stage := &s.stages[stageIndex]
+	if s.workerCount == 1 {
+		worker := &context.world.workerContexts[workerIndex]
+		for i := range stage.blocks {
+			executeBlock(stage.kind, &stage.blocks[i], context, worker)
+		}
+		return
+	}
+
+	blockCount := int32(len(stage.blocks))
+	switch blockCount {
+	case 0:
+		return
+	case 1:
+		// The followers do not see this stage, so the sync index moves here.
+		block := &stage.blocks[0]
+		executeBlock(stage.kind, block, context, &context.world.workerContexts[workerIndex])
+		block.syncIndex.Store(syncIndex)
+		return
+	}
+
+	s.syncBits.Store(uint32(syncIndex)<<16 | uint32(stageIndex))
+	s.executeStage(stage, syncIndex, workerIndex, true, context)
+	for spins := 0; stage.completion.Load() != blockCount; spins++ {
+		if context.world.executor.failure.Load() != nil {
+			panic(errStageAborted)
+		}
+		spinWait(spins)
+	}
+	stage.completion.Store(0)
+}
+
+// errStageAborted stops the main worker after a follower panicked. The
+// executor reports the first panic, not this one.
+var errStageAborted = errors.New("box3d: solver stage aborted")
+
+// spinWait pauses a waiting worker, and lets other goroutines run now and
+// then.
+func spinWait(spins int) {
+	if spins%64 == 63 {
+		runtime.Gosched()
+		return
+	}
+	cpuPause()
+}
+
+// solverTask runs the solver on one worker. The first worker to start is the
+// main worker: it runs the order of the stages and the overflow color. The
+// others follow the stages that it publishes.
+func solverTask(workerIndex, _, _ int, context *stepContext) {
+	s := &context.world.solver
+	if !s.orchestrator.CompareAndSwap(false, true) {
+		s.follow(workerIndex, context)
+		return
+	}
+	defer s.syncBits.Store(syncDone)
+	s.orchestrate(workerIndex, context)
+}
+
+// follow runs the blocks of each stage that the main worker publishes.
+func (s *solverState) follow(workerIndex int, context *stepContext) {
+	failure := &context.world.executor.failure
+	last := uint32(0)
+	for {
+		syncBits := s.syncBits.Load()
+		for spins := 0; syncBits == last; spins++ {
+			if failure.Load() != nil {
+				return
+			}
+			spinWait(spins)
+			syncBits = s.syncBits.Load()
+		}
+		if syncBits == syncDone {
+			return
+		}
+		stage := &s.stages[syncBits&0xFFFF]
+		s.executeStage(stage, int32(syncBits>>16), workerIndex, false, context)
+		last = syncBits
+	}
+}
+
+// orchestrate runs the stages in order. The overflow color runs on this
+// worker, before the other colors, because the last color to change a body
+// wins. For the same reason, the joints of the overflow color come before its
+// contacts.
+func (s *solverState) orchestrate(workerIndex int, context *stepContext) {
+	w := context.world
+	colorCount := s.activeColorCount
+	overflowJoints := w.constraintGraph[overflowIndex].joints
+	graphSync, bodySync := int32(1), int32(1)
+
+	s.runStage(0, graphSync, workerIndex, context)
+	graphSync++
 	context.prepareJoints(overflowJoints)
 	prepareOverflow(context)
+	for i := range s.workerCount {
+		worker := &w.workerContexts[i]
+		context.anyHitEvents = context.anyHitEvents || worker.anyHitEvents
+		context.anyRestitution = context.anyRestitution || worker.anyRestitution
+	}
 	if context.anyHitEvents {
 		w.saveHitVelocities(context.states)
 	}
 
 	for range context.subStepCount {
-		integrateVelocities(0, count, context)
+		stage := 1
+		s.runStage(stage, bodySync, workerIndex, context)
+		stage++
+		bodySync++
 
 		context.warmStartJoints(overflowJoints)
 		warmStartOverflow(context)
-		for i := range colors {
-			context.warmStartJoints(colors[i].joints)
-			warmStartColor(&colors[i], context)
-		}
+		stage = s.runColorStages(stage, graphSync, workerIndex, context)
+		graphSync++
+
 		context.solveJoints(overflowJoints, true)
 		pushOverflow(context)
-		for i := range colors {
-			context.solveJoints(colors[i].joints, true)
-			context.checkJointThresholds(colors[i].joints)
-			pushColor(&colors[i], context)
-		}
+		stage = s.runColorStages(stage, graphSync, workerIndex, context)
+		graphSync++
 
-		integratePositions(0, count, context)
+		s.runStage(stage, bodySync, workerIndex, context)
+		stage++
+		bodySync++
 
 		context.solveJoints(overflowJoints, false)
 		solveOverflow(context)
-		for i := range colors {
-			context.solveJoints(colors[i].joints, false)
-			solveColor(&colors[i], context)
-		}
+		s.runColorStages(stage, graphSync, workerIndex, context)
+		graphSync++
 	}
 
+	stage := 3 + 3*colorCount
 	if context.anyRestitution {
 		for range w.restitutionIterations {
 			restituteOverflow(context)
-			for i := range colors {
-				restituteColor(&colors[i], context)
-			}
+			s.runColorStages(stage, graphSync, workerIndex, context)
+			graphSync++
 		}
 	}
+	stage += colorCount
 
 	storeOverflow(context)
-	for i := range colors {
-		storeColor(&colors[i], context)
+	s.runStage(stage, graphSync, workerIndex, context)
+}
+
+// runColorStages runs one stage for each active color, and returns the next
+// stage index.
+func (s *solverState) runColorStages(stage int, syncIndex int32, workerIndex int, context *stepContext) int {
+	for range s.activeColorCount {
+		s.runStage(stage, syncIndex, workerIndex, context)
+		stage++
+	}
+	return stage
+}
+
+// solveConstraints runs the stages of the solver on the workers.
+func (w *world) solveConstraints(context *stepContext) {
+	workers := w.workerContexts[:w.executor.activeWorkerCount()]
+	for i := range workers {
+		worker := &workers[i]
+		worker.loadedJoints.reset(len(w.joints))
+		worker.hitContacts.reset(len(w.contacts))
+		worker.anyHitEvents, worker.anyRestitution = false, false
+	}
+	s := &w.solver
+	s.buildStages(w, len(context.states), len(workers))
+	s.syncBits.Store(0)
+	s.orchestrator.Store(false)
+	w.executor.parallelFor(len(workers), 1, solverTask, context)
+
+	w.loadedJoints.reset(len(w.joints))
+	for i := range workers {
+		w.loadedJoints.union(&workers[i].loadedJoints)
+		if context.anyHitEvents {
+			w.hitContacts.union(&workers[i].hitContacts)
+		}
 	}
 }
 
@@ -435,8 +808,8 @@ func (p *ManifoldPoint) isHit(speed float32) bool {
 	return -p.NormalVelocity > speed && p.TotalNormalImpulse > 0
 }
 
-// checkHit keeps a contact for reportHits.
-func (w *world) checkHit(c *contact) {
+// checkHit adds a contact that hit to hits, for reportHits.
+func (w *world) checkHit(c *contact, hits *bitSet) {
 	if c.flags&simEnableHitEvent == 0 {
 		return
 	}
@@ -444,7 +817,7 @@ func (w *world) checkHit(c *contact) {
 		manifold := &c.manifolds[i]
 		for j := range manifold.PointCount {
 			if manifold.Points[j].isHit(w.hitEventThreshold) {
-				w.hitContacts.set(c.contactId)
+				hits.set(c.contactId)
 				return
 			}
 		}
@@ -517,7 +890,7 @@ func (w *world) solve(context *stepContext) {
 	w.bodyMoveEvents = resizeScratch(w.bodyMoveEvents, count)
 
 	w.allocateConstraints()
-	solveConstraints(context)
+	w.solveConstraints(context)
 	if w.splitIslandId != nullIndex {
 		w.splitIsland(w.splitIslandId)
 		w.splitIslandId = nullIndex

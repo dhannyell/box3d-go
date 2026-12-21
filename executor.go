@@ -215,6 +215,12 @@ type workerContext struct {
 	sensorHits    []continuousSensorHit
 	splitIslandId int
 	splitTime     float32
+
+	// The solver.
+	loadedJoints   bitSet
+	hitContacts    bitSet
+	anyHitEvents   bool
+	anyRestitution bool
 }
 
 // continuousSensorHit is a sensor that a fast body reached in its sweep.

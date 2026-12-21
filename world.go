@@ -72,6 +72,7 @@ type world struct {
 	bullets         []int
 
 	executor    executor
+	solver      solverState
 	stepContext stepContext
 
 	// workerContexts has one context for each worker.
