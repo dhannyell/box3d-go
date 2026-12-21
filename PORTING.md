@@ -256,8 +256,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
 - Order 28: `solver.go` runs the stages on the workers, with sync indices on the
   blocks as in the reference. The prepare and store stages use the blocks of
   the colors, so one block type serves the convex and the mesh contacts. The
-  island split runs after the solver, not beside it. The bullets sweep on the
-  workers.
+  island split and the rebuild of the trees are the first items of the solver
+  loop, so they run beside the stages. The bullets sweep on the workers.
 - Order 29: one family of wide functions serves the convex contacts and the mesh
   contacts, with a list of manifolds; see D-016.
 - Orders 30 and 31: a color has one list for the convex contacts and one for the
@@ -270,8 +270,8 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   queries of the continuous stage wait for the executor. The marks above a proxy
   are atomic, because many workers finalize bodies.
 - Order 34: the cross seeds and the moved siblings split the pairs between the
-  workers, as in the reference. The trees rebuild after the pairs, not beside
-  the collide stage.
+  workers, as in the reference. The trees rebuild beside the solver, not from
+  the collide stage on.
 - Order 39: the settings of a world are in `world_settings.go`, the accessors of
   a body and of a shape in `body_access.go` and `shape_access.go`, and the type
   change with enable and disable in `body_type.go`. The wind and the buoyancy

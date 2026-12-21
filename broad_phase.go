@@ -19,6 +19,9 @@ type broadPhase struct {
 	crossSeeds    []nodePair
 	staticSeeds   int
 	movedSiblings []int
+
+	// rebuildPending is set when the pairs need a rebuild of the trees.
+	rebuildPending bool
 }
 
 // nodePair holds two node indices. On a stack, they are the first children
@@ -93,8 +96,15 @@ func (w *world) updatePairs(context *stepContext) {
 	}
 
 	static.clearMoved(rootNode)
-	kinematic.Rebuild(false)
-	dynamic.Rebuild(false)
+	bp.rebuildPending = true
+}
+
+// rebuildTrees rebuilds the trees that moved. Nothing reads them between the
+// pairs and the refit, so the rebuild can run beside the solver.
+func (w *world) rebuildTrees() {
+	w.broadPhase.trees[DynamicBody].Rebuild(false)
+	w.broadPhase.trees[KinematicBody].Rebuild(false)
+	w.broadPhase.rebuildPending = false
 }
 
 // gatherCrossSeeds searches two trees breadth first until the queue is

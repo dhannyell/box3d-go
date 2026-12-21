@@ -425,7 +425,19 @@ type solverState struct {
 	// bits) that the main worker publishes. syncDone ends the followers.
 	syncBits     atomic.Uint32
 	orchestrator atomic.Bool
+
+	// sideTasks run beside the stages, on the first items of the loop.
+	sideTasks []sideTask
 }
+
+// sideTask is a serial job that runs beside the solver stages. It must not
+// touch what the stages read or write.
+type sideTask uint8
+
+const (
+	sideSplitIsland sideTask = iota
+	sideRebuildTrees
+)
 
 const syncDone = math.MaxUint32
 
@@ -657,17 +669,38 @@ func spinWait(spins int) {
 	cpuPause()
 }
 
-// solverTask runs the solver on one worker. The first worker to start is the
+// solverTask runs the side tasks, and then the solver. A worker that ran a
+// side task joins the stages late, and takes the blocks that are left.
+func solverTask(startIndex, endIndex, _ int, context *stepContext) {
+	s := &context.world.solver
+	for item := startIndex; item < endIndex; item++ {
+		if item < len(s.sideTasks) {
+			s.runSideTask(s.sideTasks[item], context.world)
+		} else {
+			s.runSolver(item-len(s.sideTasks), context)
+		}
+	}
+}
+
+// runSolver runs the solver on one worker. The first worker to start is the
 // main worker: it runs the order of the stages and the overflow color. The
 // others follow the stages that it publishes.
-func solverTask(workerIndex, _, _ int, context *stepContext) {
-	s := &context.world.solver
+func (s *solverState) runSolver(solverIndex int, context *stepContext) {
 	if !s.orchestrator.CompareAndSwap(false, true) {
-		s.follow(workerIndex, context)
+		s.follow(solverIndex, context)
 		return
 	}
 	defer s.syncBits.Store(syncDone)
-	s.orchestrate(workerIndex, context)
+	s.orchestrate(solverIndex, context)
+}
+
+func (s *solverState) runSideTask(task sideTask, w *world) {
+	switch task {
+	case sideSplitIsland:
+		w.splitIsland(w.splitIslandId)
+	case sideRebuildTrees:
+		w.rebuildTrees()
+	}
 }
 
 // follow runs the blocks of each stage that the main worker publishes.
@@ -778,7 +811,15 @@ func (w *world) solveConstraints(context *stepContext) {
 	s.buildStages(w, len(context.states), len(workers))
 	s.syncBits.Store(0)
 	s.orchestrator.Store(false)
-	w.executor.parallelFor(len(workers), 1, solverTask, context)
+	s.sideTasks = s.sideTasks[:0]
+	if w.splitIslandId != nullIndex {
+		s.sideTasks = append(s.sideTasks, sideSplitIsland)
+	}
+	if w.broadPhase.rebuildPending {
+		s.sideTasks = append(s.sideTasks, sideRebuildTrees)
+	}
+	w.executor.parallelFor(len(s.sideTasks)+len(workers), 1, solverTask, context)
+	w.splitIslandId = nullIndex
 
 	w.loadedJoints.reset(len(w.joints))
 	for i := range workers {
@@ -891,10 +932,6 @@ func (w *world) solve(context *stepContext) {
 
 	w.allocateConstraints()
 	w.solveConstraints(context)
-	if w.splitIslandId != nullIndex {
-		w.splitIsland(w.splitIslandId)
-		w.splitIslandId = nullIndex
-	}
 	workers := w.workerContexts[:w.executor.activeWorkerCount()]
 	for i := range workers {
 		worker := &workers[i]
