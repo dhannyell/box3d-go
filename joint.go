@@ -42,18 +42,22 @@ type joint struct {
 
 	drawScale float32
 
-	// solver is the part of one type of joint.
+	// solver is the part of one type of joint. flat or copied is the same
+	// solver, by how it solves.
 	solver jointSolver
+	flat   flatSolver
+	copied copySolver
 
 	// The rest is for the solver, from prepareJoint on.
 
 	// These index the awake bodies. They are nullIndex for a static body.
 	indexA, indexB int
 
-	// The bodies live here, because an interface call would move local copies
-	// to the heap.
+	// A copy solver works on the bodies here, because an interface call would
+	// move local copies to the heap.
 	bodyA, bodyB solverBody
 	motion       pairMotion
+	inertiaSum   Mat3
 
 	// The frames have world rotations, and points relative to the centers of
 	// mass.
@@ -87,10 +91,6 @@ type jointSolver interface {
 	// prepare computes the values that hold for a whole step of sub-steps with
 	// the time h. Without warmStarting it clears the impulses.
 	prepare(j *joint, h float32, warmStarting bool)
-
-	// warmStart applies the impulses of the last sub-step.
-	warmStart(j *joint)
-	solve(j *joint, step jointStep)
 
 	// force returns the force on body B, in world space.
 	force(j *joint, rotationA Quat, offset Vec3, invH float32) Vec3
@@ -220,6 +220,8 @@ func (w *world) createJoint(def *JointDef, solver jointSolver) JointId {
 		constraintDampingRatio: def.ConstraintDampingRatio,
 		drawScale:              def.DrawScale,
 		solver:                 solver,
+		flat:                   flatOf(solver),
+		copied:                 copiedOf(solver),
 		collideConnected:       def.CollideConnected,
 		generation:             j.generation + 1,
 	}
@@ -579,8 +581,6 @@ type filterJoint struct{ noAngular }
 
 func (filterJoint) jointType() JointType                        { return FilterJoint }
 func (filterJoint) prepare(*joint, float32, bool)               {}
-func (filterJoint) warmStart(*joint)                            {}
-func (filterJoint) solve(*joint, jointStep)                     {}
 func (filterJoint) force(*joint, Quat, Vec3, float32) Vec3      { return Vec3{} }
 func (filterJoint) linearImpulse() float32                      { return 0 }
 func (filterJoint) linearSeparation(*joint, Quat, Vec3) float32 { return 0 }
@@ -596,9 +596,10 @@ func (context *stepContext) prepareJoint(j *joint) {
 	j.constraintSoftness = makeSoft(hertz, j.constraintDampingRatio, context.h)
 
 	j.indexA, j.indexB = decodeAwakeIndex(bodyA.encodeBodySimIndex()), decodeAwakeIndex(bodyB.encodeBodySimIndex())
-	j.bodyA = solverBody{invMass: simA.invMass, invI: simA.invInertiaWorld}
-	j.bodyB = solverBody{invMass: simB.invMass, invI: simB.invInertiaWorld}
-	j.fixedRotation = Det(j.invInertiaSum()) < scalarTiny
+	j.bodyA.invMass, j.bodyA.invI = simA.invMass, simA.invInertiaWorld
+	j.bodyB.invMass, j.bodyB.invI = simB.invMass, simB.invInertiaWorld
+	j.inertiaSum = AddMM(j.bodyA.invI, j.bodyB.invI)
+	j.fixedRotation = Det(j.inertiaSum) < scalarTiny
 
 	// The center cancels out of the point, which keeps its precision:
 	//
@@ -617,7 +618,8 @@ func (sim *bodySim) jointFrame(local *Transform) Transform {
 	return Transform{P: RotateVector(q, local.P.Sub(sim.localCenter)), Q: MulQuat(q, local.Q)}
 }
 
-func (j *joint) invInertiaSum() Mat3 { return AddMM(j.bodyA.invI, j.bodyB.invI) }
+// invInertiaSum is the sum of the inverse inertias, from prepareJoint on.
+func (j *joint) invInertiaSum() Mat3 { return j.inertiaSum }
 
 func (j *joint) loadBodies(states []bodyState) {
 	stateA, stateB := &identityState, &identityState
@@ -630,11 +632,10 @@ func (j *joint) loadBodies(states []bodyState) {
 	j.bodyA.v, j.bodyA.w = stateA.linearVelocity, stateA.angularVelocity
 	j.bodyB.v, j.bodyB.w = stateB.linearVelocity, stateB.angularVelocity
 	j.deltaA, j.deltaB = stateA.deltaPosition, stateB.deltaPosition
-	j.motion = pairMotion{
-		offset:    stateB.deltaPosition.Sub(stateA.deltaPosition),
-		rotationA: stateA.deltaRotation,
-		rotationB: stateB.deltaRotation,
-	}
+	// One field at a time: a literal goes through the stack, and the wide load
+	// of it waits for the narrow stores.
+	j.motion.offset = stateB.deltaPosition.Sub(stateA.deltaPosition)
+	j.motion.rotationA, j.motion.rotationB = stateA.deltaRotation, stateB.deltaRotation
 }
 
 func (j *joint) storeBodies(states []bodyState) {
@@ -648,11 +649,89 @@ func (context *stepContext) prepareJoints(jointIds []int) {
 	}
 }
 
+// flatSolver keeps the velocities of the bodies in locals for a whole solve.
+// The gc compiler does not inline the shared helpers, so a solve that calls them
+// moves the velocities through memory.
+type flatSolver interface {
+	warmStartFlat(j *joint, states []bodyState)
+	solveFlat(j *joint, step jointStep, states []bodyState)
+}
+
+// copySolver works on copies of the velocities in the joint.
+type copySolver interface {
+	// warmStart applies the impulses of the last sub-step.
+	warmStart(j *joint)
+	solve(j *joint, step jointStep)
+}
+
+func flatOf(solver jointSolver) flatSolver {
+	flat, _ := solver.(flatSolver)
+	return flat
+}
+
+func copiedOf(solver jointSolver) copySolver {
+	copied, _ := solver.(copySolver)
+	return copied
+}
+
+// bodyStates returns the states of the bodies. A static body has the identity.
+func (j *joint) bodyStates(states []bodyState) (stateA, stateB *bodyState) {
+	stateA, stateB = &identityState, &identityState
+	if j.indexA != nullIndex {
+		stateA = &states[j.indexA]
+	}
+	if j.indexB != nullIndex {
+		stateB = &states[j.indexB]
+	}
+	return stateA, stateB
+}
+
+// warmStartPoint applies an impulse at the anchors and an angular one.
+func (j *joint) warmStartPoint(states []bodyState, linear, angular Vec3) {
+	stateA, stateB := j.bodyStates(states)
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	a, b := &j.bodyA, &j.bodyB
+	vA := MulSub(stateA.linearVelocity, a.invMass, linear)
+	wA := stateA.angularVelocity.Sub(MulMV(a.invI, Cross(rA, linear).Add(angular)))
+	vB := MulAdd(stateB.linearVelocity, b.invMass, linear)
+	wB := stateB.angularVelocity.Add(MulMV(b.invI, Cross(rB, linear).Add(angular)))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
+}
+
+// warmStartMoments is applyMoments for a flat solver.
+func (j *joint) warmStartMoments(states []bodyState, impulse, momentA, momentB Vec3) {
+	stateA, stateB := j.bodyStates(states)
+	a, b := &j.bodyA, &j.bodyB
+	vA := MulSub(stateA.linearVelocity, a.invMass, impulse)
+	wA := stateA.angularVelocity.Sub(MulMV(a.invI, momentA))
+	vB := MulAdd(stateB.linearVelocity, b.invMass, impulse)
+	wB := stateB.angularVelocity.Add(MulMV(b.invI, momentB))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
+}
+
+// storeVelocities writes the velocities of the dynamic bodies.
+func (j *joint) storeVelocities(stateA, stateB *bodyState, vA, wA, vB, wB Vec3) {
+	if j.indexA != nullIndex && stateA.flags&dynamicFlag != 0 {
+		stateA.linearVelocity, stateA.angularVelocity = vA, wA
+	}
+	if j.indexB != nullIndex && stateB.flags&dynamicFlag != 0 {
+		stateB.linearVelocity, stateB.angularVelocity = vB, wB
+	}
+}
+
 func (context *stepContext) warmStartJoints(jointIds []int) {
 	for _, jointId := range jointIds {
 		j := &context.world.joints[jointId]
+		if j.flat != nil {
+			j.flat.warmStartFlat(j, context.states)
+			continue
+		}
+		if j.copied == nil {
+			continue
+		}
 		j.loadBodies(context.states)
-		j.solver.warmStart(j)
+		j.copied.warmStart(j)
 		j.storeBodies(context.states)
 	}
 }
@@ -666,8 +745,15 @@ func (context *stepContext) solveJoints(jointIds []int, useBias bool) {
 	}
 	for _, jointId := range jointIds {
 		j := &context.world.joints[jointId]
+		if j.flat != nil {
+			j.flat.solveFlat(j, step, context.states)
+			continue
+		}
+		if j.copied == nil {
+			continue
+		}
 		j.loadBodies(context.states)
-		j.solver.solve(j, step)
+		j.copied.solve(j, step)
 		j.storeBodies(context.states)
 	}
 }
@@ -717,15 +803,6 @@ func (id JointId) frameRotation() Quat {
 // relativeVelocity returns the velocity of anchor B as seen from anchor A.
 func (j *joint) relativeVelocity(rA, rB Vec3) Vec3 {
 	return j.bodyB.velocityAt(rB).Sub(j.bodyA.v).Sub(Cross(j.bodyA.w, rA))
-}
-
-// applyImpulse gives an impulse at the anchors and an angular one.
-func (j *joint) applyImpulse(rA, rB, linear, angular Vec3) {
-	a, b := &j.bodyA, &j.bodyB
-	a.v = MulSub(a.v, a.invMass, linear)
-	a.w = a.w.Sub(MulMV(a.invI, Cross(rA, linear).Add(angular)))
-	b.v = MulAdd(b.v, b.invMass, linear)
-	b.w = b.w.Add(MulMV(b.invI, Cross(rB, linear).Add(angular)))
 }
 
 // applyLinear gives an impulse at the anchors.
@@ -865,7 +942,11 @@ func (a *hingeAxes) invMass(invInertiaSum Mat3) mat2 {
 
 // hingeImpulse returns the change of an impulse that keeps the z axes parallel.
 func (j *joint) hingeImpulse(axes *hingeAxes, invMass mat2, soft softness, relQ Quat, impulse Vec2) Vec2 {
-	wRel := j.bodyB.w.Sub(j.bodyA.w)
+	return hingeImpulseOf(j.bodyB.w.Sub(j.bodyA.w), axes, invMass, soft, relQ, impulse)
+}
+
+// hingeImpulseOf is hingeImpulse for the relative angular velocity wRel.
+func hingeImpulseOf(wRel Vec3, axes *hingeAxes, invMass mat2, soft softness, relQ Quat, impulse Vec2) Vec2 {
 	cdot := Vec2{X: wRel.Dot(axes.x), Y: wRel.Dot(axes.y)}
 	bias := mulSV2(soft.biasRate, Vec2{X: relQ.V.X, Y: relQ.V.Y})
 	return soft.impulse2(solve2(invMass, add2(cdot, bias)), impulse)
@@ -877,26 +958,18 @@ func (j *joint) solveHinge(axes *hingeAxes, invMass mat2, soft softness, relQ Qu
 	j.applyAngular(axes.blend(impulse))
 }
 
-// solvePoint keeps the two anchors together. The velocity cdot is the one of
-// anchor B as seen from anchor A.
-func (j *joint) solvePoint(spring softness, useBias bool, rA, rB, cdot Vec3, total *Vec3) {
+// pointImpulse returns the impulse that keeps the anchors together, and adds it
+// to total. The velocity cdot is the one of anchor B as seen from anchor A.
+func (j *joint) pointImpulse(stateA, stateB *bodyState, spring softness, useBias bool, rA, rB, cdot Vec3, total *Vec3) Vec3 {
 	soft := rigid
 	if useBias {
-		separation := j.motion.offset.Add(rB.Sub(rA)).Add(j.deltaCenter)
+		separation := stateB.deltaPosition.Sub(stateA.deltaPosition).Add(rB.Sub(rA)).Add(j.deltaCenter)
 		cdot = cdot.Add(separation.Mul(spring.biasRate))
 		soft = spring
 	}
 	impulse := soft.impulse3(j.solvePointMass(rA, rB, cdot), *total)
 	*total = total.Add(impulse)
-	j.applyLinear(rA, rB, impulse)
-}
-
-// solveRotation keeps the frames at a target rotation.
-func (j *joint) solveRotation(mass *Mat3, soft softness, c Vec3, total *Vec3) {
-	cdot := j.bodyB.w.Sub(j.bodyA.w)
-	impulse := soft.impulse3(MulMV(*mass, cdot.Add(c.Mul(soft.biasRate))), *total)
-	*total = total.Add(impulse)
-	j.applyAngular(impulse)
+	return impulse
 }
 
 // rotationError returns the world rotation from a target to the relative

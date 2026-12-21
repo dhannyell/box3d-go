@@ -292,26 +292,38 @@ func (d *sphericalJoint) moment() Vec3 {
 	return MulAdd(impulse, d.lowerTwistImpulse-d.upperTwistImpulse, d.twistJacobian)
 }
 
-func (d *sphericalJoint) warmStart(j *joint) {
-	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.pointImpulse, d.moment())
+func (d *sphericalJoint) warmStartFlat(j *joint, states []bodyState) {
+	j.warmStartPoint(states, d.pointImpulse, d.moment())
 }
 
-func (d *sphericalJoint) solve(j *joint, step jointStep) {
+func (d *sphericalJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
 	if !j.fixedRotation && (d.enableSpring || d.enableMotor || d.enableTwistLimit || d.enableConeLimit) {
-		d.solveAngular(j, step)
+		quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+		quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
+		total := d.angularImpulse3(j, step, quatA, quatB, wB.Sub(wA))
+		wA = wA.Sub(MulMV(j.bodyA.invI, total))
+		wB = wB.Add(MulMV(j.bodyB.invI, total))
 	}
-	rA, rB := j.anchors()
-	j.solvePoint(j.constraintSoftness, step.useBias, rA, rB, j.relativeVelocity(rA, rB), &d.pointImpulse)
+
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	cdot := vB.Add(Cross(wB, rB)).Sub(vA).Sub(Cross(wA, rA))
+	impulse := j.pointImpulse(stateA, stateB, j.constraintSoftness, step.useBias, rA, rB, cdot, &d.pointImpulse)
+	vA = MulSub(vA, j.bodyA.invMass, impulse)
+	wA = wA.Sub(MulMV(j.bodyA.invI, Cross(rA, impulse)))
+	vB = MulAdd(vB, j.bodyB.invMass, impulse)
+	wB = wB.Add(MulMV(j.bodyB.invI, Cross(rB, impulse)))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
-// solveAngular solves the spring, the motor and the limits. They share the
-// relative velocity cdot.
-func (d *sphericalJoint) solveAngular(j *joint, step jointStep) {
-	quatA, quatB := j.rotations()
+// angularImpulse3 returns the impulse of the spring, the motor and the limits
+// for the relative angular velocity cdot.
+func (d *sphericalJoint) angularImpulse3(j *joint, step jointStep, quatA, quatB Quat, cdot Vec3) Vec3 {
 	relQ := InvMulQuat(quatA, quatB)
 	invInertiaSum := j.invInertiaSum()
-	cdot := j.bodyB.w.Sub(j.bodyA.w)
 	var total Vec3
 	add := func(impulse Vec3) {
 		cdot = cdot.Add(MulMV(invInertiaSum, impulse))
@@ -357,7 +369,7 @@ func (d *sphericalJoint) solveAngular(j *joint, step jointStep) {
 		impulse := soft.impulse(d.swingMass, -cdot.Dot(d.swingAxis), bias, d.swingImpulse)
 		total = MulSub(total, pushOnly(&d.swingImpulse, impulse), d.swingAxis)
 	}
-	j.applyAngular(total)
+	return total
 }
 
 func (d *sphericalJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {

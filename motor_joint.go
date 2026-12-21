@@ -217,37 +217,54 @@ func (d *motorJoint) prepare(j *joint, h float32, warmStarting bool) {
 func (d *motorJoint) impulse() Vec3 { return d.linearVelocityImpulse.Add(d.linearSpringImpulse) }
 func (d *motorJoint) moment() Vec3  { return d.angularVelocityImpulse.Add(d.angularSpringImpulse) }
 
-func (d *motorJoint) warmStart(j *joint) {
-	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.impulse(), d.moment())
+func (d *motorJoint) warmStartFlat(j *joint, states []bodyState) {
+	j.warmStartPoint(states, d.impulse(), d.moment())
 }
 
-func (d *motorJoint) solve(j *joint, step jointStep) {
+func (d *motorJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
+	a, b := &j.bodyA, &j.bodyB
 	if d.hasAngularSpring() {
-		quatA, quatB := j.rotations()
+		quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+		quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
 		c := rotationError(quatA, relativeRotation(quatA, quatB), QuatIdentity())
-		cdot := j.bodyB.w.Sub(j.bodyA.w).Add(c.Mul(d.angularSpring.biasRate))
+		cdot := wB.Sub(wA).Add(c.Mul(d.angularSpring.biasRate))
 		impulse := d.angularSpring.impulse3(MulMV(d.angularMass, cdot), d.angularSpringImpulse)
-		j.applyAngular(addWithin(&d.angularSpringImpulse, impulse, float32(step.h*d.maxSpringTorque)))
+		impulse = addWithin(&d.angularSpringImpulse, impulse, float32(step.h*d.maxSpringTorque))
+		wA = wA.Sub(MulMV(a.invI, impulse))
+		wB = wB.Add(MulMV(b.invI, impulse))
 	}
 	if d.maxVelocityTorque > 0 {
-		cdot := j.bodyB.w.Sub(j.bodyA.w).Sub(d.angularVelocity)
-		impulse := Neg(MulMV(d.angularMass, cdot))
-		j.applyAngular(addWithin(&d.angularVelocityImpulse, impulse, float32(step.h*d.maxVelocityTorque)))
+		impulse := Neg(MulMV(d.angularMass, wB.Sub(wA).Sub(d.angularVelocity)))
+		impulse = addWithin(&d.angularVelocityImpulse, impulse, float32(step.h*d.maxVelocityTorque))
+		wA = wA.Sub(MulMV(a.invI, impulse))
+		wB = wB.Add(MulMV(b.invI, impulse))
 	}
 
-	rA, rB := j.anchors()
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
 	if d.hasLinearSpring() {
-		c := j.motion.offset.Add(rB.Sub(rA)).Add(j.deltaCenter)
-		cdot := j.bodyB.velocityAt(rB).Sub(j.bodyA.velocityAt(rA)).Add(c.Mul(d.linearSpring.biasRate))
+		c := stateB.deltaPosition.Sub(stateA.deltaPosition).Add(rB.Sub(rA)).Add(j.deltaCenter)
+		cdot := vB.Add(Cross(wB, rB)).Sub(vA.Add(Cross(wA, rA))).Add(c.Mul(d.linearSpring.biasRate))
 		impulse := d.linearSpring.impulse3(j.solvePointMass(rA, rB, cdot), d.linearSpringImpulse)
-		j.applyLinear(rA, rB, addWithin(&d.linearSpringImpulse, impulse, float32(step.h*d.maxSpringForce)))
+		impulse = addWithin(&d.linearSpringImpulse, impulse, float32(step.h*d.maxSpringForce))
+		vA = MulSub(vA, a.invMass, impulse)
+		wA = wA.Sub(MulMV(a.invI, Cross(rA, impulse)))
+		vB = MulAdd(vB, b.invMass, impulse)
+		wB = wB.Add(MulMV(b.invI, Cross(rB, impulse)))
 	}
 	if d.maxVelocityForce > 0 {
-		cdot := j.bodyB.velocityAt(rB).Sub(j.bodyA.velocityAt(rA)).Sub(d.linearVelocity)
+		cdot := vB.Add(Cross(wB, rB)).Sub(vA.Add(Cross(wA, rA))).Sub(d.linearVelocity)
 		impulse := Neg(j.solvePointMass(rA, rB, cdot))
-		j.applyLinear(rA, rB, addWithin(&d.linearVelocityImpulse, impulse, float32(step.h*d.maxVelocityForce)))
+		impulse = addWithin(&d.linearVelocityImpulse, impulse, float32(step.h*d.maxVelocityForce))
+		vA = MulSub(vA, a.invMass, impulse)
+		wA = wA.Sub(MulMV(a.invI, Cross(rA, impulse)))
+		vB = MulAdd(vB, b.invMass, impulse)
+		wB = wB.Add(MulMV(b.invI, Cross(rB, impulse)))
 	}
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
 func (d *motorJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {
