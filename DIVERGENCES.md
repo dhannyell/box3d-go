@@ -188,6 +188,9 @@ divergence keeps its number and gains a `Resolved` line.
   appear. The custom filter sees them in another order, and takes no context.
   The split comes back with the executor.
 - Test: TestMathConformance in conformance_test.go
+- Resolved: the workers split the search with the seeds and the moved siblings
+  of the reference. The groups of 32 and the prefetch stay out. Test:
+  TestStepIsWorkerCountIndependent in world_test.go
 
 ### D-015 A split keeps the first body as the root
 
@@ -288,6 +291,10 @@ divergence keeps its number and gains a `Resolved` line.
   finds at most eight sensors in one step, and a sensor that moves fast can miss
   a shape.
 - Test: TestMathConformance in conformance_test.go
+- Resolved: the workers find the overlaps and mark the sensors that changed.
+  The step writes the events on one thread, in the order of the sensors, as in
+  the reference. `GetSensorOverlaps` still returns a slice. Test:
+  TestStepIsWorkerCountIndependent in world_test.go
 
 ### D-021 The settings and the counters have the shape of Go
 

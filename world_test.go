@@ -1241,6 +1241,24 @@ func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
 	createWorldMesh(ground, 1, meshGround)
 	plateDef := DefaultShapeDef()
 	CreateHullShape(ground, &plateDef, MakeOffsetBoxHull(20, 1, 20, Vec3{Y: -1}))
+
+	// The compound and the kinematic body take the pairs off the dynamic tree.
+	var floor CompoundDef
+	for i := range 16 {
+		center := Vec3{X: float32(i%4) - 1.5, Z: float32(i/4) - 1.5}
+		floor.Spheres = append(floor.Spheres, CompoundSphereDef{Sphere: Sphere{Center: center, Radius: 0.6}, Material: DefaultSurfaceMaterial()})
+	}
+	compound, err := CreateCompound(&floor)
+	if err != nil {
+		panic(err)
+	}
+	CreateBakedCompoundShape(ground, &plateDef, compound)
+	sweeperDef := DefaultBodyDef()
+	sweeperDef.Type = KinematicBody
+	sweeperDef.Position = Vec3{X: -12, Y: -2.5}
+	sweeperDef.LinearVelocity = Vec3{X: 4}
+	createSolverShape(CreateBody(worldId, &sweeperDef), 1, 1.5, false)
+
 	for i := range 245 {
 		def := DefaultBodyDef()
 		def.Type = DynamicBody
@@ -1252,22 +1270,35 @@ func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
 		}
 		body := CreateBody(worldId, &def)
 		createSolverShape(body, i, 0.7, true)
-		if i%9 == 0 {
+		if i%4 == 0 {
 			createSensorShape(body, i)
 		}
 	}
 
 	var checksums []uint64
+	var events uint64
 	for i := range 300 {
 		if i == 150 {
 			worldId.SetWorkerCount(secondCount)
 		}
 		worldId.Step(1.0/60, 4)
+		events = foldSensorEvents(events, worldId.GetSensorEvents())
 		if i%20 == 0 {
-			checksums = append(checksums, Checksum(worldId))
+			checksums = append(checksums, Checksum(worldId), events)
 		}
 	}
 	return append(checksums, uint64(worldId.GetAwakeBodyCount())), worldId.GetWorkerCount()
+}
+
+// foldSensorEvents mixes the sensor events of a step, in order, into a hash.
+func foldSensorEvents(hash uint64, events SensorEvents) uint64 {
+	for _, e := range events.BeginEvents {
+		hash = hash*1099511628211 ^ uint64(e.SensorShapeId.index1)<<32 ^ uint64(e.VisitorShapeId.index1)
+	}
+	for _, e := range events.EndEvents {
+		hash = hash*1099511628211 ^ uint64(e.VisitorShapeId.index1)<<32 ^ uint64(e.SensorShapeId.index1)
+	}
+	return hash
 }
 
 // A panic on a worker reaches the caller of Step, and the world stays locked.

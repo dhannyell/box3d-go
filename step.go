@@ -62,11 +62,11 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w.updateMaxCapacity()
 	w.locked = true
 	w.executor.serial = len(w.fixedSets[awakeSet].bodySims) < serialBodyThreshold
-	w.updatePairs()
 
 	// The workers keep a pointer to the context, so it lives in the world.
 	context := &w.stepContext
 	*context = stepContext{world: w}
+	w.updatePairs(context)
 	if timeStep > 0 {
 		*context = w.makeStepContext(timeStep, subStepCount)
 	}
@@ -76,7 +76,7 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		w.invDt = context.invDt
 		w.solve(context)
 	}
-	w.updateSensors()
+	w.updateSensors(context)
 	w.endEventIndex = 1 - w.endEventIndex
 	w.sensorEndEvents[w.endEventIndex] = w.sensorEndEvents[w.endEventIndex][:0]
 	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
