@@ -86,50 +86,75 @@ func (d *motionLockJoint) prepare(j *joint, _ float32, warmStarting bool) {
 	}
 }
 
-// lockSlider is slider, but it starts from the world positions of the anchors.
-// This rounds differently.
-func (j *joint) lockSlider() slider {
-	rA, rB := j.anchors()
-	movedA := j.deltaA.Add(rA.Sub(j.frameA.P))
-	movedB := j.deltaB.Add(rB.Sub(j.frameB.P))
+func (d *motionLockJoint) warmImpulses(s slider, quatA Quat) (impulse, momentA, momentB Vec3) {
+	axes := MakeMatrixFromQuat(quatA)
+	impulse = blend3(d.axisImpulse[0], axes.Cx, d.axisImpulse[1], axes.Cy, d.axisImpulse[2], axes.Cz)
+	moment := d.perpAxes.blend(d.perpImpulse)
+	return impulse, Cross(s.armA, impulse).Add(moment), Cross(s.rB, impulse).Add(moment)
+}
+
+// lockSliderOf is slider, but it starts from the world positions of the
+// anchors. This rounds differently.
+func (j *joint) lockSliderOf(stateA, stateB *bodyState) slider {
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	movedA := stateA.deltaPosition.Add(rA.Sub(j.frameA.P))
+	movedB := stateB.deltaPosition.Add(rB.Sub(j.frameB.P))
 	offset := j.separation.Add(movedB.Sub(movedA))
 	return slider{rB: rB, offset: offset, armA: rA.Add(offset)}
 }
 
-func (d *motionLockJoint) warmStart(j *joint) {
-	s := j.lockSlider()
-	quatA, _ := j.rotations()
-	axes := MakeMatrixFromQuat(quatA)
-	impulse := blend3(d.axisImpulse[0], axes.Cx, d.axisImpulse[1], axes.Cy, d.axisImpulse[2], axes.Cz)
-	moment := d.perpAxes.blend(d.perpImpulse)
-	j.applyMoments(impulse, Cross(s.armA, impulse).Add(moment), Cross(s.rB, impulse).Add(moment))
+func (d *motionLockJoint) warmStartFlat(j *joint, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	impulse, momentA, momentB := d.warmImpulses(j.lockSliderOf(stateA, stateB), MulQuat(stateA.deltaRotation, j.frameA.Q))
+	j.warmStartMoments(states, impulse, momentA, momentB)
 }
 
-func (d *motionLockJoint) solve(j *joint, step jointStep) {
-	quatA, quatB := j.rotations()
+func (d *motionLockJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
+	a, b := &j.bodyA, &j.bodyB
+	quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
 	soft := j.tuning(step.useBias)
 	if d.lockAngularXY && !j.fixedRotation {
+		quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
 		relQ := relativeRotation(quatA, quatB)
 		d.perpAxes = makeHingeAxes(quatA, relQ)
-
-		// The reference multiplies the mixed term in the other order here, which
-		// rounds differently.
-		invInertiaSum := j.invInertiaSum()
-		invMass := d.perpAxes.invMass(invInertiaSum)
-		mixed := d.perpAxes.y.Dot(MulMV(invInertiaSum, d.perpAxes.x))
-		invMass.cx.Y, invMass.cy.X = mixed, mixed
-		j.solveHinge(&d.perpAxes, invMass, soft, relQ, &d.perpImpulse)
+		invMass := d.perpInvMass(j)
+		impulse := hingeImpulseOf(wB.Sub(wA), &d.perpAxes, invMass, soft, relQ, d.perpImpulse)
+		d.perpImpulse = add2(d.perpImpulse, impulse)
+		angular := d.perpAxes.blend(impulse)
+		wA = wA.Sub(MulMV(a.invI, angular))
+		wB = wB.Add(MulMV(b.invI, angular))
 	}
 	if d.lockLinear != [3]bool{} {
-		d.solveLinear(j, soft, quatA)
+		s := j.lockSliderOf(stateA, stateB)
+		velocity := vB.Add(Cross(wB, s.rB)).Sub(vA.Add(Cross(wA, s.armA)))
+		linear, momentA, momentB := d.linearImpulses(j, soft, quatA, &s, velocity)
+		vA = MulSub(vA, a.invMass, linear)
+		wA = wA.Sub(MulMV(a.invI, momentA))
+		vB = MulAdd(vB, b.invMass, linear)
+		wB = wB.Add(MulMV(b.invI, momentB))
 	}
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
-// solveLinear solves the locked axes together.
-func (d *motionLockJoint) solveLinear(j *joint, soft softness, quatA Quat) {
-	s := j.lockSlider()
+// perpInvMass is the mass of the hinge axes.
+func (d *motionLockJoint) perpInvMass(j *joint) mat2 {
+	// The reference multiplies the mixed term in the other order here, which
+	// rounds differently.
+	invInertiaSum := j.invInertiaSum()
+	invMass := d.perpAxes.invMass(invInertiaSum)
+	mixed := d.perpAxes.y.Dot(MulMV(invInertiaSum, d.perpAxes.x))
+	invMass.cx.Y, invMass.cy.X = mixed, mixed
+	return invMass
+}
+
+// linearImpulses returns the impulse of the locked axes for the velocity of
+// anchor B, with its moment about each center of mass.
+func (d *motionLockJoint) linearImpulses(j *joint, soft softness, quatA Quat, s *slider, velocity Vec3) (linear, momentA, momentB Vec3) {
 	frame := MakeMatrixFromQuat(quatA)
-	velocity := j.bodyB.velocityAt(s.rB).Sub(j.bodyA.velocityAt(s.armA))
 
 	var locked [3]sliderAxis
 	var axisIndex [3]int
@@ -150,7 +175,6 @@ func (d *motionLockJoint) solveLinear(j *joint, soft softness, quatA Quat) {
 		solution = j.solveBlock(locked[:count], cdot)
 	}
 
-	var linear, momentA, momentB Vec3
 	for i := range count {
 		total := &d.axisImpulse[axisIndex[i]]
 		impulse := float32(-scale*solution[i]) - float32(soft.impulseScale**total)
@@ -159,7 +183,7 @@ func (d *motionLockJoint) solveLinear(j *joint, soft softness, quatA Quat) {
 		momentA = MulAdd(momentA, impulse, locked[i].sA)
 		momentB = MulAdd(momentB, impulse, locked[i].sB)
 	}
-	j.applyMoments(linear, momentA, momentB)
+	return linear, momentA, momentB
 }
 
 // solveBlock solves K * x = cdot for one to three axes.

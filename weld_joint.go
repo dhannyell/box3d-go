@@ -99,24 +99,36 @@ func (d *weldJoint) prepare(j *joint, h float32, warmStarting bool) {
 	}
 }
 
-func (d *weldJoint) warmStart(j *joint) {
-	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.pointImpulse, d.rotationImpulse)
+func (d *weldJoint) warmStartFlat(j *joint, states []bodyState) {
+	j.warmStartPoint(states, d.pointImpulse, d.rotationImpulse)
 }
 
-func (d *weldJoint) solve(j *joint, step jointStep) {
+func (d *weldJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
 	if !j.fixedRotation {
 		soft, c := rigid, Vec3{}
 		if step.useBias || d.angularHertz > 0 {
-			quatA, quatB := j.rotations()
+			quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+			quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
 			soft, c = d.angularSpring, rotationError(quatA, relativeRotation(quatA, quatB), QuatIdentity())
 		}
-		j.solveRotation(&d.angularMass, soft, c, &d.rotationImpulse)
+		impulse := soft.impulse3(MulMV(d.angularMass, wB.Sub(wA).Add(c.Mul(soft.biasRate))), d.rotationImpulse)
+		d.rotationImpulse = d.rotationImpulse.Add(impulse)
+		wA = wA.Sub(MulMV(j.bodyA.invI, impulse))
+		wB = wB.Add(MulMV(j.bodyB.invI, impulse))
 	}
 
-	rA, rB := j.anchors()
-	cdot := j.bodyB.velocityAt(rB).Sub(j.bodyA.velocityAt(rA))
-	j.solvePoint(d.linearSpring, step.useBias || d.linearHertz > 0, rA, rB, cdot, &d.pointImpulse)
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	cdot := vB.Add(Cross(wB, rB)).Sub(vA.Add(Cross(wA, rA)))
+	impulse := j.pointImpulse(stateA, stateB, d.linearSpring, step.useBias || d.linearHertz > 0, rA, rB, cdot, &d.pointImpulse)
+	vA = MulSub(vA, j.bodyA.invMass, impulse)
+	wA = wA.Sub(MulMV(j.bodyA.invI, Cross(rA, impulse)))
+	vB = MulAdd(vB, j.bodyB.invMass, impulse)
+	wB = wB.Add(MulMV(j.bodyB.invI, Cross(rB, impulse)))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
 func (d *weldJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {

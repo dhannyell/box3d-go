@@ -253,24 +253,43 @@ func (d *distanceJoint) totalImpulse() float32 {
 	return d.impulse + d.lowerImpulse - d.upperImpulse + d.motorImpulse
 }
 
-func (d *distanceJoint) warmStart(j *joint) {
-	rA, rB := j.anchors()
-	axis := j.deltaCenter.Add(j.motion.offset.Add(rB.Sub(rA))).Normalize()
-	j.applyLinear(rA, rB, axis.Mul(d.totalImpulse()))
+func (d *distanceJoint) warmStartFlat(j *joint, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	offset := stateB.deltaPosition.Sub(stateA.deltaPosition)
+	axis := j.deltaCenter.Add(offset.Add(rB.Sub(rA))).Normalize()
+	impulse := axis.Mul(d.totalImpulse())
+	j.warmStartMoments(states, impulse, Cross(rA, impulse), Cross(rB, impulse))
 }
 
-func (d *distanceJoint) solve(j *joint, step jointStep) {
-	rA, rB := j.anchors()
-	separation := j.deltaCenter.Add(j.motion.offset.Add(rB.Sub(rA)))
-	length := separation.Len()
+func (d *distanceJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
+	a, b := &j.bodyA, &j.bodyB
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	offset := stateB.deltaPosition.Sub(stateA.deltaPosition)
+	separation := j.deltaCenter.Add(offset.Add(rB.Sub(rA)))
 	axis := separation.Normalize()
-
-	// speed is how fast the length grows.
 	speed := func() float32 {
-		a, b := &j.bodyA, &j.bodyB
-		return axis.Dot(b.v.Sub(a.v).Add(Cross(b.w, rB).Sub(Cross(a.w, rA))))
+		return axis.Dot(vB.Sub(vA).Add(Cross(wB, rB).Sub(Cross(wA, rA))))
 	}
-	apply := func(impulse float32) { j.applyLinear(rA, rB, axis.Mul(impulse)) }
+	apply := func(impulse float32) {
+		linear := axis.Mul(impulse)
+		vA = MulSub(vA, a.invMass, linear)
+		wA = wA.Sub(MulMV(a.invI, Cross(rA, linear)))
+		vB = MulAdd(vB, b.invMass, linear)
+		wB = wB.Add(MulMV(b.invI, Cross(rB, linear)))
+	}
+	d.solveWith(j, step, separation.Len(), speed, apply)
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
+}
+
+// solveWith solves the joint at a length, with the speed and the impulse of a
+// solver.
+func (d *distanceJoint) solveWith(j *joint, step jointStep, length float32, speed func() float32, apply func(float32)) {
 
 	if !d.isSoft() {
 		bias, soft := j.soften(length-d.length, step.useBias)

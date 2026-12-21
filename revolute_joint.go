@@ -253,35 +253,50 @@ func (d *revoluteJoint) moment() Vec3 {
 	return MulAdd(d.perpAxes.blend(d.perpImpulse), axialImpulse, d.axis)
 }
 
-func (d *revoluteJoint) warmStart(j *joint) {
-	rA, rB := j.anchors()
-	j.applyImpulse(rA, rB, d.pointImpulse, d.moment())
+func (d *revoluteJoint) warmStartFlat(j *joint, states []bodyState) {
+	j.warmStartPoint(states, d.pointImpulse, d.moment())
 }
 
-func (d *revoluteJoint) solve(j *joint, step jointStep) {
+func (d *revoluteJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
 	if !j.fixedRotation {
-		quatA, quatB := j.rotations()
+		quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+		quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
 		relQ := relativeRotation(quatA, quatB)
 		if d.enableSpring || d.enableMotor || d.enableLimit {
-			d.solveAxis(j, step, GetTwistAngle(relQ))
+			total, gA, gB := d.axisImpulse(j, step, GetTwistAngle(relQ), wB.Sub(wA).Dot(d.axis))
+			wA = MulSub(wA, total, gA)
+			wB = MulAdd(wB, total, gB)
 		}
 
 		d.perpAxes = makeHingeAxes(quatA, relQ)
 		invMass := d.perpAxes.invMass(j.invInertiaSum())
-		j.solveHinge(&d.perpAxes, invMass, j.tuning(step.useBias), relQ, &d.perpImpulse)
+		impulse := hingeImpulseOf(wB.Sub(wA), &d.perpAxes, invMass, j.tuning(step.useBias), relQ, d.perpImpulse)
+		d.perpImpulse = add2(d.perpImpulse, impulse)
+		angular := d.perpAxes.blend(impulse)
+		wA = wA.Sub(MulMV(j.bodyA.invI, angular))
+		wB = wB.Add(MulMV(j.bodyB.invI, angular))
 	}
 
-	rA, rB := j.anchors()
-	j.solvePoint(j.constraintSoftness, step.useBias, rA, rB, j.relativeVelocity(rA, rB), &d.pointImpulse)
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	cdot := vB.Add(Cross(wB, rB)).Sub(vA).Sub(Cross(wA, rA))
+	impulse := j.pointImpulse(stateA, stateB, j.constraintSoftness, step.useBias, rA, rB, cdot, &d.pointImpulse)
+	vA = MulSub(vA, j.bodyA.invMass, impulse)
+	wA = wA.Sub(MulMV(j.bodyA.invI, Cross(rA, impulse)))
+	vB = MulAdd(vB, j.bodyB.invMass, impulse)
+	wB = wB.Add(MulMV(j.bodyB.invI, Cross(rB, impulse)))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
-// solveAxis solves the spring, the motor and the limits of the hinge.
-func (d *revoluteJoint) solveAxis(j *joint, step jointStep, angle float32) {
-	gA := MulMV(j.bodyA.invI, d.axis)
-	gB := MulMV(j.bodyB.invI, d.axis)
+// axisImpulse returns the impulse of the spring, the motor and the limits for
+// the speed cdot on the axis, and the response of each body to it.
+func (d *revoluteJoint) axisImpulse(j *joint, step jointStep, angle, cdot float32) (total float32, gA, gB Vec3) {
+	gA = MulMV(j.bodyA.invI, d.axis)
+	gB = MulMV(j.bodyB.invI, d.axis)
 	k := d.axis.Dot(gA.Add(gB))
-	cdot := j.bodyB.w.Sub(j.bodyA.w).Dot(d.axis)
-	var total float32
 	add := func(impulse float32) {
 		cdot += float32(k * impulse)
 		total += impulse
@@ -315,8 +330,7 @@ func (d *revoluteJoint) solveAxis(j *joint, step jointStep, angle float32) {
 		add(-pushOnly(&d.upperImpulse, soft.impulse(d.axialMass, -cdot, bias, d.upperImpulse)))
 	}
 
-	j.bodyA.w = MulSub(j.bodyA.w, total, gA)
-	j.bodyB.w = MulAdd(j.bodyB.w, total, gB)
+	return total, gA, gB
 }
 
 func (d *revoluteJoint) force(_ *joint, _ Quat, _ Vec3, invH float32) Vec3 {

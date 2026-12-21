@@ -76,19 +76,31 @@ func (d *parallelJoint) prepare(j *joint, h float32, warmStarting bool) {
 	}
 }
 
-func (d *parallelJoint) warmStart(j *joint) { j.applyAngular(d.perpAxes.blend(d.perpImpulse)) }
+func (d *parallelJoint) warmStartFlat(j *joint, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	moment := d.perpAxes.blend(d.perpImpulse)
+	wA := stateA.angularVelocity.Sub(MulMV(j.bodyA.invI, moment))
+	wB := stateB.angularVelocity.Add(MulMV(j.bodyB.invI, moment))
+	j.storeVelocities(stateA, stateB, stateA.linearVelocity, wA, stateB.linearVelocity, wB)
+}
 
-func (d *parallelJoint) solve(j *joint, step jointStep) {
+func (d *parallelJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
 	if j.fixedRotation || d.maxTorque == 0 {
 		return
 	}
-	quatA, quatB := j.rotations()
+	stateA, stateB := j.bodyStates(states)
+	wA, wB := stateA.angularVelocity, stateB.angularVelocity
+	quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+	quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
 	relQ := relativeRotation(quatA, quatB)
 	d.perpAxes = makeHingeAxes(quatA, relQ)
 
 	invMass := d.perpAxes.invMass(j.invInertiaSum())
-	impulse := j.hingeImpulse(&d.perpAxes, invMass, d.spring, relQ, d.perpImpulse)
-	j.applyAngular(d.perpAxes.blend(addWithin2(&d.perpImpulse, impulse, float32(step.h*d.maxTorque))))
+	impulse := hingeImpulseOf(wB.Sub(wA), &d.perpAxes, invMass, d.spring, relQ, d.perpImpulse)
+	angular := d.perpAxes.blend(addWithin2(&d.perpImpulse, impulse, float32(step.h*d.maxTorque)))
+	wA = wA.Sub(MulMV(j.bodyA.invI, angular))
+	wB = wB.Add(MulMV(j.bodyB.invI, angular))
+	j.storeVelocities(stateA, stateB, stateA.linearVelocity, wA, stateB.linearVelocity, wB)
 }
 
 func (d *parallelJoint) angularImpulse(Quat, Quat) Vec3 { return d.perpAxes.blend(d.perpImpulse) }

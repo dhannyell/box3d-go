@@ -263,21 +263,79 @@ func (j *joint) slider() slider {
 	return slider{rB: rB, offset: offset, armA: rA.Add(offset)}
 }
 
+// sliderOf is slider for a flat solver.
+func (j *joint) sliderOf(stateA, stateB *bodyState) slider {
+	rA := RotateVector(stateA.deltaRotation, j.frameA.P)
+	rB := RotateVector(stateB.deltaRotation, j.frameB.P)
+	offset := stateB.deltaPosition.Sub(stateA.deltaPosition).Add(j.deltaCenter).Add(rB.Sub(rA))
+	return slider{rB: rB, offset: offset, armA: rA.Add(offset)}
+}
+
 func (s *slider) along(axis Vec3) sliderAxis {
 	return sliderAxis{axis: axis, sA: Cross(s.armA, axis), sB: Cross(s.rB, axis)}
 }
 
-func (d *prismaticJoint) warmStart(j *joint) {
-	s := j.slider()
-	x := s.along(RotateVector(j.motion.rotationA, d.axes.Cx))
-	y := s.along(RotateVector(j.motion.rotationA, d.axes.Cy))
-	z := s.along(RotateVector(j.motion.rotationA, d.axes.Cz))
-
+func (d *prismaticJoint) warmImpulses(x, y, z *sliderAxis) (impulse, momentA, momentB Vec3) {
 	axial, perp := d.springImpulse+d.motorImpulse+d.lowerImpulse-d.upperImpulse, d.perpImpulse
-	j.applyMoments(
-		blend3(axial, x.axis, perp.X, y.axis, perp.Y, z.axis),
+	return blend3(axial, x.axis, perp.X, y.axis, perp.Y, z.axis),
 		blend3(axial, x.sA, perp.X, y.sA, perp.Y, z.sA).Add(d.rotationImpulse),
-		blend3(axial, x.sB, perp.X, y.sB, perp.Y, z.sB).Add(d.rotationImpulse))
+		blend3(axial, x.sB, perp.X, y.sB, perp.Y, z.sB).Add(d.rotationImpulse)
+}
+
+func (d *prismaticJoint) warmStartFlat(j *joint, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	s := j.sliderOf(stateA, stateB)
+	x := s.along(RotateVector(stateA.deltaRotation, d.axes.Cx))
+	y := s.along(RotateVector(stateA.deltaRotation, d.axes.Cy))
+	z := s.along(RotateVector(stateA.deltaRotation, d.axes.Cz))
+	impulse, momentA, momentB := d.warmImpulses(&x, &y, &z)
+	j.warmStartMoments(states, impulse, momentA, momentB)
+}
+
+func (d *prismaticJoint) solveFlat(j *joint, step jointStep, states []bodyState) {
+	stateA, stateB := j.bodyStates(states)
+	vA, wA := stateA.linearVelocity, stateA.angularVelocity
+	vB, wB := stateB.linearVelocity, stateB.angularVelocity
+	a, b := &j.bodyA, &j.bodyB
+	s := j.sliderOf(stateA, stateB)
+	if d.enableSpring || d.enableMotor || d.enableLimit {
+		x := s.along(RotateVector(stateA.deltaRotation, d.axes.Cx))
+		translation := s.offset.Dot(x.axis)
+		mass := inverseMass(a.invMass + b.invMass + x.sA.Dot(MulMV(a.invI, x.sA)) + x.sB.Dot(MulMV(b.invI, x.sB)))
+		speed := func() float32 {
+			return vB.Add(Cross(wB, s.rB)).Sub(vA).Sub(Cross(wA, s.armA)).Dot(x.axis)
+		}
+		apply := func(impulse float32) {
+			linear, momentA, momentB := x.axis.Mul(impulse), x.sA.Mul(impulse), x.sB.Mul(impulse)
+			vA = MulSub(vA, a.invMass, linear)
+			wA = wA.Sub(MulMV(a.invI, momentA))
+			vB = MulAdd(vB, b.invMass, linear)
+			wB = wB.Add(MulMV(b.invI, momentB))
+		}
+		d.solveAxisWith(step, translation, mass, speed, apply, j)
+	}
+	if !j.fixedRotation {
+		soft, c := rigid, Vec3{}
+		if step.useBias {
+			quatA := MulQuat(stateA.deltaRotation, j.frameA.Q)
+			quatB := MulQuat(stateB.deltaRotation, j.frameB.Q)
+			soft, c = j.constraintSoftness, rotationError(quatA, InvMulQuat(quatA, quatB), QuatIdentity())
+		}
+		impulse := soft.impulse3(MulMV(d.rotationMass, wB.Sub(wA).Add(c.Mul(soft.biasRate))), d.rotationImpulse)
+		d.rotationImpulse = d.rotationImpulse.Add(impulse)
+		wA = wA.Sub(MulMV(a.invI, impulse))
+		wB = wB.Add(MulMV(b.invI, impulse))
+	}
+	y := s.along(RotateVector(stateA.deltaRotation, d.axes.Cy))
+	z := s.along(RotateVector(stateA.deltaRotation, d.axes.Cz))
+	velocity := vB.Add(Cross(wB, s.rB)).Sub(vA).Sub(Cross(wA, s.armA))
+	impulse := j.acrossImpulse(step, &s, &y, &z, velocity, &d.perpImpulse)
+	linear := Blend2(impulse.X, y.axis, impulse.Y, z.axis)
+	vA = MulSub(vA, a.invMass, linear)
+	wA = wA.Sub(MulMV(a.invI, Blend2(impulse.X, y.sA, impulse.Y, z.sA)))
+	vB = MulAdd(vB, b.invMass, linear)
+	wB = wB.Add(MulMV(b.invI, Blend2(impulse.X, y.sB, impulse.Y, z.sB)))
+	j.storeVelocities(stateA, stateB, vA, wA, vB, wB)
 }
 
 // applyMoments gives an impulse, with its moment about each center of mass.
@@ -294,37 +352,8 @@ func (j *joint) applyAlong(x *sliderAxis, impulse float32) {
 	j.applyMoments(x.axis.Mul(impulse), x.sA.Mul(impulse), x.sB.Mul(impulse))
 }
 
-func (d *prismaticJoint) solve(j *joint, step jointStep) {
-	s := j.slider()
-	d.solveAxis(j, step, &s)
-	if !j.fixedRotation {
-		soft, c := rigid, Vec3{}
-		if step.useBias {
-			quatA, quatB := j.rotations()
-			soft, c = j.constraintSoftness, rotationError(quatA, InvMulQuat(quatA, quatB), QuatIdentity())
-		}
-		j.solveRotation(&d.rotationMass, soft, c, &d.rotationImpulse)
-	}
-	y := s.along(RotateVector(j.motion.rotationA, d.axes.Cy))
-	z := s.along(RotateVector(j.motion.rotationA, d.axes.Cz))
-	j.solveAcross(step, &s, &y, &z, &d.perpImpulse)
-}
-
-// solveAxis solves the spring, the motor and the limits of the slider.
-func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
-	if !d.enableSpring && !d.enableMotor && !d.enableLimit {
-		return
-	}
-	x := s.along(RotateVector(j.motion.rotationA, d.axes.Cx))
-	translation := s.offset.Dot(x.axis)
-
-	// A mass from the start of the step makes a joint under stress diverge.
-	mass := inverseMass(j.bodyA.invMass + j.bodyB.invMass +
-		x.sA.Dot(MulMV(j.bodyA.invI, x.sA)) + x.sB.Dot(MulMV(j.bodyB.invI, x.sB)))
-
-	speed := func() float32 { return j.relativeVelocity(s.armA, s.rB).Dot(x.axis) }
-	apply := func(impulse float32) { j.applyAlong(&x, impulse) }
-
+// solveAxisWith solves the axis with the speed and the impulse of a solver.
+func (d *prismaticJoint) solveAxisWith(step jointStep, translation, mass float32, speed func() float32, apply func(float32), j *joint) {
 	if d.enableSpring {
 		bias := float32(d.spring.biasRate * (translation - d.targetTranslation))
 		impulse := d.spring.impulse(mass, speed(), bias, d.springImpulse)
@@ -362,6 +391,16 @@ func (d *prismaticJoint) solveAxis(j *joint, step jointStep, s *slider) {
 
 // solveAcross keeps body B on the x axis, with the two axes across it.
 func (j *joint) solveAcross(step jointStep, s *slider, y, z *sliderAxis, total *Vec2) {
+	impulse := j.acrossImpulse(step, s, y, z, j.relativeVelocity(s.armA, s.rB), total)
+	j.applyMoments(
+		Blend2(impulse.X, y.axis, impulse.Y, z.axis),
+		Blend2(impulse.X, y.sA, impulse.Y, z.sA),
+		Blend2(impulse.X, y.sB, impulse.Y, z.sB))
+}
+
+// acrossImpulse returns the impulse of solveAcross for the relative velocity
+// of anchor B, and adds it to total.
+func (j *joint) acrossImpulse(step jointStep, s *slider, y, z *sliderAxis, velocity Vec3, total *Vec2) Vec2 {
 	a, b := &j.bodyA, &j.bodyB
 	m := a.invMass + b.invMass
 	kyy := m + y.sA.Dot(MulMV(a.invI, y.sA)) + y.sB.Dot(MulMV(b.invI, y.sB))
@@ -369,16 +408,12 @@ func (j *joint) solveAcross(step jointStep, s *slider, y, z *sliderAxis, total *
 	kzz := m + z.sA.Dot(MulMV(a.invI, z.sA)) + z.sB.Dot(MulMV(b.invI, z.sB))
 	k := mat2{cx: Vec2{X: kyy, Y: kyz}, cy: Vec2{X: kyz, Y: kzz}}
 
-	velocity := j.relativeVelocity(s.armA, s.rB)
 	cdot := Vec2{X: y.axis.Dot(velocity), Y: z.axis.Dot(velocity)}
 	c := Vec2{X: y.axis.Dot(s.offset), Y: z.axis.Dot(s.offset)}
 	soft := j.tuning(step.useBias)
 	impulse := soft.impulse2(solve2(k, add2(cdot, mulSV2(soft.biasRate, c))), *total)
 	*total = add2(*total, impulse)
-	j.applyMoments(
-		Blend2(impulse.X, y.axis, impulse.Y, z.axis),
-		Blend2(impulse.X, y.sA, impulse.Y, z.sA),
-		Blend2(impulse.X, y.sB, impulse.Y, z.sB))
+	return impulse
 }
 
 func (d *prismaticJoint) force(j *joint, rotationA Quat, _ Vec3, invH float32) Vec3 {
