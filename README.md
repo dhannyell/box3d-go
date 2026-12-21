@@ -69,7 +69,7 @@ go get github.com/dhannyell/box3d-go
 ### Faster contacts on amd64
 
 The `box3d_simd` tag solves four contacts with one vector instruction. It needs
-amd64, a CPU with AVX, and the experiment of Go for vector types:
+amd64, a CPU with AVX2, and the experiment of Go for vector types:
 
 ```sh
 GOEXPERIMENT=simd go build -tags box3d_simd ./...

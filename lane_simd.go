@@ -4,10 +4,10 @@ package b3
 
 import "simd/archsimd"
 
-// The vector instructions of this file need AVX.
+// The vector instructions of this file need AVX2, for the broadcast of a register.
 func init() {
-	if !archsimd.X86.AVX() {
-		panic("b3: the box3d_simd tag needs a CPU with AVX")
+	if !archsimd.X86.AVX2() {
+		panic("b3: the box3d_simd tag needs a CPU with AVX2")
 	}
 }
 
