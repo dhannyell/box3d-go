@@ -120,29 +120,9 @@ func (a vec3W) lanes() [laneCount]Vec3 {
 
 func (a vec3W) add(b vec3W) vec3W { return vec3W{a.x.add(b.x), a.y.add(b.y), a.z.add(b.z)} }
 
-func (a vec3W) sub(b vec3W) vec3W { return vec3W{a.x.sub(b.x), a.y.sub(b.y), a.z.sub(b.z)} }
-
 func (a vec3W) mul(s floatW) vec3W { return vec3W{s.mul(a.x), s.mul(a.y), s.mul(a.z)} }
 
-// mulAdd returns a + s * b.
-func (a vec3W) mulAdd(s floatW, b vec3W) vec3W { return a.add(b.mul(s)) }
-
-// mulSub returns a - s * b.
-func (a vec3W) mulSub(s floatW, b vec3W) vec3W { return a.sub(b.mul(s)) }
-
-func (a vec3W) where(mask floatW) vec3W {
-	return vec3W{a.x.where(mask), a.y.where(mask), a.z.where(mask)}
-}
-
 func dotW(a, b vec3W) floatW { return a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul(b.z)) }
-
-func crossW(a, b vec3W) vec3W {
-	return vec3W{
-		x: a.y.mul(b.z).sub(a.z.mul(b.y)),
-		y: a.z.mul(b.x).sub(a.x.mul(b.z)),
-		z: a.x.mul(b.y).sub(a.y.mul(b.x)),
-	}
-}
 
 // perpW returns a unit vector perpendicular to the unit vector of each lane,
 // and zero for a zero vector. See Perp.
@@ -156,13 +136,6 @@ func perpW(a vec3W) vec3W {
 	}
 	lengthSquared := dotW(p, p)
 	return p.mul(splatW(1).div(lengthSquared.sqrt()).where(lengthSquared.greater(splatW(scalarTiny))))
-}
-
-// invRotateW rotates a by the inverse of q.
-func invRotateW(q quatW, a vec3W) vec3W {
-	t := crossW(q.v, a)
-	t = t.add(t)
-	return a.mulSub(q.s, t).add(crossW(q.v, t))
 }
 
 func (m symMat2W) mul(a vec2W) vec2W {
@@ -180,15 +153,6 @@ func gatherSymMat3(a, b, c, d *Mat3) symMat3W {
 		yy: floatW{a.Cy.Y, b.Cy.Y, c.Cy.Y, d.Cy.Y},
 		yz: floatW{a.Cy.Z, b.Cy.Z, c.Cy.Z, d.Cy.Z},
 		zz: floatW{a.Cz.Z, b.Cz.Z, c.Cz.Z, d.Cz.Z},
-	}
-}
-
-// mul returns m * a. The sum starts at the last term, unlike in MulMV.
-func (m *symMat3W) mul(a vec3W) vec3W {
-	return vec3W{
-		x: m.xx.mul(a.x).add(m.xy.mul(a.y).add(m.xz.mul(a.z))),
-		y: m.xy.mul(a.x).add(m.yy.mul(a.y).add(m.yz.mul(a.z))),
-		z: m.xz.mul(a.x).add(m.yz.mul(a.y).add(m.zz.mul(a.z))),
 	}
 }
 
@@ -214,4 +178,84 @@ func (m *symMat3W) invert() symMat3W {
 		xx: inv.mul(xx), xy: inv.mul(xy), xz: inv.mul(xz),
 		yy: inv.mul(yy), yz: inv.mul(yz), zz: inv.mul(zz),
 	}
+}
+
+// The helpers below read and write through pointers. A vec3W is too large for
+// the registers, so a copy at each call costs more than the arithmetic.
+
+func (r *vec3W) addTo(a *vec3W) {
+	r.x, r.y, r.z = r.x.add(a.x), r.y.add(a.y), r.z.add(a.z)
+}
+
+func (r *vec3W) subFrom(a *vec3W) {
+	r.x, r.y, r.z = r.x.sub(a.x), r.y.sub(a.y), r.z.sub(a.z)
+}
+
+// setScaled sets r to s * a.
+func (r *vec3W) setScaled(a *vec3W, s floatW) {
+	r.x, r.y, r.z = s.mul(a.x), s.mul(a.y), s.mul(a.z)
+}
+
+// addScaled adds s * a to r.
+func (r *vec3W) addScaled(a *vec3W, s floatW) {
+	r.x, r.y, r.z = r.x.add(s.mul(a.x)), r.y.add(s.mul(a.y)), r.z.add(s.mul(a.z))
+}
+
+// subScaled subtracts s * a from r.
+func (r *vec3W) subScaled(a *vec3W, s floatW) {
+	r.x, r.y, r.z = r.x.sub(s.mul(a.x)), r.y.sub(s.mul(a.y)), r.z.sub(s.mul(a.z))
+}
+
+// keep sets the lanes outside the mask to zero.
+func (r *vec3W) keep(mask floatW) {
+	r.x, r.y, r.z = r.x.where(mask), r.y.where(mask), r.z.where(mask)
+}
+
+func dotP(a, b *vec3W) floatW { return a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul(b.z)) }
+
+// setCross sets r to a x b. r can be a or b.
+func (r *vec3W) setCross(a, b *vec3W) {
+	x := a.y.mul(b.z).sub(a.z.mul(b.y))
+	y := a.z.mul(b.x).sub(a.x.mul(b.z))
+	z := a.x.mul(b.y).sub(a.y.mul(b.x))
+	r.x, r.y, r.z = x, y, z
+}
+
+// addCross adds a x b to r.
+func (r *vec3W) addCross(a, b *vec3W) {
+	x := a.y.mul(b.z).sub(a.z.mul(b.y))
+	y := a.z.mul(b.x).sub(a.x.mul(b.z))
+	z := a.x.mul(b.y).sub(a.y.mul(b.x))
+	r.x, r.y, r.z = r.x.add(x), r.y.add(y), r.z.add(z)
+}
+
+// setInvRotate sets r to a rotated by the inverse of q. r must not be a.
+func (r *vec3W) setInvRotate(q *quatW, a *vec3W) {
+	var t vec3W
+	t.setCross(&q.v, a)
+	t.addTo(&t)
+	*r = *a
+	r.subScaled(&t, q.s)
+	r.addCross(&q.v, &t)
+}
+
+// setMul sets r to m * a. The sum starts at the last term, unlike in MulMV.
+func (r *vec3W) setMul(m *symMat3W, a *vec3W) {
+	x := m.xx.mul(a.x).add(m.xy.mul(a.y).add(m.xz.mul(a.z)))
+	y := m.xy.mul(a.x).add(m.yy.mul(a.y).add(m.yz.mul(a.z)))
+	z := m.xz.mul(a.x).add(m.yz.mul(a.y).add(m.zz.mul(a.z)))
+	r.x, r.y, r.z = x, y, z
+}
+
+// addMul adds m * a to r, and subMul subtracts it.
+func (r *vec3W) addMul(m *symMat3W, a *vec3W) {
+	var t vec3W
+	t.setMul(m, a)
+	r.addTo(&t)
+}
+
+func (r *vec3W) subMul(m *symMat3W, a *vec3W) {
+	var t vec3W
+	t.setMul(m, a)
+	r.subFrom(&t)
 }
