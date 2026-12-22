@@ -147,14 +147,16 @@ func TestRestoreKeepsTheDebugShapes(t *testing.T) {
 	kept := CreateSphereShape(body, &shapeDef, &Sphere{Radius: 1})
 	w := getWorldFromId(worldId)
 	var table geometryTable
+	changed := CreateSphereShape(body, &shapeDef, &Sphere{Radius: 3})
 	image := w.snapshot(&table)
+	changed.SetSphere(&Sphere{Radius: 4})
 	CreateSphereShape(body, &shapeDef, &Sphere{Radius: 2})
 
 	draw := DefaultDebugDraw()
 	draw.DrawShapes = true
 	worldId.Draw(&draw)
-	if len(live) != 2 {
-		t.Fatalf("got %d debug shapes, want 2", len(live))
+	if len(live) != 3 {
+		t.Fatalf("got %d debug shapes, want 3", len(live))
 	}
 	if err := w.restore(image, &table); err != nil {
 		t.Fatal(err)

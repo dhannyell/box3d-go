@@ -59,7 +59,9 @@ defer player.Close()
 player.SeekFrame(120) // Draw player.WorldId() here.
 ```
 
-The recording does not hold the callbacks of the application.
+For a viewer, the player also goes back in time, lists the bodies and draws the
+queries of each frame. The recording does not hold the callbacks of the
+application.
 
 ## Samples
 
