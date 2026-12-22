@@ -44,6 +44,7 @@ var heldKeys = map[string]samples.Key{
 	"KeyB":       samples.KeyB,
 	"KeyL":       samples.KeyL,
 	"KeyT":       samples.KeyT,
+	"KeyV":       samples.KeyV,
 	"Space":      samples.KeySpace,
 	"KeyQ":       samples.KeyQ,
 	"ShiftLeft":  samples.KeyShift,

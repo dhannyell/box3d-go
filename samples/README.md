@@ -36,10 +36,12 @@ Then open <http://localhost:8080>.
 | Left and right arrows | Previous and next sample |
 | P, O | Pause, one step |
 | R, Home | Restart, go to the first view |
-| W, A, S, D | Drive in "Driving", "Raycast Vehicle" and "Wagon", roll the ball in "Contact", walk in "Village" |
-| Space | Brake in "Raycast Vehicle" and "Wagon", jump in "Village" |
-| Shift, Q | Run, walk slowly in "Village". In the native program, Control works as Q |
+| W, A, S, D | Drive in "Driving", "Raycast Vehicle" and "Wagon", roll the ball in "Contact", walk in "Village", "Geometric Mover" and "Rigid Body" |
+| Space | Brake in "Raycast Vehicle" and "Wagon", jump in the walking samples |
+| Shift | Run in the walking samples |
+| Q | Walk slowly in "Village" and "Geometric Mover". In the native program, Control works too |
 | T | Follow the vehicle or the character, or not |
+| V | Show the casts in "Rigid Body", or not |
 | B | Launch the ball in "Sensor Hits" |
 | L | Push the boxes in the two samples about motion locks |
 | C | Record, stop and replay, go back to the sample |
