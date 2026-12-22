@@ -485,3 +485,23 @@ divergence keeps its number and gains a `Resolved` line.
   no keyframes yet.
 - Test: TestReplayOfEveryCall, TestReplayFindsTheFirstDifference and
   TestDamagedRecording in replay_test.go
+
+### D-031 The keyframes stay in the budget, and a stop is not a frame
+
+- File: replay.go, replay_keyframe.go, replay_view.go and debug_draw.go (upstream
+  `replay.c`)
+- Tier: T2
+- Reason: D-030 left out the keyframes and the data for a viewer. This entry adds
+  them, and it replaces the last sentence of the behaviour of D-030. It also adds
+  `DebugDraw.DrawSphere` and `DebugDraw.DrawCapsule`, which D-026 left out.
+- Behaviour: the keyframes never use more than the budget. The reference can go
+  over it, because it keeps a frame that the longer interval leaves out. When
+  `SubStepFrame` stops before a step, the queries of that frame stay, and a seek
+  to the current frame goes back to its end. The reference drops the queries and
+  keeps the new bodies. A plane of `CollideMover` is a hit with a point in the
+  world. `ValidateReplay` keeps no keyframes. There is no length scale and no
+  getter for the two settings. `SetDebugShapeCallbacks` does not restart the
+  replay, because the port makes a debug shape when it draws it.
+- Test: TestSeekUsesTheKeyframes, TestKeyframesStayInTheBudget,
+  TestSubStepShowsTheNewBodies, TestPlayerShowsTheQueries and TestDrawQueries in
+  replay_test.go

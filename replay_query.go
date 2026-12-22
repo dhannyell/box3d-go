@@ -66,6 +66,7 @@ func (p *Player) queryOverlapAABB() {
 	q := readAnswers[ShapeId, bool](p, overlapSize, &stats)
 	p.worldId.OverlapAABB(aabb, filter, q.answer)
 	q.finish()
+	p.keepQuery(RecordedQuery{Kind: QueryOverlapAABB, Filter: filter, Bounds: aabb, Hits: overlapHits(q.hits)})
 }
 
 func (p *Player) queryOverlapShape() {
@@ -77,6 +78,7 @@ func (p *Player) queryOverlapShape() {
 	q := readAnswers[ShapeId, bool](p, overlapSize, &stats)
 	p.worldId.OverlapShape(origin, &proxy, filter, q.answer)
 	q.finish()
+	p.keepQuery(RecordedQuery{Kind: QueryOverlapShape, Filter: filter, Origin: origin, Proxy: proxy, Hits: overlapHits(q.hits)})
 }
 
 func (p *Player) queryCastRay() {
@@ -88,6 +90,7 @@ func (p *Player) queryCastRay() {
 	q := readAnswers[CastHit, float32](p, castHitSize, &stats)
 	p.worldId.CastRay(origin, translation, filter, q.answer)
 	q.finish()
+	p.keepQuery(RecordedQuery{Kind: QueryCastRay, Filter: filter, Origin: origin, Translation: translation, Hits: q.hits})
 }
 
 func (p *Player) queryCastRayClosest() {
@@ -102,6 +105,11 @@ func (p *Player) queryCastRayClosest() {
 	if got.Hit != want.Hit || got.CastHit != want.CastHit {
 		p.divergeQuery()
 	}
+	var hits []CastHit
+	if want.Hit {
+		hits = []CastHit{want.CastHit}
+	}
+	p.keepQuery(RecordedQuery{Kind: QueryCastRayClosest, Filter: filter, Origin: origin, Translation: translation, Hits: hits})
 }
 
 func (p *Player) queryCastShape() {
@@ -114,6 +122,7 @@ func (p *Player) queryCastShape() {
 	q := readAnswers[CastHit, float32](p, castHitSize, &stats)
 	p.worldId.CastShape(origin, &proxy, translation, filter, q.answer)
 	q.finish()
+	p.keepQuery(RecordedQuery{Kind: QueryCastShape, Filter: filter, Origin: origin, Proxy: proxy, Translation: translation, Hits: q.hits})
 }
 
 func (p *Player) queryCastMover() {
@@ -128,6 +137,7 @@ func (p *Player) queryCastMover() {
 		p.divergeQuery()
 	}
 	q.finish()
+	p.keepQuery(RecordedQuery{Kind: QueryCastMover, Filter: filter, Origin: origin, Mover: mover, Translation: translation, Fraction: want})
 }
 
 type shapePlane struct {
@@ -161,4 +171,15 @@ func (p *Player) queryCollideMover() {
 		return q.answer(shapePlane{shapeId, plane})
 	})
 	q.finish()
+	hits := make([]CastHit, len(q.hits))
+	for i, hit := range q.hits {
+		hits[i] = CastHit{
+			ShapeId:       hit.shapeId,
+			Point:         origin.Add(hit.plane.Point),
+			Normal:        hit.plane.Plane.Normal,
+			TriangleIndex: hit.plane.TriangleIndex,
+			ChildIndex:    hit.plane.ChildIndex,
+		}
+	}
+	p.keepQuery(RecordedQuery{Kind: QueryCollideMover, Filter: filter, Origin: origin, Mover: mover, Hits: hits})
 }

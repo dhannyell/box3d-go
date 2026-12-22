@@ -1,5 +1,7 @@
 package b3
 
+import "slices"
+
 // call repeats the call of one record. A record of a newer version has no case,
 // and the player skips it.
 func (p *Player) call(op recordOp) {
@@ -33,7 +35,7 @@ func (p *Player) call(op recordOp) {
 	case opCreateBody:
 		p.createBody()
 	case opDestroyBody:
-		call1(p, DestroyBody)
+		p.destroyBody()
 	case opBodySetTransform:
 		call3(p, BodyId.SetTransform)
 	case opBodySetLinearVelocity:
@@ -368,9 +370,10 @@ func (p *Player) call(op recordOp) {
 		p.queryCollideMover()
 	case opStateHash:
 		p.replayStateHash()
-	case opQueryTag, opRecordingBounds:
-		// These are for a viewer.
+	case opQueryTag:
+		p.read(&p.queryKey)
 	default:
+		// The player read opRecordingBounds at the start.
 	}
 }
 
@@ -454,6 +457,17 @@ func (p *Player) createBody() {
 	var want BodyId
 	p.read(&p.worldId, &def, &want)
 	mustRepeatId(CreateBody(p.worldId, &def), want)
+	p.bodies = append(p.bodies, want)
+	p.createdBody = true
+}
+
+func (p *Player) destroyBody() {
+	var bodyId BodyId
+	p.read(&bodyId)
+	DestroyBody(bodyId)
+	if i := slices.Index(p.bodies, bodyId); i >= 0 {
+		p.bodies[i] = BodyId{}
+	}
 }
 
 func repeatShape[G any](p *Player, create func(BodyId, *ShapeDef, *G) ShapeId) {

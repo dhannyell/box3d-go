@@ -43,14 +43,16 @@ func (w *world) clearEvents() {
 
 // keepUserShapes gives the user shapes to the restored shapes, and destroys the
 // others. A seek in a replay then keeps the meshes of the renderer. In a replay,
-// the same slot with the same generation is the same shape.
+// the same slot with the same generation is the same shape, but a call can give
+// it another geometry.
 func (w *world) keepUserShapes(oldShapes []shape) {
 	for i := range oldShapes {
 		old := &oldShapes[i]
 		if old.userShape == nil {
 			continue
 		}
-		if i < len(w.shapes) && w.shapes[i].id == i && w.shapes[i].generation == old.generation {
+		if i < len(w.shapes) && w.shapes[i].id == i && w.shapes[i].generation == old.generation &&
+			w.shapes[i].geometry == old.geometry {
 			w.shapes[i].userShape = old.userShape
 		} else {
 			w.destroyUserShape(old)

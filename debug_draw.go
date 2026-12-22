@@ -27,6 +27,11 @@ type DebugDraw struct {
 	// DrawPoint draws a point. The size is in pixels.
 	DrawPoint func(p Pos, size float32, color HexColor)
 
+	// DrawSphere and DrawCapsule show the shapes of recorded queries. An alpha
+	// of one is opaque.
+	DrawSphere  func(p Pos, radius float32, color HexColor, alpha float32)
+	DrawCapsule func(p1, p2 Pos, radius float32, color HexColor, alpha float32)
+
 	DrawAABB func(box AABB, color HexColor)
 
 	// DrawBox draws a box around the origin of the transform. The extents are
@@ -117,6 +122,12 @@ func (d *drawer) fill() {
 	}
 	if d.DrawPoint == nil {
 		d.DrawPoint = func(Pos, float32, HexColor) {}
+	}
+	if d.DrawSphere == nil {
+		d.DrawSphere = func(Pos, float32, HexColor, float32) {}
+	}
+	if d.DrawCapsule == nil {
+		d.DrawCapsule = func(Pos, Pos, float32, HexColor, float32) {}
 	}
 	if d.DrawAABB == nil {
 		d.DrawAABB = func(AABB, HexColor) {}
