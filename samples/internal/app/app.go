@@ -31,6 +31,7 @@ const (
 	KeyNext
 	KeyPanel
 	KeyResetView
+	KeyRecord
 )
 
 // drag is what a movement of the mouse does.
@@ -48,6 +49,10 @@ const (
 // late frame would make the next one later.
 const maxLate = 1.0 / 30
 
+// maxRecordedSteps limits the memory of a recording. It is one minute at the
+// default speed.
+const maxRecordedSteps = 60 * 60
+
 // App is the state of the program.
 type App struct {
 	ctx     *samples.Context
@@ -56,6 +61,12 @@ type App struct {
 	entries []samples.Entry
 	index   int
 	sample  samples.Sample
+
+	// replay is also the sample while it shows a recording. If not, it is nil.
+	replay *samples.Replay
+
+	// problem tells why there is no replay.
+	problem string
 
 	// late is the time that the world still has to simulate, in seconds.
 	late       float64
@@ -98,8 +109,40 @@ func (a *App) show(index int) {
 	a.index = index
 	a.drag = dragNothing
 	a.sample.Destroy()
+	a.replay, a.problem = nil, ""
 	a.sample = a.entries[index].Create(a.ctx)
 	a.ctx.KeepCamera = false
+	a.late = 0
+}
+
+// toggleRecording starts a recording, or ends it and shows it. From a replay, it
+// goes back to the sample.
+func (a *App) toggleRecording() {
+	steps, isRecording := a.sample.RecordedSteps()
+	switch {
+	case a.replay != nil:
+		a.show(a.index)
+	case !isRecording:
+		a.sample.StartRecording()
+		a.ctx.Settings.Paused = false
+	case steps == 0:
+		a.sample.StopRecording()
+	default:
+		a.showReplay(a.sample.StopRecording())
+	}
+}
+
+func (a *App) showReplay(data []byte) {
+	a.drag = dragNothing
+	a.sample.Destroy()
+	replay, err := samples.NewReplay(a.ctx, data)
+	if err != nil {
+		a.sample = a.entries[a.index].Create(a.ctx)
+		a.problem = fmt.Sprintf("no replay: %v", err)
+		return
+	}
+	a.replay, a.sample = replay, replay
+	a.ctx.Settings.Paused = false
 	a.late = 0
 }
 
@@ -114,13 +157,6 @@ func (a *App) Open(slug string) {
 	}
 }
 
-// resetView starts the sample again with its first camera.
-func (a *App) resetView() {
-	index := a.index
-	a.index = -1
-	a.show(index)
-}
-
 // Frame simulates the time since the last frame and returns what to show.
 func (a *App) Frame(seconds float64) *draw.Frame {
 	a.frame.Reset()
@@ -131,7 +167,15 @@ func (a *App) Frame(seconds float64) *draw.Frame {
 
 	entry := a.entries[a.index]
 	a.ctx.Print(fmt.Sprintf("%s: %s", entry.Category, entry.Name))
+	if a.problem != "" {
+		a.ctx.Print(a.problem)
+	}
 	a.simulate(seconds)
+	if steps, isRecording := a.sample.RecordedSteps(); steps >= maxRecordedSteps {
+		a.toggleRecording()
+	} else if isRecording {
+		a.ctx.Print(fmt.Sprintf("recording: %d steps", steps))
+	}
 	a.sample.Render()
 	a.panel.show()
 	return a.frame
@@ -149,6 +193,9 @@ func (a *App) simulate(seconds float64) {
 		return
 	}
 	step := 1 / float64(settings.Hertz)
+	if a.replay != nil {
+		step = float64(a.replay.TimeStep())
+	}
 	a.late = min(a.late+seconds, max(maxLate, step))
 	// The margin hides the noise of the clock of the screen.
 	for a.late > 0.9*step {
@@ -216,7 +263,11 @@ func (a *App) KeyDown(key Key) {
 	case KeyStep:
 		a.ctx.Settings.Paused, a.singleStep = true, true
 	case KeyRestart:
-		a.show(a.index)
+		if a.replay != nil {
+			a.replay.Restart()
+		} else {
+			a.show(a.index)
+		}
 	case KeyPrevious:
 		a.show((a.index + len(a.entries) - 1) % len(a.entries))
 	case KeyNext:
@@ -224,6 +275,8 @@ func (a *App) KeyDown(key Key) {
 	case KeyPanel:
 		a.panel.visible = !a.panel.visible
 	case KeyResetView:
-		a.resetView()
+		a.ctx.Camera.SetView(a.ctx.Home)
+	case KeyRecord:
+		a.toggleRecording()
 	}
 }

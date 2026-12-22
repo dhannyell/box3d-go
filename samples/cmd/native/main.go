@@ -34,6 +34,7 @@ var keys = map[glfw.Key]app.Key{
 	glfw.KeyP:     app.KeyPause,
 	glfw.KeyO:     app.KeyStep,
 	glfw.KeyR:     app.KeyRestart,
+	glfw.KeyC:     app.KeyRecord,
 	glfw.KeyLeft:  app.KeyPrevious,
 	glfw.KeyRight: app.KeyNext,
 	glfw.KeyHome:  app.KeyResetView,
