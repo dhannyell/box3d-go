@@ -37,12 +37,13 @@ var keys = map[string]app.Key{
 
 // heldKeys are the keys that a sample reads, by their place on the keyboard.
 var heldKeys = map[string]samples.Key{
-	"KeyW": samples.KeyW,
-	"KeyA": samples.KeyA,
-	"KeyS": samples.KeyS,
-	"KeyD": samples.KeyD,
-	"KeyL": samples.KeyL,
-	"KeyT": samples.KeyT,
+	"KeyW":  samples.KeyW,
+	"KeyA":  samples.KeyA,
+	"KeyS":  samples.KeyS,
+	"KeyD":  samples.KeyD,
+	"KeyL":  samples.KeyL,
+	"KeyT":  samples.KeyT,
+	"Space": samples.KeySpace,
 }
 
 func run() error {

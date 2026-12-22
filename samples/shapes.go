@@ -326,14 +326,7 @@ func newBuoyancy(ctx *Context) Sample {
 		level:  3, density: 2, wake: true,
 	}
 
-	const thick, halfHeight, outer = 0.25, 0.5 * poolHeight, poolHalfWidth + 0.25
-	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
-	pool := b3.CreateBody(s.World, &bodyDef)
-	s.Context.Ground = b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(outer, thick, outer, b3.Vec3{Y: -thick}))
-	for _, side := range []float32{-outer, outer} {
-		b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(thick, halfHeight, outer, b3.Vec3{X: side, Y: halfHeight}))
-		b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(outer, halfHeight, thick, b3.Vec3{Y: halfHeight, Z: side}))
-	}
+	s.addPool(poolHalfWidth, poolHeight)
 
 	var err error
 	if s.cylinder, err = b3.CreateCylinder(1, 0.5, -0.5, 16); err != nil {
@@ -417,6 +410,19 @@ func (s *buoyancy) Step() {
 func (s *buoyancy) Render() {
 	s.Base.Render()
 	s.drawWater(poolHalfWidth, s.level)
+}
+
+// addPool makes a floor with its top at y = 0 and four walls.
+func (b *Base) addPool(halfWidth, height float32) {
+	const thick = 0.25
+	outer, halfHeight := halfWidth+thick, 0.5*height
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	pool := b3.CreateBody(b.World, &bodyDef)
+	b.Context.Ground = b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(outer, thick, outer, b3.Vec3{Y: -thick}))
+	for _, side := range []float32{-outer, outer} {
+		b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(thick, halfHeight, outer, b3.Vec3{X: side, Y: halfHeight}))
+		b3.CreateHullShape(pool, &shapeDef, b3.MakeOffsetBoxHull(outer, halfHeight, thick, b3.Vec3{Y: halfHeight, Z: side}))
+	}
 }
 
 // drawWater marks the surface of the water with a grid.

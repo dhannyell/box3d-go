@@ -36,8 +36,9 @@ Then open <http://localhost:8080>.
 | Left and right arrows | Previous and next sample |
 | P, O | Pause, one step |
 | R, Home | Restart, go to the first view |
-| W, A, S, D | Drive the car in "Driving" |
-| T | Follow the car or not |
+| W, A, S, D | Drive in "Driving", "Raycast Vehicle" and "Wagon" |
+| Space | Brake in "Raycast Vehicle" and "Wagon" |
+| T | Follow the vehicle or not |
 | L | Push the boxes in the two samples about motion locks |
 | C | Record, stop and replay, go back to the sample |
 | Tab | Hide the panel |
