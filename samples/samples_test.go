@@ -313,3 +313,41 @@ func TestKeyLaunchesTheBall(t *testing.T) {
 		t.Errorf("got %d begin events and %d end events, want 3 or more of each", s.begins, s.ends)
 	}
 }
+
+// The keys move the character of the village, and it stays on the ground.
+func TestKeysMoveTheCharacter(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	scene := newVillage(ctx).(*village)
+	defer scene.Destroy()
+	run := func(steps int) {
+		for range steps {
+			scene.Step()
+		}
+	}
+	walk := func(keys ...Key) float32 {
+		ctx.ReleaseKeys()
+		for _, key := range keys {
+			ctx.SetKey(key, true)
+		}
+		run(30)
+		velocity := scene.mover.velocity
+		velocity.Y = 0
+		return velocity.Len()
+	}
+	run(180)
+	if !scene.mover.onGround {
+		t.Fatalf("the character is in the air at %v", scene.mover.position)
+	}
+	// It runs back, because a house stands in front of it.
+	slow, normal, fast := walk(KeyW, KeyQ), walk(KeyW), walk(KeyS, KeyShift)
+	if slow < 0.5 || normal < 2*slow || fast < 1.2*normal {
+		t.Errorf("got the speeds %v, %v and %v", slow, normal, fast)
+	}
+	walk()
+	before := scene.mover.position.Y
+	ctx.SetKey(KeySpace, true)
+	run(10)
+	if after := scene.mover.position.Y; after < before+0.3 {
+		t.Errorf("a jump goes from %v to %v", before, after)
+	}
+}

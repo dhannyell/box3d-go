@@ -44,14 +44,21 @@ var keys = map[glfw.Key]app.Key{
 
 // heldKeys are the keys that a sample reads.
 var heldKeys = map[glfw.Key]samples.Key{
-	glfw.KeyW:     samples.KeyW,
-	glfw.KeyA:     samples.KeyA,
-	glfw.KeyS:     samples.KeyS,
-	glfw.KeyD:     samples.KeyD,
-	glfw.KeyB:     samples.KeyB,
-	glfw.KeyL:     samples.KeyL,
-	glfw.KeyT:     samples.KeyT,
-	glfw.KeySpace: samples.KeySpace,
+	glfw.KeyW:          samples.KeyW,
+	glfw.KeyA:          samples.KeyA,
+	glfw.KeyS:          samples.KeyS,
+	glfw.KeyD:          samples.KeyD,
+	glfw.KeyB:          samples.KeyB,
+	glfw.KeyL:          samples.KeyL,
+	glfw.KeyT:          samples.KeyT,
+	glfw.KeySpace:      samples.KeySpace,
+	glfw.KeyQ:          samples.KeyQ,
+	glfw.KeyLeftShift:  samples.KeyShift,
+	glfw.KeyRightShift: samples.KeyShift,
+
+	// A browser closes the page with Control and W, so Q does the same there.
+	glfw.KeyLeftControl:  samples.KeyQ,
+	glfw.KeyRightControl: samples.KeyQ,
 }
 
 func run(width, height int) error {
