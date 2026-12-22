@@ -265,6 +265,13 @@ func (b *Base) DrawPoint(p b3.Pos, color b3.HexColor) {
 	}
 }
 
+// DrawText writes a text at a place in the world. Call it from Render.
+func (b *Base) DrawText(p b3.Pos, text string, color b3.HexColor) {
+	if b.Context.Draw.DrawString != nil {
+		b.Context.Draw.DrawString(p, text, color)
+	}
+}
+
 // AddGround makes a flat ground around the origin, with its top at zero.
 func (b *Base) AddGround(extent float32) b3.BodyId {
 	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()

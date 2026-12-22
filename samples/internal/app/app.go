@@ -176,6 +176,7 @@ func (a *App) Frame(seconds float64) *draw.Frame {
 	} else if isRecording {
 		a.ctx.Print(fmt.Sprintf("recording: %d steps", steps))
 	}
+	draw.Follow(a.ctx)
 	a.sample.Render()
 	a.panel.show()
 	return a.frame

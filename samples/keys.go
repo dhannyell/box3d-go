@@ -10,6 +10,7 @@ const (
 	KeyA
 	KeyS
 	KeyD
+	KeyB
 	KeyL
 	KeyT
 	KeySpace
