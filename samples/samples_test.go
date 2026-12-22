@@ -351,3 +351,38 @@ func TestKeysMoveTheCharacter(t *testing.T) {
 		t.Errorf("a jump goes from %v to %v", before, after)
 	}
 }
+
+func TestRigidCharacterStepsUp(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	scene := newRigidCharacter(ctx).(*rigidCourse)
+	defer scene.Destroy()
+	run := func(steps int) {
+		for range steps {
+			scene.Step()
+		}
+	}
+	run(120)
+	if !scene.character.onGround {
+		t.Fatalf("the character is in the air at %v", scene.character.feetPosition())
+	}
+	before := scene.character.feetPosition().Y
+	ctx.SetKey(KeySpace, true)
+	run(10)
+	ctx.ReleaseKeys()
+	if after := scene.character.feetPosition().Y; after < before+0.3 {
+		t.Errorf("a jump goes from %v to %v", before, after)
+	}
+	run(120)
+
+	// The stairs are in front of the start, in the direction -Z.
+	highest := float32(0)
+	for range 120 {
+		scene.character.beforeStep(1/ctx.Settings.Hertz, b3.Vec3{Z: -rigidWalkSpeed})
+		scene.Base.Step()
+		scene.character.afterStep()
+		highest = max(highest, scene.character.feetPosition().Y)
+	}
+	if highest < 1.8 {
+		t.Errorf("the character climbs the stairs to %v", highest)
+	}
+}

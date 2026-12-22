@@ -1,5 +1,7 @@
 package samples
 
+import b3 "github.com/dhannyell/box3d-go"
+
 // Key is a key that a sample can read while the user holds it. The place on the
 // keyboard counts, not the letter, so W, A, S and D are always together.
 type Key int
@@ -14,6 +16,7 @@ const (
 	KeyL
 	KeyQ
 	KeyT
+	KeyV
 	KeySpace
 	KeyShift
 	keyCount
@@ -44,6 +47,16 @@ func (c *Context) endKeyPresses() {
 	for i := range c.keys {
 		c.keys[i].pressed = false
 	}
+}
+
+// walkDirection returns the direction of W, A, S and D on the floor, relative
+// to the camera. Its length is from 0 to 1.
+func (c *Context) walkDirection() b3.Vec3 {
+	right, _, back := c.Camera.Basis()
+	forward := b3.Vec3{X: -back.X, Z: -back.Z}.Normalize()
+	wish := forward.Mul(c.keyAxis(KeyS, KeyW)).Add(right.Mul(c.keyAxis(KeyA, KeyD)))
+	length, direction := b3.GetLengthAndNormalize(wish)
+	return direction.Mul(min(length, 1))
 }
 
 // keyAxis turns two keys into a value from -1 to 1.
