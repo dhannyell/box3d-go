@@ -13,6 +13,7 @@ import (
 	"github.com/dhannyell/webgpu/wgpuglfw"
 	"github.com/go-gl/glfw/v3.4/glfw"
 
+	"github.com/dhannyell/box3d-go/samples"
 	"github.com/dhannyell/box3d-go/samples/internal/app"
 	"github.com/dhannyell/box3d-go/samples/internal/draw"
 	"github.com/dhannyell/box3d-go/samples/internal/render"
@@ -39,6 +40,16 @@ var keys = map[glfw.Key]app.Key{
 	glfw.KeyRight: app.KeyNext,
 	glfw.KeyHome:  app.KeyResetView,
 	glfw.KeyTab:   app.KeyPanel,
+}
+
+// heldKeys are the keys that a sample reads.
+var heldKeys = map[glfw.Key]samples.Key{
+	glfw.KeyW: samples.KeyW,
+	glfw.KeyA: samples.KeyA,
+	glfw.KeyS: samples.KeyS,
+	glfw.KeyD: samples.KeyD,
+	glfw.KeyL: samples.KeyL,
+	glfw.KeyT: samples.KeyT,
 }
 
 func run(width, height int) error {
@@ -158,6 +169,10 @@ func connect(window *glfw.Window, a *app.App, scale float32) {
 	})
 	window.SetScrollCallback(func(_ *glfw.Window, _, y float64) { a.Wheel(float32(y)) })
 	window.SetKeyCallback(func(w *glfw.Window, key glfw.Key, _ int, action glfw.Action, _ glfw.ModifierKey) {
+		if held, ok := heldKeys[key]; ok {
+			a.HoldKey(held, action != glfw.Release)
+			return
+		}
 		if action != glfw.Press {
 			return
 		}
@@ -165,6 +180,11 @@ func connect(window *glfw.Window, a *app.App, scale float32) {
 			w.SetShouldClose(true)
 		} else if k, ok := keys[key]; ok {
 			a.KeyDown(k)
+		}
+	})
+	window.SetFocusCallback(func(_ *glfw.Window, focused bool) {
+		if !focused {
+			a.ReleaseKeys()
 		}
 	})
 }

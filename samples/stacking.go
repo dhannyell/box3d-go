@@ -8,10 +8,19 @@ import (
 
 func init() {
 	register("Stacking", "Arch", newArch)
+	register("Stacking", "Box Stack", newBoxStack)
+	register("Stacking", "Capsule Stack", newCapsuleStack)
 	register("Stacking", "Card House", newCardHouse)
+	register("Stacking", "Cylinder", newCylinder)
+	register("Stacking", "Cylinder Stack", newCylinderStack)
 	register("Stacking", "Dominoes", newDominoes)
+	register("Stacking", "Double Domino", newDoubleDomino)
+	register("Stacking", "Edge Crossing", newEdgeCrossing)
 	register("Stacking", "Jenga", newJenga)
 	register("Stacking", "Pyramid", newPyramid)
+	register("Stacking", "Single Box", newSingleBox)
+	register("Stacking", "Sphere Stack", newSphereStack)
+	register("Stacking", "Wedge", newWedge)
 }
 
 type cardHouse struct{ Base }
@@ -217,6 +226,228 @@ func newPyramid(ctx *Context) Sample {
 			body := b3.CreateBody(s.World, &bodyDef)
 			b3.CreateHullShape(body, &shapeDef, box)
 			s.LockToPlane(body)
+		}
+	}
+	return s
+}
+
+type sphereStack struct{ Base }
+
+// newSphereStack drops a column of spheres. Rolling resistance lets it stand
+// for a while.
+func newSphereStack(ctx *Context) Sample {
+	s := &sphereStack{NewBase(ctx, View{Pitch: 15, Radius: 50, Pivot: b3.Vec3{Y: 10}})}
+	s.AddGround(15)
+
+	const count, radius = 30, 0.5
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	shapeDef.BaseMaterial.RollingResistance = 0.1
+	bodyDef.Type = b3.DynamicBody
+	for i := range count {
+		bodyDef.Position.Y = (1.5 + 3*float32(i)) * radius
+		b3.CreateSphereShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, &b3.Sphere{Radius: radius})
+	}
+	return s
+}
+
+type capsuleStack struct{ Base }
+
+// newCapsuleStack piles capsules that cannot turn or leave their plane.
+func newCapsuleStack(ctx *Context) Sample {
+	s := &capsuleStack{NewBase(ctx, View{Pitch: 15, Radius: 50, Pivot: b3.Vec3{Y: 10}})}
+	s.AddGround(40)
+
+	const count, halfLength, radius = 20, 1, 0.5
+	capsule := b3.Capsule{Center1: b3.Vec3{X: -halfLength}, Center2: b3.Vec3{X: halfLength}, Radius: radius}
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	bodyDef.Type, bodyDef.FixedRotation = b3.DynamicBody, true
+	for i := range count {
+		bodyDef.Position.Y = (1.5 + 2*float32(i)) * radius
+		body := b3.CreateBody(s.World, &bodyDef)
+		b3.CreateCapsuleShape(body, &shapeDef, &capsule)
+		s.LockToPlane(body)
+	}
+	return s
+}
+
+type singleBox struct {
+	Base
+	box b3.BodyId
+}
+
+// newSingleBox is the smallest scene: one box on the ground.
+func newSingleBox(ctx *Context) Sample {
+	s := &singleBox{Base: NewBase(ctx, View{Pitch: 25, Radius: 10})}
+	s.AddGround(20)
+
+	const half = 0.5
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = half
+	s.box = b3.CreateBody(s.World, &bodyDef)
+	b3.CreateHullShape(s.box, &shapeDef, b3.MakeCubeHull(half))
+	return s
+}
+
+func (s *singleBox) Render() {
+	s.Base.Render()
+	p := s.box.GetPosition()
+	s.Print("Position: %.2f, %.2f, %.2f", p.X, p.Y, p.Z)
+}
+
+// mustCylinder makes a cylinder from sizes that the sample knows to be good.
+// Its base is at yOffset.
+func mustCylinder(height, radius, yOffset float32, sides int) *b3.HullData {
+	hull, err := b3.CreateCylinder(height, radius, yOffset, sides)
+	if err != nil {
+		panic(err)
+	}
+	return hull
+}
+
+type cylinder struct{ Base }
+
+// newCylinder drops a cylinder. It is a hull with flat sides.
+func newCylinder(ctx *Context) Sample {
+	s := &cylinder{NewBase(ctx, View{Pitch: 15, Radius: 10})}
+	s.AddGround(10)
+
+	const height, radius, sides = 1, 0.25, 12
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	shapeDef.BaseMaterial.RollingResistance = 0.05
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 2
+	b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, mustCylinder(height, radius, 0, sides))
+	return s
+}
+
+type cylinderStack struct{ Base }
+
+// newCylinderStack makes each cylinder from one hull with its own scale. A
+// negative scale mirrors the hull.
+func newCylinderStack(ctx *Context) Sample {
+	s := &cylinderStack{NewBase(ctx, View{Pitch: 15, Radius: 15, Pivot: b3.Vec3{Y: 5}})}
+	s.AddGround(10)
+
+	const count, height, radius, sides = 10, 1, 0.5, 15
+	hull := mustCylinder(height, radius, 0, sides)
+	scales := []b3.Vec3{
+		{X: 1, Y: 1, Z: 1},
+		{X: -0.75, Y: 1, Z: 1},
+		{X: 1.2, Y: 1, Z: -0.9},
+		{X: 0.9, Y: 0.9, Z: 0.9},
+	}
+	noOffset := b3.Transform{Q: b3.QuatIdentity()}
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	for i := range count {
+		bodyDef.Position.Y = 1.1 * height * float32(i)
+		body := b3.CreateBody(s.World, &bodyDef)
+		if _, err := b3.CreateTransformedHullShape(body, &shapeDef, hull, noOffset, scales[i%len(scales)]); err != nil {
+			panic(err)
+		}
+	}
+	return s
+}
+
+type boxStack struct{ Base }
+
+// newBoxStack drops 40 boxes on each other in one column.
+func newBoxStack(ctx *Context) Sample {
+	s := &boxStack{NewBase(ctx, View{Yaw: 40, Pitch: 15, Radius: 50, Pivot: b3.Vec3{Y: 20}})}
+	s.AddGround(40)
+
+	const count, half = 40, 0.5
+	box := b3.MakeCubeHull(half)
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	shapeDef.BaseMaterial.RollingResistance = 0.1
+	bodyDef.Type = b3.DynamicBody
+	for i := range count {
+		bodyDef.Position.Y = (1.5 + 2.5*float32(i)) * half
+		b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, box)
+	}
+	return s
+}
+
+type wedge struct{ Base }
+
+// newWedge drops a thin hull on its sharp edge.
+func newWedge(ctx *Context) Sample {
+	s := &wedge{NewBase(ctx, View{Yaw: 75, Pitch: 10, Radius: 10})}
+	s.AddGround(20)
+
+	hull := mustHull([]b3.Vec3{
+		{X: -1, Y: 1, Z: -0.1}, {X: 1, Y: 1, Z: -0.1},
+		{X: -1, Y: 1, Z: 0.1}, {X: 1, Y: 1, Z: 0.1},
+		{X: -0.5, Y: 0.5}, {X: 0.5, Y: 0.5},
+	})
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	bodyDef.Position.Y = 1
+	b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, hull)
+	return s
+}
+
+type doubleDomino struct{ Base }
+
+// newDoubleDomino pushes the first of 15 thick dominoes in a row.
+func newDoubleDomino(ctx *Context) Sample {
+	s := &doubleDomino{NewBase(ctx, View{Pitch: 15, Radius: 15, Pivot: b3.Vec3{Y: 0.5, Z: 1}})}
+	s.AddGround(20)
+
+	const count, halfHeight, spacing = 15, 0.5, 1.01
+	domino := b3.MakeBoxHull(0.125, halfHeight, 0.25)
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	shapeDef.BaseMaterial.Friction = 0.6
+	shapeDef.Density = 4
+	bodyDef.Type = b3.DynamicBody
+	for i := range count {
+		bodyDef.Position = b3.Vec3{X: spacing*float32(i) - count/2.0, Y: halfHeight}
+		body := b3.CreateBody(s.World, &bodyDef)
+		b3.CreateHullShape(body, &shapeDef, domino)
+		if i == 0 {
+			top := bodyDef.Position.Add(b3.Vec3{Y: halfHeight})
+			body.ApplyLinearImpulse(b3.Vec3{X: 0.2}, top, true)
+		}
+	}
+	return s
+}
+
+type edgeCrossing struct{ Base }
+
+// newEdgeCrossing drops thin boxes across other thin boxes. Many of the
+// contacts are between two edges.
+func newEdgeCrossing(ctx *Context) Sample {
+	s := &edgeCrossing{NewBase(ctx, View{Pitch: 25, Radius: 10})}
+	s.AddGround(40)
+
+	const (
+		halfLength, thin, wide = 0.2, 0.02, 0.04
+		pairCount              = 21
+		turnStep               = math.Pi / 10
+	)
+	flat, upright := b3.MakeBoxHull(halfLength, thin, wide), b3.MakeBoxHull(halfLength, wide, thin)
+	rows := []struct {
+		z, halfHeight float32
+		lower, upper  *b3.HullData
+	}{
+		{-2, thin, flat, flat},
+		{0, wide, upright, upright},
+		{2, thin, flat, upright},
+	}
+	axis := b3.Vec3{X: 0.1, Y: 0.9}.Normalize()
+	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
+	bodyDef.Type = b3.DynamicBody
+	for _, row := range rows {
+		for i := range pairCount {
+			step := float32(i - pairCount/2)
+			bodyDef.Position = b3.Vec3{X: step, Y: row.halfHeight, Z: row.z}
+			bodyDef.Rotation = b3.QuatIdentity()
+			b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, row.lower)
+
+			bodyDef.Position.Y = 20 * row.halfHeight
+			bodyDef.Rotation = b3.MakeQuatFromAxisAngle(axis, step*turnStep)
+			b3.CreateHullShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, row.upper)
 		}
 	}
 	return s

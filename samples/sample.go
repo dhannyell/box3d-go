@@ -68,6 +68,8 @@ type Context struct {
 
 	// KeepCamera is true while a sample starts again.
 	KeepCamera bool
+
+	keys [keyCount]keyState
 }
 
 // Controls is the part of the panel that belongs to the sample. Each function
@@ -162,6 +164,7 @@ func NewBase(ctx *Context, view View) Base {
 		ctx.Camera.SetView(view)
 	}
 	ctx.Ground = b3.ShapeId{}
+	ctx.endKeyPresses()
 	def := b3.DefaultWorldDef()
 	def.CreateDebugShape = ctx.CreateDebugShape
 	def.DestroyDebugShape = ctx.DestroyDebugShape
@@ -188,6 +191,7 @@ func (b *Base) Step() {
 	}
 	b.World.Step(timeStep, s.SubStepCount)
 	b.StepCount++
+	b.Context.endKeyPresses()
 }
 
 // Render draws the world with the options of the panel.

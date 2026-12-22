@@ -255,6 +255,12 @@ func (a *App) Wheel(notches float32) {
 	a.ctx.Camera.Zoom(1 - min(max(0.1*notches, -0.5), 0.5))
 }
 
+// HoldKey tells the sample that one of its keys goes down or up.
+func (a *App) HoldKey(key samples.Key, down bool) { a.ctx.SetKey(key, down) }
+
+// ReleaseKeys lets all keys of the sample go. Call it when the focus goes away.
+func (a *App) ReleaseKeys() { a.ctx.ReleaseKeys() }
+
 // KeyDown runs the function of a key.
 func (a *App) KeyDown(key Key) {
 	switch key {

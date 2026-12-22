@@ -10,8 +10,6 @@ import (
 func init() {
 	register("Bodies", "Weeble", newWeeble)
 	register("Continuous", "Thin Wall", newThinWall)
-	register("Joints", "Ball and Chain", newBallAndChain)
-	register("Joints", "Bridge", newBridge)
 	register("Mesh", "Height Field", newHeightField)
 	register("Shapes", "Buoyancy", newBuoyancy)
 	register("Shapes", "Conveyor Belt", newConveyorBelt)
@@ -87,100 +85,6 @@ func (s *thinWall) shoot() {
 func (s *thinWall) Panel(c Controls) {
 	if c.Button("Shoot again") {
 		s.shoot()
-	}
-}
-
-type ballAndChain struct{ Base }
-
-// newBallAndChain hangs a heavy ball on a chain of capsules.
-func newBallAndChain(ctx *Context) Sample {
-	s := &ballAndChain{NewBase(ctx, View{Pitch: 15, Radius: 50, Pivot: b3.Vec3{Y: -15}})}
-
-	const linkCount, half, ballRadius = 32, 0.5, 2
-	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
-	parent := b3.CreateBody(s.World, &bodyDef)
-	bodyDef.Type = b3.DynamicBody
-
-	// A weak motor without speed works as friction in the joint.
-	def := b3.DefaultSphericalJointDef()
-	def.EnableMotor, def.MaxMotorTorque = true, 10
-	def.LocalFrameB.P = b3.Vec3{X: -half}
-	link := b3.Capsule{Center1: b3.Vec3{X: -half}, Center2: b3.Vec3{X: half}, Radius: 0.125}
-	for i := range linkCount {
-		bodyDef.Position = b3.Vec3{X: float32(1+2*i) * half}
-		body := b3.CreateBody(s.World, &bodyDef)
-		b3.CreateCapsuleShape(body, &shapeDef, &link)
-		def.BodyIdA, def.BodyIdB = parent, body
-		b3.CreateSphericalJoint(s.World, &def)
-		def.LocalFrameA.P = b3.Vec3{X: half}
-		parent = body
-	}
-
-	bodyDef.Position = b3.Vec3{X: 2*linkCount*half + ballRadius}
-	ball := b3.CreateBody(s.World, &bodyDef)
-	b3.CreateSphereShape(ball, &shapeDef, &b3.Sphere{Radius: ballRadius})
-	def.BodyIdA, def.BodyIdB = parent, ball
-	def.LocalFrameB.P = b3.Vec3{X: -ballRadius}
-	b3.CreateSphericalJoint(s.World, &def)
-	return s
-}
-
-type bridge struct {
-	Base
-	planks       []b3.BodyId
-	gravityScale float32
-}
-
-// newBridge joins each plank to the next one at two corners.
-func newBridge(ctx *Context) Sample {
-	s := &bridge{
-		Base:         NewBase(ctx, View{Pitch: 20, Radius: 35, Pivot: b3.Vec3{Y: 10}}),
-		gravityScale: 1,
-	}
-	s.AddGround(60)
-
-	const plankCount, half, height = 150, 0.125, 20
-	left := float32(-plankCount * half)
-	plank := b3.MakeBoxHull(half, 0.125, 0.5)
-	shapeDef := b3.DefaultShapeDef()
-	shapeDef.Density = 20
-
-	def := b3.DefaultSphericalJointDef()
-	def.ConstraintHertz = 1000
-	def.EnableSpring, def.Hertz, def.DampingRatio = true, 2, 1
-	join := func(a, b b3.BodyId, x float32) {
-		def.BodyIdA, def.BodyIdB = a, b
-		for _, z := range []float32{-0.5, 0.5} {
-			pivot := b3.Vec3{X: x, Y: height, Z: z}
-			def.LocalFrameA.P, def.LocalFrameB.P = a.GetLocalPoint(pivot), b.GetLocalPoint(pivot)
-			b3.CreateSphericalJoint(s.World, &def)
-		}
-	}
-
-	bodyDef := b3.DefaultBodyDef()
-	ground := b3.CreateBody(s.World, &bodyDef)
-	bodyDef.Type = b3.DynamicBody
-	bodyDef.LinearDamping, bodyDef.AngularDamping = 0.1, 0.1
-	previous := ground
-	for i := range plankCount {
-		x := left + 2*half*float32(i)
-		bodyDef.Position = b3.Vec3{X: x + half, Y: height}
-		body := b3.CreateBody(s.World, &bodyDef)
-		b3.CreateHullShape(body, &shapeDef, plank)
-		join(previous, body, x)
-		s.planks = append(s.planks, body)
-		previous = body
-	}
-	join(previous, ground, -left)
-	return s
-}
-
-func (s *bridge) Panel(c Controls) {
-	if c.Slider("Gravity", &s.gravityScale, -1, 1) {
-		for _, plank := range s.planks {
-			plank.SetGravityScale(s.gravityScale)
-			plank.SetAwake(true)
-		}
 	}
 }
 
