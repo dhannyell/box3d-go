@@ -239,6 +239,32 @@ func (b *Base) Print(format string, args ...any) {
 	}
 }
 
+// DrawLine draws a line over the world. Call it from Render.
+func (b *Base) DrawLine(p1, p2 b3.Pos, color b3.HexColor) {
+	if b.Context.Draw.DrawSegment != nil {
+		b.Context.Draw.DrawSegment(p1, p2, color)
+	}
+}
+
+// DrawArrow draws an arrow over the world. Call it from Render.
+func (b *Base) DrawArrow(start b3.Pos, along b3.Vec3, color b3.HexColor) {
+	const headLength, headWidth = 0.2, 0.1
+	end := start.Add(along)
+	b.DrawLine(start, end, color)
+	side := b3.Perp(along).Normalize().Mul(headWidth * along.Len())
+	back := end.Sub(along.Mul(headLength))
+	b.DrawLine(end, back.Add(side), color)
+	b.DrawLine(end, back.Sub(side), color)
+}
+
+// DrawPoint draws a dot over the world. Call it from Render.
+func (b *Base) DrawPoint(p b3.Pos, color b3.HexColor) {
+	const pixels = 10
+	if b.Context.Draw.DrawPoint != nil {
+		b.Context.Draw.DrawPoint(p, pixels, color)
+	}
+}
+
 // AddGround makes a flat ground around the origin, with its top at zero.
 func (b *Base) AddGround(extent float32) b3.BodyId {
 	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()

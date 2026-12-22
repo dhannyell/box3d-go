@@ -77,8 +77,10 @@ func TestReplayOfEverySample(t *testing.T) {
 				}
 				s.Step()
 			}
-			if got, _ := s.RecordedSteps(); got != steps {
-				t.Errorf("recorded %d steps, want %d", got, steps)
+			// A sample can take more than one world step at a time.
+			frames, _ := s.RecordedSteps()
+			if frames < steps {
+				t.Errorf("recorded %d steps, want at least %d", frames, steps)
 			}
 			data := s.StopRecording()
 			s.Destroy()
@@ -95,7 +97,7 @@ func TestReplayOfEverySample(t *testing.T) {
 				r.Step()
 				r.Render()
 			}
-			if r.player.Frame() != steps || r.player.DivergeFrame() >= 0 || r.player.Err() != nil {
+			if r.player.Frame() != frames || r.player.DivergeFrame() >= 0 || r.player.Err() != nil {
 				t.Errorf("stopped at frame %d, differs at %d, error %v", r.player.Frame(), r.player.DivergeFrame(), r.player.Err())
 			}
 			r.Step()
@@ -103,7 +105,7 @@ func TestReplayOfEverySample(t *testing.T) {
 				t.Errorf("got frame %d after the end, want 0", r.player.Frame())
 			}
 			r.Panel(panelClicker{})
-			if want := steps/2 - 1; r.player.Frame() != want {
+			if want := frames/2 - 1; r.player.Frame() != want {
 				t.Errorf("the panel went to frame %d, want %d", r.player.Frame(), want)
 			}
 		})
