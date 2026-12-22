@@ -4,11 +4,12 @@ package b3
 
 // floatW holds one number for each of four contacts. The named fields let the
 // compiler keep it in registers, which it does not do for an array.
-//
-// A comparison returns a mask, with 1 for true and 0 for false.
 type floatW struct {
 	x, y, z, w float32
 }
+
+// maskW holds true or false for each lane, as 1 or 0.
+type maskW = floatW
 
 func makeW(a, b, c, d float32) floatW { return floatW{a, b, c, d} }
 
@@ -40,17 +41,17 @@ func (a floatW) min(b floatW) floatW { return a.blend(b, b.less(a)) }
 // max returns the larger number of each lane, and a on a tie.
 func (a floatW) max(b floatW) floatW { return a.blend(b, a.less(b)) }
 
-func (a floatW) less(b floatW) floatW {
+func (a floatW) less(b floatW) maskW {
 	return floatW{maskLane(a.x < b.x), maskLane(a.y < b.y), maskLane(a.z < b.z), maskLane(a.w < b.w)}
 }
 
-func (a floatW) greater(b floatW) floatW { return b.less(a) }
+func (a floatW) greater(b floatW) maskW { return b.less(a) }
 
 // and combines two masks.
-func (a floatW) and(b floatW) floatW { return a.mul(b) }
+func (a maskW) and(b maskW) maskW { return a.mul(b) }
 
 // blend returns b where the mask is true, and a elsewhere.
-func (a floatW) blend(b, mask floatW) floatW {
+func (a floatW) blend(b floatW, mask maskW) floatW {
 	if mask.x != 0 {
 		a.x = b.x
 	}
@@ -67,7 +68,7 @@ func (a floatW) blend(b, mask floatW) floatW {
 }
 
 // where returns a where the mask is true, and zero elsewhere.
-func (a floatW) where(mask floatW) floatW { return floatW{}.blend(a, mask) }
+func (a floatW) where(mask maskW) floatW { return floatW{}.blend(a, mask) }
 
 // isZero reports whether every lane is zero.
 func (a floatW) isZero() bool { return a == floatW{} }
@@ -81,7 +82,12 @@ func (a vec3W) lanes() [laneCount]Vec3 {
 	}
 }
 
-// scatter writes the vector of each lane.
+// scatter writes the velocities of each lane.
+func (r *bodyStateW) scatter(a, b, c, d *bodyState) {
+	r.v.scatter(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
+	r.w.scatter(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
+}
+
 func (r *vec3W) scatter(a, b, c, d *Vec3) {
 	a.X, b.X, c.X, d.X = r.x.x, r.x.y, r.x.z, r.x.w
 	a.Y, b.Y, c.Y, d.Y = r.y.x, r.y.y, r.y.z, r.y.w

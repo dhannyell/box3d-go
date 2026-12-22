@@ -2,7 +2,11 @@
 
 package b3
 
-import "simd/archsimd"
+import (
+	"math"
+	"simd/archsimd"
+	"unsafe"
+)
 
 // The vector instructions of this file need AVX2, for the broadcast of a register.
 func init() {
@@ -14,10 +18,13 @@ func init() {
 // floatW holds one number for each of four contacts, in one vector register.
 // Each operation works on each lane alone, so the results are the same bits as
 // the scalar form.
-//
-// A comparison returns a mask, with 1 for true and 0 for false.
 type floatW struct {
 	v archsimd.Float32x4
+}
+
+// maskW holds true or false for each lane.
+type maskW struct {
+	m archsimd.Mask32x4
 }
 
 // makeW builds the vector in registers. An array in memory is slow here: the
@@ -37,8 +44,10 @@ func (a floatW) lanes() [laneCount]float32 {
 	return out
 }
 
-// neg multiplies by -1, so that a zero changes its sign too.
-func (a floatW) neg() floatW { return floatW{a.v.Mul(archsimd.BroadcastFloat32x4(-1))} }
+// neg flips the sign bit, so that a zero changes its sign too.
+func (a floatW) neg() floatW {
+	return floatW{a.v.AsInt32x4().Xor(archsimd.BroadcastInt32x4(math.MinInt32)).AsFloat32x4()}
+}
 
 func (a floatW) add(b floatW) floatW { return floatW{a.v.Add(b.v)} }
 
@@ -54,27 +63,22 @@ func (a floatW) abs() floatW { return a.blend(a.neg(), a.less(floatW{})) }
 
 // min returns the smaller number of each lane, and a on a tie. The vector
 // instruction returns the other number on a tie, so it does not fit.
-func (a floatW) min(b floatW) floatW { return a.blend(b, b.less(a)) }
+func (a floatW) min(b floatW) floatW { return floatW{b.v.Merge(a.v, b.v.Less(a.v))} }
 
 // max returns the larger number of each lane, and a on a tie.
-func (a floatW) max(b floatW) floatW { return a.blend(b, a.less(b)) }
+func (a floatW) max(b floatW) floatW { return floatW{b.v.Merge(a.v, a.v.Less(b.v))} }
 
-func (a floatW) less(b floatW) floatW {
-	return floatW{archsimd.BroadcastFloat32x4(1).Merge(archsimd.Float32x4{}, a.v.Less(b.v))}
-}
+func (a floatW) less(b floatW) maskW { return maskW{a.v.Less(b.v)} }
 
-func (a floatW) greater(b floatW) floatW { return b.less(a) }
+func (a floatW) greater(b floatW) maskW { return maskW{b.v.Less(a.v)} }
 
-// and combines two masks.
-func (a floatW) and(b floatW) floatW { return a.mul(b) }
+func (a maskW) and(b maskW) maskW { return maskW{a.m.And(b.m)} }
 
 // blend returns b where the mask is true, and a elsewhere.
-func (a floatW) blend(b, mask floatW) floatW {
-	return floatW{b.v.Merge(a.v, mask.v.NotEqual(archsimd.Float32x4{}))}
-}
+func (a floatW) blend(b floatW, mask maskW) floatW { return floatW{b.v.Merge(a.v, mask.m)} }
 
 // where returns a where the mask is true, and zero elsewhere.
-func (a floatW) where(mask floatW) floatW { return floatW{}.blend(a, mask) }
+func (a floatW) where(mask maskW) floatW { return floatW{a.v.Merge(archsimd.Float32x4{}, mask.m)} }
 
 // isZero reports whether every lane is zero.
 func (a floatW) isZero() bool { return a.v.Equal(archsimd.Float32x4{}).ToBits() == 0xF }
@@ -89,10 +93,23 @@ func (a vec3W) lanes() [laneCount]Vec3 {
 	}
 }
 
-// scatter writes the vector of each lane.
+// wide returns the vector and the four bytes after it. Each vector of a
+// bodyState has a field of four bytes behind it, so this stays in the struct.
+func wide(a *Vec3) *[laneCount]float32 { return (*[laneCount]float32)(unsafe.Pointer(a)) }
+
+// scatter writes the velocities of each lane, and a zero in the padding.
+func (r *bodyStateW) scatter(a, b, c, d *bodyState) {
+	r.v.scatter(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
+	r.w.scatter(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
+}
+
 func (r *vec3W) scatter(a, b, c, d *Vec3) {
-	x, y, z := r.x.lanes(), r.y.lanes(), r.z.lanes()
-	a.X, b.X, c.X, d.X = x[0], x[1], x[2], x[3]
-	a.Y, b.Y, c.Y, d.Y = y[0], y[1], y[2], y[3]
-	a.Z, b.Z, c.Z, d.Z = z[0], z[1], z[2], z[3]
+	var zero archsimd.Int32x4
+	x, y, z := r.x.v.AsInt32x4(), r.y.v.AsInt32x4(), r.z.v.AsInt32x4()
+	xy, zw := x.InterleaveLo(y).AsInt64x2(), z.InterleaveLo(zero).AsInt64x2()
+	xy.InterleaveLo(zw).AsFloat32x4().Store(wide(a))
+	xy.InterleaveHi(zw).AsFloat32x4().Store(wide(b))
+	xy, zw = x.InterleaveHi(y).AsInt64x2(), z.InterleaveHi(zero).AsInt64x2()
+	xy.InterleaveLo(zw).AsFloat32x4().Store(wide(c))
+	xy.InterleaveHi(zw).AsFloat32x4().Store(wide(d))
 }

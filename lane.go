@@ -61,13 +61,6 @@ func perpW(a vec3W) vec3W {
 	return p.mul(splatW(1).div(lengthSquared.sqrt()).where(lengthSquared.greater(splatW(scalarTiny))))
 }
 
-func (m symMat2W) mul(a vec2W) vec2W {
-	return vec2W{
-		x: m.xx.mul(a.x).add(m.xy.mul(a.y)),
-		y: m.xy.mul(a.x).add(m.yy.mul(a.y)),
-	}
-}
-
 func gatherSymMat3(a, b, c, d *Mat3) symMat3W {
 	return symMat3W{
 		xx: makeW(a.Cx.X, b.Cx.X, c.Cx.X, d.Cx.X),
@@ -130,7 +123,7 @@ func (r *vec3W) subScaled(a *vec3W, s floatW) {
 }
 
 // keep sets the lanes outside the mask to zero.
-func (r *vec3W) keep(mask floatW) {
+func (r *vec3W) keep(mask maskW) {
 	r.x, r.y, r.z = r.x.where(mask), r.y.where(mask), r.z.where(mask)
 }
 
