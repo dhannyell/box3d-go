@@ -1,4 +1,4 @@
-//go:build box3d_simd && goexperiment.simd && amd64
+//go:build box3d_simd && goexperiment.simd && go1.27 && amd64
 
 package b3
 

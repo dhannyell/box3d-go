@@ -23,9 +23,11 @@ jobs:
             runner: ubuntu-latest
             goarch: amd64
             goamd64: v3
-          # The vector form of the contact solver must give the same bits.
+          # The vector form of the contact solver must give the same bits. It
+          # needs a newer Go than the rest of the module.
           - name: amd64-simd
             runner: ubuntu-latest
+            go: 1.27.0
             goarch: amd64
             goexperiment: simd
             tags: box3d_simd
@@ -51,7 +53,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go }}
+          go-version-file: ${{ !matrix.go && 'go.mod' || '' }}
       - name: Configure the Wasm runner
         if: matrix.goos == 'js'
         run: echo "$(go env GOROOT)/lib/wasm" >> "$GITHUB_PATH"
@@ -109,16 +112,26 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
-      - name: Lint the vector form
-        uses: golangci/golangci-lint-action@v8
-        env:
-          GOEXPERIMENT: simd
-        with:
-          version: v2.12.2
-          args: --build-tags=box3d_simd
       - uses: golangci/golangci-lint-action@v8
         env:
           CGO_ENABLED: "0"
         with:
           version: v2.12.2
           working-directory: samples
+
+  # A linter from an older Go cannot read the library of Go 1.27, so this job
+  # builds the linter too.
+  lint-simd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.0
+      - uses: golangci/golangci-lint-action@v8
+        env:
+          GOEXPERIMENT: simd
+        with:
+          version: v2.12.2
+          install-mode: goinstall
+          args: --build-tags=box3d_simd
