@@ -359,7 +359,7 @@ for a stage that has no order yet.
 | `src/height_field.c` | `height_field.go`, `height_field_query.go` | T3 | shapes2 | — | 1836 lines. The grid, the points that stick out and the queries. The contacts are in `mesh_contact.go`. See D-024. |
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. The children, their tree, the queries and the contacts of a child. Depends on every other shape type. See D-025. |
 | `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go`, `recording_ops.go`, `recording_wire.go`, `recording_query.go` | T2 | recording | — | 1932 lines. The records have the bytes of the reference; the file around them is of the port. See D-029. |
-| `src/replay.h`, `src/replay.c` | `replay.go` | T3 | recording | — | 4082 lines. Returns with `recording.go`. |
+| `src/replay.h`, `src/replay.c` | `replay.go`, `replay_ops.go`, `replay_query.go` | T2 | recording | — | 4082 lines. Steps, restarts, seeks and compares the states and the query hits. The keyframes, the view of the recorded queries and the list of bodies are not here yet. See D-030. |
 | `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go`, `snapshot_joints.go`, `snapshot_geometry.go`, `codec.go` | T2 | recording | — | 1426 lines. Writes and reads every solver set, tree and pool. Internal until the recording uses it. See D-028. |
 | `src/verstable.h` | Go map | T2 | — | — | No iteration reaches a result; see finding 4. |
 | `src/rapidhash.h` | `core.go` | T2 | — | — | One consumer. The port keeps the hash it needs and drops the header. |

@@ -1105,7 +1105,7 @@ func recordGoldenScene(world WorldId) {
 	world.CastRayClosest(Vec3{0.25, 8.0, 0.25}, Vec3{0.5, -12.0, 0.25}, filter)
 	world.CastShape(Vec3{0.25, 8.0, 0.25}, &proxy, Vec3{0.5, -12.0, 0.25}, filter, cast)
 	world.CastMover(Vec3{0.25, 8.0, 0.25}, &pill, Vec3{0.5, -12.0, 0.25}, filter, nil)
-	world.CollideMover(Vec3{0.25, 1.0, 0.25}, &pill, filter, planes)
+	world.CollideMover(Vec3{0.25, 0.25, 0.25}, &pill, filter, planes)
 	filter.Name = "ray"
 	world.OverlapAABB(AABB{LowerBound: Vec3{-4, -1, -4}, UpperBound: Vec3{4, 6, 4}}, filter, overlap)
 	world.OverlapShape(Vec3{0.25, 2.0, 0.25}, &proxy, filter, overlap)
@@ -1113,7 +1113,7 @@ func recordGoldenScene(world WorldId) {
 	world.CastRayClosest(Vec3{0.25, 8.0, 0.25}, Vec3{0.5, -12.0, 0.25}, filter)
 	world.CastShape(Vec3{0.25, 8.0, 0.25}, &proxy, Vec3{0.5, -12.0, 0.25}, filter, cast)
 	world.CastMover(Vec3{0.25, 8.0, 0.25}, &pill, Vec3{0.5, -12.0, 0.25}, filter, overlap)
-	world.CollideMover(Vec3{0.25, 2.0, 0.25}, &pill, filter, planes)
+	world.CollideMover(Vec3{0.25, 0.5, 0.25}, &pill, filter, planes)
 	filter.Name = "mover"
 	filter.Id = 42
 	world.OverlapAABB(AABB{LowerBound: Vec3{-4, -1, -4}, UpperBound: Vec3{4, 6, 4}}, filter, overlap)
@@ -1122,7 +1122,7 @@ func recordGoldenScene(world WorldId) {
 	world.CastRayClosest(Vec3{0.25, 8.0, 0.25}, Vec3{0.5, -12.0, 0.25}, filter)
 	world.CastShape(Vec3{0.25, 8.0, 0.25}, &proxy, Vec3{0.5, -12.0, 0.25}, filter, cast)
 	world.CastMover(Vec3{0.25, 8.0, 0.25}, &pill, Vec3{0.5, -12.0, 0.25}, filter, overlap)
-	world.CollideMover(Vec3{0.25, 3.0, 0.25}, &pill, filter, planes)
+	world.CollideMover(Vec3{0.25, 2.5, 0.25}, &pill, filter, planes)
 
 	// The end
 	DestroyShape(capsuleShape, true)
