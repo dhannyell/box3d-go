@@ -12,8 +12,10 @@ const (
 	KeyD
 	KeyB
 	KeyL
+	KeyQ
 	KeyT
 	KeySpace
+	KeyShift
 	keyCount
 )
 
