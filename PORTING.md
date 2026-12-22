@@ -362,7 +362,7 @@ for a stage that has no order yet.
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. The children, their tree, the queries and the contacts of a child. Depends on every other shape type. See D-025. |
 | `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go` | T3 | recording | — | 1932 lines. Its state hash lands early at order 21; the command log waits until the public surface is stable, because it records that surface call by call. |
 | `src/replay.h`, `src/replay.c` | `replay.go` | T3 | recording | — | 4082 lines. Returns with `recording.go`. |
-| `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go` | T3 | recording | — | 1426 lines. Serializes every solver set, tree and pool. Returns when the layout of those structures stops moving. |
+| `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go`, `snapshot_joints.go`, `snapshot_geometry.go`, `codec.go` | T2 | recording | — | 1426 lines. Writes and reads every solver set, tree and pool. Internal until the recording uses it. See D-028. |
 | `src/verstable.h` | Go map | T2 | — | — | No iteration reaches a result; see finding 4. |
 | `src/rapidhash.h` | `core.go` | T2 | — | — | One consumer. The port keeps the hash it needs and drops the header. |
 | `src/qsort.h` | `slices` package | T2 | — | — | Three consumers: `broad_phase.c`, `hull.c` and `sensor.c`. See finding 4. |

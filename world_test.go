@@ -1228,12 +1228,12 @@ func TestStepIsWorkerCountIndependent(t *testing.T) {
 	}
 }
 
-// stepWorkerScene returns the checksums of the scene and the last worker count.
-func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
+// createWorkerScene fills a world with 245 bodies over a mesh, a hull and a
+// compound.
+func createWorkerScene(workerCount int) WorldId {
 	worldDef := DefaultWorldDef()
-	worldDef.WorkerCount = firstCount
+	worldDef.WorkerCount = workerCount
 	worldId := CreateWorld(&worldDef)
-	defer DestroyWorld(worldId)
 
 	groundDef := DefaultBodyDef()
 	groundDef.Position.Y = -4
@@ -1274,6 +1274,13 @@ func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
 			createSensorShape(body, i)
 		}
 	}
+	return worldId
+}
+
+// stepWorkerScene returns the checksums of the scene and the last worker count.
+func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
+	worldId := createWorkerScene(firstCount)
+	defer DestroyWorld(worldId)
 
 	var checksums []uint64
 	var events uint64
