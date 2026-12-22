@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	b3 "github.com/dhannyell/box3d-go"
 )
@@ -101,6 +102,11 @@ type Sample interface {
 type Entry struct {
 	Category, Name string
 	Create         func(ctx *Context) Sample
+}
+
+// Slug is the name of the sample in a link, for example "joints/ball-and-chain".
+func (e Entry) Slug() string {
+	return strings.ReplaceAll(strings.ToLower(e.Category+"/"+e.Name), " ", "-")
 }
 
 var entries []Entry

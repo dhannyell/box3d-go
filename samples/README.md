@@ -3,6 +3,11 @@
 These scenes show what box3d-go can do. They run in a window and in a browser,
 and they are a separate module, so the library itself has no dependency.
 
+[Open them in your browser](https://dhannyell.github.io/box3d-go/). The address
+holds the sample, for example
+[`#joints/bridge`](https://dhannyell.github.io/box3d-go/#joints/bridge), so you
+can share a link to it.
+
 In a window (needs a C compiler):
 
 ```sh

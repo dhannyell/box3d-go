@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/dhannyell/box3d-go/samples"
 	"github.com/dhannyell/box3d-go/samples/internal/draw"
@@ -100,6 +101,17 @@ func (a *App) show(index int) {
 	a.sample = a.entries[index].Create(a.ctx)
 	a.ctx.KeepCamera = false
 	a.late = 0
+}
+
+// Slug returns the name of the current sample in a link.
+func (a *App) Slug() string { return a.entries[a.index].Slug() }
+
+// Open shows the sample with this slug. An unknown slug changes nothing.
+func (a *App) Open(slug string) {
+	index := slices.IndexFunc(a.entries, func(e samples.Entry) bool { return e.Slug() == slug })
+	if index >= 0 && index != a.index {
+		a.show(index)
+	}
 }
 
 // resetView starts the sample again with its first camera.

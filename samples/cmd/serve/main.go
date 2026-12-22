@@ -15,16 +15,20 @@ import (
 func main() {
 	addr := flag.String("addr", "localhost:8080", "address to listen on")
 	dir := flag.String("dir", "web", "folder of the page")
+	buildOnly := flag.Bool("build", false, "build the page and do not serve it")
 	flag.Parse()
 	if err := build(*dir); err != nil {
 		log.Fatal(err)
+	}
+	if *buildOnly {
+		return
 	}
 	log.Printf("open http://%s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, http.FileServer(http.Dir(*dir))))
 }
 
 func build(dir string) error {
-	command := exec.Command("go", "build", "-o", filepath.Join(dir, "app.wasm"), "./cmd/web")
+	command := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", filepath.Join(dir, "app.wasm"), "./cmd/web")
 	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=js", "GOARCH=wasm")
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
