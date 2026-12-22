@@ -48,6 +48,7 @@ var heldKeys = map[glfw.Key]samples.Key{
 	glfw.KeyA:     samples.KeyA,
 	glfw.KeyS:     samples.KeyS,
 	glfw.KeyD:     samples.KeyD,
+	glfw.KeyB:     samples.KeyB,
 	glfw.KeyL:     samples.KeyL,
 	glfw.KeyT:     samples.KeyT,
 	glfw.KeySpace: samples.KeySpace,

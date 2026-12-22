@@ -53,6 +53,29 @@ func TestEverySampleDraws(t *testing.T) {
 	}
 }
 
+// oneButton is a panel where the user clicks one button.
+type oneButton string
+
+func (b oneButton) Button(label string) bool                     { return label == string(b) }
+func (oneButton) Checkbox(string, *bool) bool                    { return false }
+func (oneButton) Slider(_ string, _ *float32, _, _ float32) bool { return false }
+func (oneButton) IntSlider(_ string, _ *int, _, _ int) bool      { return false }
+
+// The view follows a scene that moves far from the origin.
+func TestFarSceneDraws(t *testing.T) {
+	a := newApp(t)
+	a.Open("world/far-stack")
+	a.sample.Panel(oneButton("50 km"))
+	const boxesAndFloor = 7
+	visible := 0
+	for _, batch := range a.Frame(frameSeconds).Batches {
+		visible += len(batch.Instances)
+	}
+	if visible != boxesAndFloor {
+		t.Errorf("the view shows %d shapes, want %d", visible, boxesAndFloor)
+	}
+}
+
 // A link opens each sample, and a wrong link keeps the current one.
 func TestOpen(t *testing.T) {
 	a := newApp(t)

@@ -266,3 +266,50 @@ func TestKeysDriveTheWagon(t *testing.T) {
 		t.Errorf("the horse goes back with a speed of %v", scene.wagon.speed)
 	}
 }
+
+// The player takes the debris that it touches, and a wall takes it off again.
+func TestContactEventsMoveShapes(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	s := newContactEvents(ctx).(*contactEvents)
+	defer s.Destroy()
+	s.torque = 60
+	s.addDebris()
+	s.debris[0].SetTransform(b3.Vec3{Y: 1, Z: -4}, b3.QuatIdentity())
+	s.debris[0].SetLinearVelocity(b3.Vec3{})
+
+	// The camera looks along -Z, so W rolls the player to the debris.
+	ctx.SetKey(KeyW, true)
+	most := 0
+	for range 1500 {
+		s.Step()
+		most = max(most, s.player.GetShapeCount())
+	}
+	if most < 2 {
+		t.Error("the player took no debris")
+	}
+	if z := s.player.GetPosition().Z; z > -70 {
+		t.Errorf("W rolls the player to %v, want the wall", z)
+	}
+	if count := s.player.GetShapeCount(); count >= most {
+		t.Errorf("the player still has %d shapes at the wall", count)
+	}
+}
+
+func TestKeyLaunchesTheBall(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	s := newSensorHits(ctx).(*sensorHits)
+	defer s.Destroy()
+	ball := s.ball
+	ctx.SetKey(KeyB, true)
+	s.Step()
+	if s.ball == ball {
+		t.Error("B launches no ball")
+	}
+	ctx.ReleaseKeys()
+	for range 60 {
+		s.Step()
+	}
+	if s.begins < 3 || s.begins != s.ends {
+		t.Errorf("got %d begin events and %d end events, want 3 or more of each", s.begins, s.ends)
+	}
+}

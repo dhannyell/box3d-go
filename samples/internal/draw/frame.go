@@ -88,6 +88,14 @@ func (f *Frame) Reset() {
 	f.Lines, f.Points, f.Overlay = f.Lines[:0], f.Points[:0], f.Overlay[:0]
 }
 
+// Follow makes a context draw what is near its camera.
+func Follow(ctx *samples.Context) {
+	const reach = 1000
+	extent := b3.Vec3{X: reach, Y: reach, Z: reach}
+	pivot := ctx.Camera.Pivot
+	ctx.Draw.DrawingBounds = b3.AABB{LowerBound: pivot.Sub(extent), UpperBound: pivot.Add(extent)}
+}
+
 // Connect makes a context draw into the frame.
 func (f *Frame) Connect(ctx *samples.Context) {
 	ctx.CreateDebugShape = func(shapeId b3.ShapeId) any { return f.models.solidOf(shapeId) }
@@ -98,10 +106,6 @@ func (f *Frame) Connect(ctx *samples.Context) {
 	}
 
 	ctx.Draw = b3.DefaultDebugDraw()
-	ctx.Draw.DrawingBounds = b3.AABB{
-		LowerBound: b3.Vec3{X: -1000, Y: -1000, Z: -1000},
-		UpperBound: b3.Vec3{X: 1000, Y: 1000, Z: 1000},
-	}
 	ctx.Draw.DrawShape = func(shapeId b3.ShapeId, userShape any, transform b3.WorldTransform, color b3.HexColor) {
 		f.addSolid(userShape.(*solid), transform, color, shapeId == ctx.Ground)
 	}
