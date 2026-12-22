@@ -33,13 +33,12 @@ type symMat3W struct {
 	xx, xy, xz, yy, yz, zz floatW
 }
 
-// gatherVec3 puts one vector in each lane.
-func gatherVec3(a, b, c, d Vec3) vec3W {
-	return vec3W{
-		x: makeW(a.X, b.X, c.X, d.X),
-		y: makeW(a.Y, b.Y, c.Y, d.Y),
-		z: makeW(a.Z, b.Z, c.Z, d.Z),
-	}
+// gather puts one vector in each lane. It stores one axis at a time, because a
+// literal of a vec3W goes through the stack.
+func (r *vec3W) gather(a, b, c, d *Vec3) {
+	r.x = makeW(a.X, b.X, c.X, d.X)
+	r.y = makeW(a.Y, b.Y, c.Y, d.Y)
+	r.z = makeW(a.Z, b.Z, c.Z, d.Z)
 }
 
 func (a vec3W) add(b vec3W) vec3W { return vec3W{a.x.add(b.x), a.y.add(b.y), a.z.add(b.z)} }
@@ -60,13 +59,6 @@ func perpW(a vec3W) vec3W {
 	}
 	lengthSquared := dotW(p, p)
 	return p.mul(splatW(1).div(lengthSquared.sqrt()).where(lengthSquared.greater(splatW(scalarTiny))))
-}
-
-func (m symMat2W) mul(a vec2W) vec2W {
-	return vec2W{
-		x: m.xx.mul(a.x).add(m.xy.mul(a.y)),
-		y: m.xy.mul(a.x).add(m.yy.mul(a.y)),
-	}
 }
 
 func gatherSymMat3(a, b, c, d *Mat3) symMat3W {
@@ -131,7 +123,7 @@ func (r *vec3W) subScaled(a *vec3W, s floatW) {
 }
 
 // keep sets the lanes outside the mask to zero.
-func (r *vec3W) keep(mask floatW) {
+func (r *vec3W) keep(mask maskW) {
 	r.x, r.y, r.z = r.x.where(mask), r.y.where(mask), r.z.where(mask)
 }
 
@@ -153,6 +145,13 @@ func (r *vec3W) addCross(a, b *vec3W) {
 	r.x, r.y, r.z = r.x.add(x), r.y.add(y), r.z.add(z)
 }
 
+// setCrossSum sets r to a x b + c x d + e. r must not be an argument.
+func (r *vec3W) setCrossSum(a, b, c, d, e *vec3W) {
+	r.x = a.y.mul(b.z).sub(a.z.mul(b.y)).add(c.y.mul(d.z).sub(c.z.mul(d.y))).add(e.x)
+	r.y = a.z.mul(b.x).sub(a.x.mul(b.z)).add(c.z.mul(d.x).sub(c.x.mul(d.z))).add(e.y)
+	r.z = a.x.mul(b.y).sub(a.y.mul(b.x)).add(c.x.mul(d.y).sub(c.y.mul(d.x))).add(e.z)
+}
+
 // setInvRotate sets r to a rotated by the inverse of q. r must not be a.
 func (r *vec3W) setInvRotate(q *quatW, a *vec3W) {
 	var t vec3W
@@ -171,15 +170,15 @@ func (r *vec3W) setMul(m *symMat3W, a *vec3W) {
 	r.x, r.y, r.z = x, y, z
 }
 
-// addMul adds m * a to r, and subMul subtracts it.
+// addMul adds m * a to r, and subMul subtracts it. r must not be a.
 func (r *vec3W) addMul(m *symMat3W, a *vec3W) {
-	var t vec3W
-	t.setMul(m, a)
-	r.addTo(&t)
+	r.x = r.x.add(m.xx.mul(a.x).add(m.xy.mul(a.y).add(m.xz.mul(a.z))))
+	r.y = r.y.add(m.xy.mul(a.x).add(m.yy.mul(a.y).add(m.yz.mul(a.z))))
+	r.z = r.z.add(m.xz.mul(a.x).add(m.yz.mul(a.y).add(m.zz.mul(a.z))))
 }
 
 func (r *vec3W) subMul(m *symMat3W, a *vec3W) {
-	var t vec3W
-	t.setMul(m, a)
-	r.subFrom(&t)
+	r.x = r.x.sub(m.xx.mul(a.x).add(m.xy.mul(a.y).add(m.xz.mul(a.z))))
+	r.y = r.y.sub(m.xy.mul(a.x).add(m.yy.mul(a.y).add(m.yz.mul(a.z))))
+	r.z = r.z.sub(m.xz.mul(a.x).add(m.yz.mul(a.y).add(m.zz.mul(a.z))))
 }
