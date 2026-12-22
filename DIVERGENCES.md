@@ -434,3 +434,20 @@ divergence keeps its number and gains a `Resolved` line.
   data race. The race detector rejects a query without them.
 - Behaviour: a query during a step panics, as in D-008.
 - Test: TestInvalidQueriesPanic in query_test.go
+
+### D-028 A snapshot writes each field, not the memory of the structs
+
+- File: snapshot.go, snapshot_joints.go, snapshot_geometry.go and codec.go
+  (upstream `world_snapshot.c` and the geometry registry of `recording.c`)
+- Tier: T2
+- Reason: the reference copies its structs as blocks of bytes, with a hash of
+  their sizes to find another layout. The structs of the port differ, and some
+  hold slices and pointers. One function for each struct writes and reads its
+  fields, without `unsafe`. An integer has a variable length. So one format works
+  on machines with 32 and 64 bits.
+- Behaviour: a restored world takes the same next steps, bit for bit. The port
+  does not read a snapshot of the reference, nor the other way around. Data that
+  is cut gives an error. A wrong byte can pass, so a file needs a checksum. As
+  in the reference, the user data and the events do not come back.
+- Test: TestRestoredWorldTakesTheSameSteps, TestDamagedSnapshot and
+  TestSnapshotHoldsEveryField in snapshot_test.go

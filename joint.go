@@ -88,6 +88,9 @@ type joint struct {
 type jointSolver interface {
 	jointType() JointType
 
+	// code writes or reads every field for a snapshot.
+	code(c *codec)
+
 	// prepare computes the values that hold for a whole step of sub-steps with
 	// the time h. Without warmStarting it clears the impulses.
 	prepare(j *joint, h float32, warmStarting bool)
