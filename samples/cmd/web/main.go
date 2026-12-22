@@ -11,6 +11,7 @@ import (
 
 	"github.com/dhannyell/webgpu/wgpu"
 
+	"github.com/dhannyell/box3d-go/samples"
 	"github.com/dhannyell/box3d-go/samples/internal/app"
 	"github.com/dhannyell/box3d-go/samples/internal/draw"
 	"github.com/dhannyell/box3d-go/samples/internal/render"
@@ -32,6 +33,16 @@ var keys = map[string]app.Key{
 	"ArrowRight": app.KeyNext,
 	"Home":       app.KeyResetView,
 	"Tab":        app.KeyPanel,
+}
+
+// heldKeys are the keys that a sample reads, by their place on the keyboard.
+var heldKeys = map[string]samples.Key{
+	"KeyW": samples.KeyW,
+	"KeyA": samples.KeyA,
+	"KeyS": samples.KeyS,
+	"KeyD": samples.KeyD,
+	"KeyL": samples.KeyL,
+	"KeyT": samples.KeyT,
 }
 
 func run() error {
@@ -170,11 +181,20 @@ func connect(canvas js.Value, a *app.App) {
 		a.Wheel(float32(-event.Get("deltaY").Float() / 100))
 	})
 	on(js.Global(), "keydown", func(event js.Value) {
-		key, ok := keys[event.Get("key").String()]
-		if !ok || event.Get("repeat").Bool() || event.Get("ctrlKey").Bool() || event.Get("metaKey").Bool() {
+		if event.Get("repeat").Bool() || event.Get("ctrlKey").Bool() || event.Get("metaKey").Bool() {
 			return
 		}
-		event.Call("preventDefault")
-		a.KeyDown(key)
+		if key, ok := heldKeys[event.Get("code").String()]; ok {
+			a.HoldKey(key, true)
+		} else if key, ok := keys[event.Get("key").String()]; ok {
+			event.Call("preventDefault")
+			a.KeyDown(key)
+		}
 	})
+	on(js.Global(), "keyup", func(event js.Value) {
+		if key, ok := heldKeys[event.Get("code").String()]; ok {
+			a.HoldKey(key, false)
+		}
+	})
+	on(js.Global(), "blur", func(js.Value) { a.ReleaseKeys() })
 }

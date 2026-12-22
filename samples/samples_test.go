@@ -144,3 +144,50 @@ func TestGrabMovesABody(t *testing.T) {
 		t.Errorf("got a height of %v after the release, want the ground", height)
 	}
 }
+
+// The keys drive the car: W goes forward, D turns to the right, and T changes
+// the camera once, also when the user holds it.
+func TestKeysDriveTheCar(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	car := newDriving(ctx).(*driving)
+	defer car.Destroy()
+	run := func(steps int) {
+		for range steps {
+			car.Step()
+		}
+	}
+	run(60)
+
+	ctx.SetKey(KeyW, true)
+	run(60)
+	forward := car.chassis.GetWorldVector(b3.Vec3AxisX())
+	if speed := car.chassis.GetLinearVelocity().Dot(forward); speed < 1 {
+		t.Errorf("W gives a speed of %v", speed)
+	}
+
+	ctx.SetKey(KeyD, true)
+	ctx.SetKey(KeyT, true)
+	run(60)
+	// The car looks along +X, so its right side is +Z.
+	if turned := car.chassis.GetWorldVector(b3.Vec3AxisX()); turned.Z <= forward.Z {
+		t.Errorf("D turns the car from %v to %v", forward, turned)
+	}
+	if car.follow {
+		t.Error("T does not stop the camera")
+	}
+
+	// A press between two steps counts too.
+	ctx.SetKey(KeyT, false)
+	ctx.SetKey(KeyT, true)
+	ctx.SetKey(KeyT, false)
+	run(2)
+	if !car.follow {
+		t.Error("a short press of T does nothing")
+	}
+
+	ctx.ReleaseKeys()
+	run(60)
+	if angle := car.front[0].GetSteeringAngle(); angle < -0.1 || angle > 0.1 {
+		t.Errorf("the wheels stay at %v without a key", angle)
+	}
+}
