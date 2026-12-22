@@ -55,6 +55,7 @@ func (id BodyId) SetType(bodyType BodyType) {
 			panic("box3d: SetType cannot move a body with a height field or a compound")
 		}
 	}
+	w.record(opBodySetType, &id, &bodyType)
 	setType := func() {
 		b.bodyType = bodyType
 		b.flags &^= dynamicFlag
@@ -120,6 +121,7 @@ func (id BodyId) IsEnabled() bool {
 // but Enable brings the body back.
 func (id BodyId) Disable() {
 	w, b := changeBody(id, false)
+	w.record(opBodyDisable, &id)
 	if b.setIndex == disabledSet {
 		return
 	}
@@ -143,6 +145,7 @@ func (id BodyId) Disable() {
 // rest. A joint comes back when both of its bodies are enabled.
 func (id BodyId) Enable() {
 	w, b := changeBody(id, false)
+	w.record(opBodyEnable, &id)
 	if b.setIndex != disabledSet {
 		return
 	}

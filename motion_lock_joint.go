@@ -26,10 +26,12 @@ type motionLockJoint struct {
 func CreateMotionLockJoint(worldId WorldId, def *MotionLockJointDef) MotionLockJointId {
 	def.check()
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return MotionLockJointId{w.createJoint(&def.JointDef, &motionLockJoint{
+	id := w.createJoint(&def.JointDef, &motionLockJoint{
 		lockLinear:    [3]bool{def.LockLinearX, def.LockLinearY, def.LockLinearZ},
 		lockAngularXY: def.LockAngularXY,
-	})}
+	})
+	w.record(opCreateMotionLockJoint, &worldId, def, &id)
+	return MotionLockJointId{id}
 }
 
 func checkAxis(axis int) {
@@ -43,6 +45,7 @@ func checkAxis(axis int) {
 func (id MotionLockJointId) EnableLinearLock(axis int, enable bool) {
 	checkAxis(axis)
 	d := changePart[motionLockJoint](id.JointId)
+	recordJoint(id.JointId, opMotionLockJointEnableLinearLock, &axis, &enable)
 	if enable != d.lockLinear[axis] {
 		d.axisImpulse[axis] = 0
 	}
@@ -60,6 +63,7 @@ func (id MotionLockJointId) IsLinearLockEnabled(axis int) bool {
 // about the z axis of frame A only.
 func (id MotionLockJointId) EnableAngularLock(enable bool) {
 	d := changePart[motionLockJoint](id.JointId)
+	recordJoint(id.JointId, opMotionLockJointEnableAngularLock, &enable)
 	if enable != d.lockAngularXY {
 		d.perpImpulse = Vec2{}
 	}

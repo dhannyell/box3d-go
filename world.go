@@ -132,6 +132,9 @@ type world struct {
 
 	userData any
 
+	// recording is nil most of the time.
+	recording *Recording
+
 	// generation grows when the slot is freed, so that an old id stops
 	// working.
 	generation uint16
@@ -308,6 +311,7 @@ func (w *world) makeWorldId() WorldId {
 // the world stops being valid.
 func DestroyWorld(worldId WorldId) {
 	w := getWorldFromId(worldId).mustBeUnlocked()
+	w.stopRecording()
 	for i := range w.shapes {
 		w.destroyUserShape(&w.shapes[i])
 	}
@@ -383,7 +387,9 @@ func (id WorldId) GetGravity() Vec3 { return getWorldFromId(id).gravity }
 // EnableContinuous stops the fast bodies at the static ones, so that they do
 // not pass through. It is on by default.
 func (id WorldId) EnableContinuous(enable bool) {
-	getWorldFromId(id).mustBeUnlocked().enableContinuous = enable
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldEnableContinuous, &id, &enable)
+	w.enableContinuous = enable
 }
 
 // IsContinuousEnabled reports whether the world stops the fast bodies.
@@ -393,7 +399,9 @@ func (id WorldId) IsContinuousEnabled() bool { return getWorldFromId(id).enableC
 // It is on by default. Off, a stack of boxes is less stable, so turn it off only
 // for a test.
 func (id WorldId) EnableWarmStarting(enable bool) {
-	getWorldFromId(id).mustBeUnlocked().enableWarmStarting = enable
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldEnableWarmStarting, &id, &enable)
+	w.enableWarmStarting = enable
 }
 
 // IsWarmStartingEnabled reports whether the solver uses the last impulses.

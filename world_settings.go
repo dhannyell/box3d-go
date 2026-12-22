@@ -20,7 +20,9 @@ func (id WorldId) SetGravity(gravity Vec3) {
 	if !IsValidVec3(gravity) {
 		panic("box3d: SetGravity needs a valid gravity")
 	}
-	getWorldFromId(id).mustBeUnlocked().gravity = gravity
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldSetGravity, &id, &gravity)
+	w.gravity = gravity
 }
 
 // SetFrictionCallback sets the function that mixes the friction of two shapes.
@@ -52,7 +54,9 @@ func clampSetting(value float32, name string) float32 {
 // SetRestitutionThreshold sets the speed that two shapes need to bounce, in
 // meters per second. With a very small value, the bodies do not fall asleep.
 func (id WorldId) SetRestitutionThreshold(threshold float32) {
-	getWorldFromId(id).mustBeUnlocked().restitutionThreshold = clampSetting(threshold, "SetRestitutionThreshold")
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.restitutionThreshold = clampSetting(threshold, "SetRestitutionThreshold")
+	w.record(opWorldSetRestitutionThreshold, &id, &w.restitutionThreshold)
 }
 
 // GetRestitutionThreshold returns the speed that two shapes need to bounce.
@@ -64,7 +68,9 @@ func (id WorldId) SetRestitutionIterations(iterations int) {
 	if iterations < 0 {
 		panic("box3d: SetRestitutionIterations needs a count that is not negative")
 	}
-	getWorldFromId(id).mustBeUnlocked().restitutionIterations = min(iterations, maxRestitutionIterations)
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.restitutionIterations = min(iterations, maxRestitutionIterations)
+	w.record(opWorldSetRestitutionIterations, &id, &w.restitutionIterations)
 }
 
 // GetRestitutionIterations returns how many times a step solves the bounces.
@@ -73,7 +79,9 @@ func (id WorldId) GetRestitutionIterations() int { return getWorldFromId(id).res
 // EnableRestitutionPropagation turns the propagation of the bounces on or off.
 // See [WorldDef].EnableRestitutionPropagation.
 func (id WorldId) EnableRestitutionPropagation(enable bool) {
-	getWorldFromId(id).mustBeUnlocked().enableRestitutionPropagation = enable
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldEnableRestitutionPropagation, &id, &enable)
+	w.enableRestitutionPropagation = enable
 }
 
 // IsRestitutionPropagationEnabled reports whether the world propagates the
@@ -85,7 +93,9 @@ func (id WorldId) IsRestitutionPropagationEnabled() bool {
 // SetHitEventThreshold sets the speed that two shapes need for a
 // [ContactHitEvent], in meters per second.
 func (id WorldId) SetHitEventThreshold(threshold float32) {
-	getWorldFromId(id).mustBeUnlocked().hitEventThreshold = clampSetting(threshold, "SetHitEventThreshold")
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.hitEventThreshold = clampSetting(threshold, "SetHitEventThreshold")
+	w.record(opWorldSetHitEventThreshold, &id, &w.hitEventThreshold)
 }
 
 // GetHitEventThreshold returns the speed that two shapes need for a hit event.
@@ -99,6 +109,7 @@ func (id WorldId) SetContactTuning(hertz, dampingRatio, contactSpeed float32) {
 	dampingRatio = clampSetting(dampingRatio, "SetContactTuning")
 	contactSpeed = clampSetting(contactSpeed, "SetContactTuning")
 	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldSetContactTuning, &id, &hertz, &dampingRatio, &contactSpeed)
 	w.contactHertz = hertz
 	w.contactDampingRatio = dampingRatio
 	w.contactSpeed = contactSpeed
@@ -108,7 +119,9 @@ func (id WorldId) SetContactTuning(hertz, dampingRatio, contactSpeed float32) {
 // its contacts again, in meters. Zero computes them in every step. It starts at
 // [ContactRecycleDistance].
 func (id WorldId) SetContactRecycleDistance(distance float32) {
-	getWorldFromId(id).mustBeUnlocked().contactRecycleDistance = clampSetting(distance, "SetContactRecycleDistance")
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.contactRecycleDistance = clampSetting(distance, "SetContactRecycleDistance")
+	w.record(opWorldSetContactRecycleDistance, &id, &w.contactRecycleDistance)
 }
 
 // GetContactRecycleDistance returns how far a body can move before a step
@@ -123,7 +136,9 @@ func (id WorldId) SetMaximumLinearSpeed(speed float32) {
 	if !IsValidFloat(speed) || speed <= 0 {
 		panic("box3d: SetMaximumLinearSpeed needs a positive speed")
 	}
-	getWorldFromId(id).mustBeUnlocked().maxLinearSpeed = speed
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldSetMaximumLinearSpeed, &id, &speed)
+	w.maxLinearSpeed = speed
 }
 
 // GetMaximumLinearSpeed returns the speed limit of the bodies.
@@ -134,7 +149,9 @@ func (id WorldId) GetMaximumLinearSpeed() float32 { return getWorldFromId(id).ma
 // [WorldDef].IsotropicInertiaTolerance.
 func (id WorldId) SetIsotropicInertiaTolerance(tolerance float32) {
 	tolerance = MinFloat(1, clampSetting(tolerance, "SetIsotropicInertiaTolerance"))
-	getWorldFromId(id).mustBeUnlocked().isotropicInertiaTolerance = tolerance
+	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldSetIsotropicInertiaTolerance, &id, &tolerance)
+	w.isotropicInertiaTolerance = tolerance
 }
 
 // GetIsotropicInertiaTolerance returns the tolerance of the gyroscopic torque.
@@ -145,22 +162,25 @@ func (id WorldId) GetIsotropicInertiaTolerance() float32 {
 // GetBounds returns a box around every shape, with a margin. A world without
 // shapes gives an empty box at the origin.
 func (id WorldId) GetBounds() AABB {
-	w := getWorldFromId(id).mustBeUnlocked()
-	var bounds AABB
-	empty := true
+	bounds, _ := getWorldFromId(id).mustBeUnlocked().bounds()
+	return bounds
+}
+
+// bounds returns false when the world has no shapes.
+func (w *world) bounds() (bounds AABB, ok bool) {
 	for i := range w.broadPhase.trees {
 		tree := &w.broadPhase.trees[i]
 		if tree.GetProxyCount() == 0 {
 			continue
 		}
-		if empty {
-			bounds = tree.GetRootBounds()
-		} else {
+		if ok {
 			bounds = AABBUnion(bounds, tree.GetRootBounds())
+		} else {
+			bounds = tree.GetRootBounds()
 		}
-		empty = false
+		ok = true
 	}
-	return bounds
+	return bounds, ok
 }
 
 // GetCounters returns the size of the world, for example to show it on the

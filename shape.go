@@ -243,14 +243,18 @@ func createShape(bodyId BodyId, def *ShapeDef, g geometry) ShapeId {
 // [DefaultShapeDef]. The package keeps neither the definition nor the sphere.
 func CreateSphereShape(bodyId BodyId, def *ShapeDef, sphere *Sphere) ShapeId {
 	checkSphere(sphere, "CreateSphereShape")
-	return createShape(bodyId, def, geometry{shapeType: SphereShape, sphere: *sphere})
+	id := createShape(bodyId, def, geometry{shapeType: SphereShape, sphere: *sphere})
+	getWorld(bodyId.world0).record(opCreateSphereShape, &bodyId, def, sphere, &id)
+	return id
 }
 
 // CreateCapsuleShape adds a capsule to a body. A capsule shorter than
 // [LinearSlop] becomes a sphere. Start the definition from [DefaultShapeDef].
 func CreateCapsuleShape(bodyId BodyId, def *ShapeDef, capsule *Capsule) ShapeId {
 	checkCapsule(capsule, "CreateCapsuleShape")
-	return createShape(bodyId, def, capsuleGeometry(capsule))
+	id := createShape(bodyId, def, capsuleGeometry(capsule))
+	getWorld(bodyId.world0).record(opCreateCapsuleShape, &bodyId, def, capsule, &id)
+	return id
 }
 
 // CreateHullShape adds a convex hull to a body, for example one from
@@ -260,7 +264,12 @@ func CreateHullShape(bodyId BodyId, def *ShapeDef, hull *HullData) ShapeId {
 	if hull == nil || len(hull.points) == 0 {
 		panic("box3d: CreateHullShape needs a hull")
 	}
-	return createShape(bodyId, def, geometry{shapeType: HullShape, hull: hull})
+	id := createShape(bodyId, def, geometry{shapeType: HullShape, hull: hull})
+	if w := getWorld(bodyId.world0); w.recording != nil {
+		index := w.recording.geometryIndex(hull)
+		w.record(opCreateHullShape, &bodyId, def, &index, &id)
+	}
+	return id
 }
 
 // CreateTransformedHullShape adds a copy of a hull to a body, scaled first and
@@ -298,6 +307,7 @@ func (w *world) freeShape(s *shape) {
 func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 	w := getWorld(shapeId.world0).mustBeUnlocked()
 	s := w.shapeFromId(shapeId)
+	w.record(opDestroyShape, &shapeId, &updateBodyMass)
 	b := &w.bodies[s.bodyId]
 
 	if s.prevShapeId != nullIndex {
@@ -331,7 +341,12 @@ func DestroyShape(shapeId ShapeId, updateBodyMass bool) {
 // index without a material takes the last one.
 func CreateMeshShape(bodyId BodyId, def *ShapeDef, mesh *MeshData, scale Vec3) ShapeId {
 	checkMesh(mesh, scale, "CreateMeshShape")
-	return createShape(bodyId, def, geometry{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
+	id := createShape(bodyId, def, geometry{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
+	if w := getWorld(bodyId.world0); w.recording != nil {
+		index := w.recording.geometryIndex(mesh)
+		w.record(opCreateMeshShape, &bodyId, def, &index, &scale, &id)
+	}
+	return id
 }
 
 // CreateHeightFieldShape adds a terrain to a static body: see
@@ -347,7 +362,12 @@ func CreateHeightFieldShape(bodyId BodyId, def *ShapeDef, heightField *HeightFie
 	if _, b, _ := readBody(bodyId); b.bodyType != StaticBody {
 		panic("box3d: CreateHeightFieldShape needs a static body")
 	}
-	return createShape(bodyId, def, geometry{shapeType: HeightShape, heightField: heightField})
+	id := createShape(bodyId, def, geometry{shapeType: HeightShape, heightField: heightField})
+	if w := getWorld(bodyId.world0); w.recording != nil {
+		index := w.recording.geometryIndex(heightField)
+		w.record(opCreateHeightFieldShape, &bodyId, def, &index, &id)
+	}
+	return id
 }
 
 // CreateBakedCompoundShape adds a group of shapes to a static body as one shape:
@@ -366,7 +386,12 @@ func CreateBakedCompoundShape(bodyId BodyId, def *ShapeDef, compound *CompoundDa
 	if _, b, _ := readBody(bodyId); b.bodyType != StaticBody {
 		panic("box3d: CreateBakedCompoundShape needs a static body")
 	}
-	return createShape(bodyId, def, geometry{shapeType: CompoundShape, compound: compound})
+	id := createShape(bodyId, def, geometry{shapeType: CompoundShape, compound: compound})
+	if w := getWorld(bodyId.world0); w.recording != nil {
+		index := w.recording.geometryIndex(compound)
+		w.record(opCreateCompoundShape, &bodyId, def, &index, &id)
+	}
+	return id
 }
 
 func checkMesh(mesh *MeshData, scale Vec3, name string) {

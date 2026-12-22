@@ -51,6 +51,7 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 		panic("box3d: Step needs at least one sub-step")
 	}
 	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opStep, &id, &timeStep, &subStepCount)
 	start := now()
 	w.profile = Profile{}
 	mark := start
@@ -93,6 +94,7 @@ func (id WorldId) Step(timeStep float32, subStepCount int) {
 	w.contactEndEvents[w.endEventIndex] = w.contactEndEvents[w.endEventIndex][:0]
 	w.profile.Step = lap(&start)
 	w.locked = false
+	w.recordStepEnd()
 }
 
 // GetProfile returns the times of the last step. They change from run to run,

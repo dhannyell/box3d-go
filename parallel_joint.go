@@ -25,17 +25,20 @@ func CreateParallelJoint(worldId WorldId, def *ParallelJointDef) ParallelJointId
 	checkNonNegative(def.MaxTorque, "MaxTorque")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return ParallelJointId{w.createJoint(&def.JointDef, &parallelJoint{
+	id := w.createJoint(&def.JointDef, &parallelJoint{
 		hertz:        def.Hertz,
 		dampingRatio: def.DampingRatio,
 		maxTorque:    def.MaxTorque,
-	})}
+	})
+	w.record(opCreateParallelJoint, &worldId, def, &id)
+	return ParallelJointId{id}
 }
 
 // SetSpringHertz sets the stiffness of the spring, in cycles per second.
 func (id ParallelJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[parallelJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opParallelJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -47,6 +50,7 @@ func (id ParallelJointId) GetSpringHertz() float32 {
 func (id ParallelJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[parallelJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opParallelJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -59,6 +63,7 @@ func (id ParallelJointId) GetSpringDampingRatio() float32 {
 func (id ParallelJointId) SetMaxTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[parallelJoint](id.JointId).maxTorque = torque
+	recordJoint(id.JointId, opParallelJointSetMaxTorque, &torque)
 }
 
 // GetMaxTorque returns the largest torque of the spring, in newton-meters.

@@ -34,6 +34,7 @@ func (id ShapeId) ApplyWind(wind Vec3, drag, lift float32, wake bool) {
 		panic("box3d: ApplyWind needs a valid wind, drag and lift")
 	}
 	w, s := changeShape(id)
+	w.record(opShapeApplyWind, &id, &wind, &drag, &lift, &wake)
 	b := w.fluidBody(s, wake)
 	if b == nil {
 		return
@@ -156,6 +157,7 @@ func (water *Water) check() {
 func (id ShapeId) ApplyBuoyancy(water *Water, wake bool) {
 	water.check()
 	w, s := changeShape(id)
+	w.record(opShapeApplyBuoyancy, &id, water, &wake)
 	b := w.fluidBody(s, wake)
 	if b == nil {
 		return

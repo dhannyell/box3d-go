@@ -29,12 +29,14 @@ func CreateWeldJoint(worldId WorldId, def *WeldJointDef) WeldJointId {
 	checkNonNegative(def.AngularDampingRatio, "AngularDampingRatio")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return WeldJointId{w.createJoint(&def.JointDef, &weldJoint{
+	id := w.createJoint(&def.JointDef, &weldJoint{
 		linearHertz:         def.LinearHertz,
 		linearDampingRatio:  def.LinearDampingRatio,
 		angularHertz:        def.AngularHertz,
 		angularDampingRatio: def.AngularDampingRatio,
-	})}
+	})
+	w.record(opCreateWeldJoint, &worldId, def, &id)
+	return WeldJointId{id}
 }
 
 // SetLinearHertz sets the stiffness that keeps the anchors together, in cycles
@@ -42,6 +44,7 @@ func CreateWeldJoint(worldId WorldId, def *WeldJointDef) WeldJointId {
 func (id WeldJointId) SetLinearHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[weldJoint](id.JointId).linearHertz = hertz
+	recordJoint(id.JointId, opWeldJointSetLinearHertz, &hertz)
 }
 
 // GetLinearHertz returns the stiffness that keeps the anchors together.
@@ -51,6 +54,7 @@ func (id WeldJointId) GetLinearHertz() float32 { return readPart[weldJoint](id.J
 func (id WeldJointId) SetLinearDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[weldJoint](id.JointId).linearDampingRatio = dampingRatio
+	recordJoint(id.JointId, opWeldJointSetLinearDampingRatio, &dampingRatio)
 }
 
 // GetLinearDampingRatio returns the damping that keeps the anchors together.
@@ -63,6 +67,7 @@ func (id WeldJointId) GetLinearDampingRatio() float32 {
 func (id WeldJointId) SetAngularHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[weldJoint](id.JointId).angularHertz = hertz
+	recordJoint(id.JointId, opWeldJointSetAngularHertz, &hertz)
 }
 
 // GetAngularHertz returns the stiffness that keeps the rotation.
@@ -72,6 +77,7 @@ func (id WeldJointId) GetAngularHertz() float32 { return readPart[weldJoint](id.
 func (id WeldJointId) SetAngularDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[weldJoint](id.JointId).angularDampingRatio = dampingRatio
+	recordJoint(id.JointId, opWeldJointSetAngularDampingRatio, &dampingRatio)
 }
 
 // GetAngularDampingRatio returns the damping that keeps the rotation.

@@ -451,3 +451,21 @@ divergence keeps its number and gains a `Resolved` line.
   in the reference, the user data and the events do not come back.
 - Test: TestRestoredWorldTakesTheSameSteps, TestDamagedSnapshot and
   TestSnapshotHoldsEveryField in snapshot_test.go
+
+### D-029 A recording has its own file, and it holds more calls
+
+- File: recording.go, recording_ops.go, recording_wire.go and recording_query.go
+  (upstream `recording.h`, `recording.c` and `recording_ops.inl`)
+- Tier: T2
+- Reason: the file holds a snapshot, and D-028 gives it another format. So the
+  header differs too. It has a checksum, because a wrong byte in a snapshot can
+  pass. The records of the calls keep the bytes of the reference.
+- Behaviour: the port does not read a recording of the reference, nor the other
+  way around. The state hash in the records is the checksum of the port. A call
+  that sets the value that is already there is also recorded, where the reference
+  skips some of them. This changes nothing in a replay. There is no record for
+  `b3World_RebuildStaticTree` and `b3World_EnableSpeculative`, which the port does
+  not have. `StartRecording` panics when the world or the recording is in use. As
+  in the reference, the callbacks of the application are not recorded.
+- Test: TestRecordingMatchesTheReference and TestRecordingHoldsTheStart in
+  recording_test.go

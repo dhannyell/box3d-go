@@ -12,8 +12,10 @@ const (
 // worlds that got the same calls have the same checksum on every machine, so
 // a replay or a network game can compare it to find a difference.
 func Checksum(worldId WorldId) uint64 {
-	w := getWorldFromId(worldId).mustBeUnlocked()
+	return getWorldFromId(worldId).mustBeUnlocked().checksum()
+}
 
+func (w *world) checksum() uint64 {
 	hash := fnvOffsetBasis
 	mix := func(f float32) { hash = (hash ^ uint64(math.Float32bits(f))) * fnvPrime }
 	mix3 := func(v Vec3) {

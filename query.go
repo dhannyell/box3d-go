@@ -186,9 +186,12 @@ func (id WorldId) OverlapAABB(aabb AABB, filter QueryFilter, callback OverlapCal
 		panic("box3d: OverlapAABB needs a valid box")
 	}
 	w := getWorldFromId(id).mustAllowQueries()
-	return w.queryShapes(aabb, &filter, func(s *shape) bool {
-		return callback(w.makeShapeId(s))
+	record := w.recordQuery(opQueryOverlapAABB, &filter, &aabb).results()
+	stats := w.queryShapes(aabb, &filter, func(s *shape) bool {
+		return record.overlap(w.makeShapeId(s), callback)
 	})
+	record.finish(&stats)
+	return stats
 }
 
 // OverlapShape finds the shapes that overlap a proxy, for example the area of a
@@ -200,9 +203,12 @@ func (id WorldId) OverlapShape(origin Pos, proxy *ShapeProxy, filter QueryFilter
 	proxy.mustBeValid()
 	w := getWorldFromId(id).mustAllowQueries()
 	aabb := OffsetAABB(MakeAABB(proxy.Points, proxy.Radius), origin)
-	return w.queryShapes(aabb, &filter, func(s *shape) bool {
-		return !s.overlaps(w.shapeTransform(s, origin), proxy) || callback(w.makeShapeId(s))
+	record := w.recordQuery(opQueryOverlapShape, &filter, &origin, proxy).results()
+	stats := w.queryShapes(aabb, &filter, func(s *shape) bool {
+		return !s.overlaps(w.shapeTransform(s, origin), proxy) || record.overlap(w.makeShapeId(s), callback)
 	})
+	record.finish(&stats)
+	return stats
 }
 
 // CastRay finds the shapes on the way of a ray from origin to origin +
@@ -212,7 +218,10 @@ func (id WorldId) OverlapShape(origin Pos, proxy *ShapeProxy, filter QueryFilter
 func (id WorldId) CastRay(origin Pos, translation Vec3, filter QueryFilter, callback CastCallback) TreeStats {
 	mustBePath(origin, translation)
 	w := getWorldFromId(id).mustAllowQueries()
-	return w.castRay(origin, translation, &filter, callback)
+	record := w.recordQuery(opQueryCastRay, &filter, &origin, &translation).results()
+	stats := w.castRay(origin, translation, &filter, record.cast(callback))
+	record.finish(&stats)
+	return stats
 }
 
 func (w *world) castRay(origin Pos, translation Vec3, filter *QueryFilter, callback CastCallback) TreeStats {
@@ -250,6 +259,9 @@ func (id WorldId) CastRayClosest(origin Pos, translation Vec3, filter QueryFilte
 		result.Hit = true
 		return hit.Fraction
 	})
+	record := w.recordQuery(opQueryCastRayClosest, &filter, &origin, &translation)
+	record.finish(&result.ShapeId, &result.Point, &result.Normal, &result.UserMaterialId, &result.Fraction,
+		&result.TriangleIndex, &result.ChildIndex, &result.Hit)
 	return result
 }
 
@@ -280,9 +292,13 @@ func (id WorldId) CastShape(origin Pos, proxy *ShapeProxy, translation Vec3, fil
 		return s.shapeCast(w.shapeTransform(s, origin), &input)
 	}
 	box := OffsetAABB(MakeAABB(proxy.Points, proxy.Radius), origin)
-	return w.castBox(box, translation, &filter, &c.fraction, func(input BoxCastInput, _ int, shapeId uint64) float32 {
+	record := w.recordQuery(opQueryCastShape, &filter, &origin, proxy, &translation).results()
+	callback = record.cast(callback)
+	stats := w.castBox(box, translation, &filter, &c.fraction, func(input BoxCastInput, _ int, shapeId uint64) float32 {
 		return c.visit(shapeId, input.MaxFraction, cast, origin, callback)
 	})
+	record.finish(&stats)
+	return stats
 }
 
 // CastMover moves the capsule of a character until it hits a shape, and returns
@@ -300,9 +316,10 @@ func (id WorldId) CastMover(origin Pos, mover *Capsule, translation Vec3, filter
 	proxy := ShapeProxy{Points: points[:], Radius: mover.Radius}
 	fraction := float32(1)
 	box := OffsetAABB(MakeAABB(proxy.Points, proxy.Radius), origin)
+	record := w.recordQuery(opQueryCastMover, &filter, &origin, mover, &translation).results()
 	w.castBox(box, translation, &filter, &fraction, func(input BoxCastInput, _ int, shapeId uint64) float32 {
 		s := &w.shapes[shapeId]
-		if !s.acceptsQuery(&filter) || callback != nil && !callback(w.makeShapeId(s)) {
+		if !s.acceptsQuery(&filter) || !record.overlap(w.makeShapeId(s), callback) {
 			return fraction
 		}
 		output := s.shapeCast(w.shapeTransform(s, origin), &ShapeCastInput{
@@ -317,6 +334,7 @@ func (id WorldId) CastMover(origin Pos, mover *Capsule, translation Vec3, filter
 		}
 		return fraction
 	})
+	record.finish(&fraction)
 	return fraction
 }
 
@@ -332,11 +350,20 @@ func (id WorldId) CollideMover(origin Pos, mover *Capsule, filter QueryFilter, c
 		LowerBound: Min(mover.Center1, mover.Center2).Sub(r),
 		UpperBound: Max(mover.Center1, mover.Center2).Add(r),
 	}
+	record := w.recordQuery(opQueryCollideMover, &filter, &origin, mover).results()
 	w.queryShapes(OffsetAABB(box, origin), &filter, func(s *shape) bool {
-		return s.collideMover(w.shapeTransform(s, origin), mover, func(plane PlaneResult) bool {
-			return callback(w.makeShapeId(s), plane)
+		shapeId := w.makeShapeId(s)
+		var planes []PlaneResult
+		answer := s.collideMover(w.shapeTransform(s, origin), mover, func(plane PlaneResult) bool {
+			if record != nil {
+				planes = append(planes, plane)
+			}
+			return callback(shapeId, plane)
 		})
+		record.planes(shapeId, planes, answer)
+		return answer
 	})
+	record.finish()
 }
 
 // queryBody returns a body for a query.

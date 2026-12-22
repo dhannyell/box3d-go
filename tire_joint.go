@@ -87,7 +87,7 @@ func CreateTireJoint(worldId WorldId, def *TireJointDef) TireJointId {
 	checkFloat(def.RollingImpulse, "RollingImpulse")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return TireJointId{w.createJoint(&def.JointDef, &tireJoint{
+	id := w.createJoint(&def.JointDef, &tireJoint{
 		localNormal:        InvRotateVector(def.BodyIdA.GetRotation(), def.Normal),
 		radius:             def.Radius,
 		halfWidth:          def.HalfWidth,
@@ -108,7 +108,9 @@ func CreateTireJoint(worldId WorldId, def *TireJointDef) TireJointId {
 		stopImpulse:        MaxFloat(def.StopImpulse, 0),
 		lateralImpulse:     def.LateralImpulse,
 		rollingImpulse:     def.RollingImpulse,
-	})}
+	})
+	w.record(opCreateTireJoint, &worldId, def, &id)
+	return TireJointId{id}
 }
 
 // SetContact moves the contact of the tire. The point is in the space of body A,
@@ -119,6 +121,7 @@ func (id TireJointId) SetContact(localPointA, normal Vec3) {
 	}
 	checkNormal(normal)
 	d := changePart[tireJoint](id.JointId)
+	recordJoint(id.JointId, opTireJointSetContact, &localPointA, &normal)
 	w, j := readJoint(id.JointId)
 	rotationA, _, _ := w.jointPose(j)
 	j.localFrameA.P = localPointA
@@ -138,6 +141,7 @@ func (id TireJointId) GetNormal() Vec3 {
 func (id TireJointId) SetBrakeForce(force float32) {
 	checkNonNegative(force, "force")
 	changePart[tireJoint](id.JointId).brakeForce = force
+	recordJoint(id.JointId, opTireJointSetBrakeForce, &force)
 }
 
 // GetBrakeForce returns the force of the brakes, in newtons.

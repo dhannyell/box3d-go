@@ -8,7 +8,8 @@ func (id BodyId) GetWorld() WorldId {
 
 // SetName replaces the name of the body.
 func (id BodyId) SetName(name string) {
-	_, b, _ := readBody(id)
+	w, b, _ := readBody(id)
+	w.record(opBodySetName, &id, &name)
 	b.name = name
 }
 
@@ -98,6 +99,7 @@ func (id BodyId) SetTargetTransform(target WorldTransform, timeStep float32, wak
 	}
 	w, b, sim := readBody(id)
 	w.mustBeUnlocked()
+	w.record(opBodySetTargetTransform, &id, &target, &timeStep, &wake)
 	if b.setIndex == disabledSet || b.bodyType == StaticBody || timeStep <= 0 || b.setIndex != awakeSet && !wake {
 		return
 	}
@@ -146,6 +148,7 @@ func (id BodyId) ApplyLinearImpulse(impulse Vec3, point Pos, wake bool) {
 		panic("box3d: ApplyLinearImpulse needs a valid impulse and point")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyLinearImpulse, &id, &impulse, &point, &wake)
 	if b.setIndex == awakeSet {
 		w.addLinearImpulse(b, impulse)
 		sim, state := w.bodySim(b), w.bodyState(b)
@@ -162,6 +165,7 @@ func (id BodyId) ApplyLinearImpulseToCenter(impulse Vec3, wake bool) {
 		panic("box3d: ApplyLinearImpulseToCenter needs a valid impulse")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyLinearImpulseToCenter, &id, &impulse, &wake)
 	if b.setIndex == awakeSet {
 		w.addLinearImpulse(b, impulse)
 	}
@@ -175,6 +179,7 @@ func (id BodyId) ApplyAngularImpulse(impulse Vec3, wake bool) {
 		panic("box3d: ApplyAngularImpulse needs a valid impulse")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyAngularImpulse, &id, &impulse, &wake)
 	if b.setIndex == awakeSet {
 		sim, state := w.bodySim(b), w.bodyState(b)
 		delta := MulMV(sim.invInertiaLocal, InvRotateVector(sim.transform.Q, impulse))
@@ -243,6 +248,7 @@ func (id BodyId) SetLinearDamping(damping float32) {
 		panic("box3d: SetLinearDamping needs a damping that is not negative")
 	}
 	w, b := changeBody(id, false)
+	w.record(opBodySetLinearDamping, &id, &damping)
 	w.bodySim(b).linearDamping = damping
 }
 
@@ -259,6 +265,7 @@ func (id BodyId) SetAngularDamping(damping float32) {
 		panic("box3d: SetAngularDamping needs a damping that is not negative")
 	}
 	w, b := changeBody(id, false)
+	w.record(opBodySetAngularDamping, &id, &damping)
 	w.bodySim(b).angularDamping = damping
 }
 
@@ -275,6 +282,7 @@ func (id BodyId) SetGravityScale(scale float32) {
 		panic("box3d: SetGravityScale needs a valid scale")
 	}
 	w, b := changeBody(id, false)
+	w.record(opBodySetGravityScale, &id, &scale)
 	w.bodySim(b).gravityScale = scale
 }
 
@@ -287,6 +295,7 @@ func (id BodyId) GetGravityScale() float32 {
 // EnableSleep lets the body sleep. Turning it off wakes the body.
 func (id BodyId) EnableSleep(enable bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodyEnableSleep, &id, &enable)
 	if enable == (b.flags&enableSleep != 0) {
 		return
 	}
@@ -308,7 +317,8 @@ func (id BodyId) SetSleepThreshold(threshold float32) {
 	if !isValidNonNegative(threshold) {
 		panic("box3d: SetSleepThreshold needs a speed that is not negative")
 	}
-	_, b := changeBody(id, false)
+	w, b := changeBody(id, false)
+	w.record(opBodySetSleepThreshold, &id, &threshold)
 	b.sleepThreshold = threshold
 }
 
@@ -324,7 +334,8 @@ func (id BodyId) SetSafetyFactor(factor float32) {
 	if !isValidNonNegative(factor) {
 		panic("box3d: SetSafetyFactor needs a factor that is not negative")
 	}
-	_, b := changeBody(id, false)
+	w, b := changeBody(id, false)
+	w.record(opBodySetSafetyFactor, &id, &factor)
 	b.safetyFactor = factor
 }
 
@@ -337,6 +348,7 @@ func (id BodyId) GetSafetyFactor() float32 {
 // SetFixedRotation stops the body from turning, or lets it turn again.
 func (id BodyId) SetFixedRotation(fixed bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodySetFixedRotation, &id, &fixed)
 	if fixed == (b.flags&fixedRotation != 0) {
 		return
 	}
@@ -359,6 +371,7 @@ func (id BodyId) IsFixedRotation() bool {
 // round body, such as a wheel. See [BodyDef].AllowFastRotation.
 func (id BodyId) AllowFastRotation(allow bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodyAllowFastRotation, &id, &allow)
 	w.setBodyFlag(b, allowFastRotation, allow)
 }
 
@@ -374,6 +387,7 @@ func (id BodyId) IsFastRotationAllowed() bool {
 // [BodyDef].EnableContactRecycling.
 func (id BodyId) EnableContactRecycling(enable bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodyEnableContactRecycling, &id, &enable)
 	w.setBodyFlag(b, enableContactRecycling, enable)
 }
 
@@ -388,6 +402,7 @@ func (id BodyId) IsContactRecyclingEnabled() bool {
 // contact that exists can need a move before it uses the change.
 func (id BodyId) EnableHitEvents(enable bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodyEnableHitEvents, &id, &enable)
 	for shapeId := b.headShapeId; shapeId != nullIndex; shapeId = w.shapes[shapeId].nextShapeId {
 		w.shapes[shapeId].setFlag(enableHitEvents, enable)
 	}

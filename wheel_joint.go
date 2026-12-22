@@ -63,7 +63,7 @@ func CreateWheelJoint(worldId WorldId, def *WheelJointDef) WheelJointId {
 	checkRange(def.LowerSteeringLimit, def.UpperSteeringLimit)
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return WheelJointId{w.createJoint(&def.JointDef, &wheelJoint{
+	id := w.createJoint(&def.JointDef, &wheelJoint{
 		suspensionHertz:        def.SuspensionHertz,
 		suspensionDampingRatio: def.SuspensionDampingRatio,
 		lowerSuspensionLimit:   def.LowerSuspensionLimit,
@@ -81,7 +81,9 @@ func CreateWheelJoint(worldId WorldId, def *WheelJointDef) WheelJointId {
 		enableSpinMotor:        def.EnableSpinMotor,
 		enableSteering:         def.EnableSteering,
 		enableSteeringLimit:    def.EnableSteeringLimit,
-	})}
+	})
+	w.record(opCreateWheelJoint, &worldId, def, &id)
+	return WheelJointId{id}
 }
 
 func checkRange(lower, upper float32) {
@@ -95,6 +97,7 @@ func checkRange(lower, upper float32) {
 // EnableSuspension turns the spring of the suspension on or off.
 func (id WheelJointId) EnableSuspension(enable bool) {
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointEnableSuspension, &enable)
 	if enable != d.enableSuspensionSpring {
 		d.suspensionSpringImpulse = 0
 	}
@@ -111,6 +114,7 @@ func (id WheelJointId) IsSuspensionEnabled() bool {
 func (id WheelJointId) SetSuspensionHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[wheelJoint](id.JointId).suspensionHertz = hertz
+	recordJoint(id.JointId, opWheelJointSetSuspensionHertz, &hertz)
 }
 
 // GetSuspensionHertz returns the stiffness of the suspension, in cycles per
@@ -124,6 +128,7 @@ func (id WheelJointId) GetSuspensionHertz() float32 {
 func (id WheelJointId) SetSuspensionDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[wheelJoint](id.JointId).suspensionDampingRatio = dampingRatio
+	recordJoint(id.JointId, opWheelJointSetSuspensionDampingRatio, &dampingRatio)
 }
 
 // GetSuspensionDampingRatio returns the damping of the suspension.
@@ -134,6 +139,7 @@ func (id WheelJointId) GetSuspensionDampingRatio() float32 {
 // EnableSuspensionLimit turns the limits of the suspension on or off.
 func (id WheelJointId) EnableSuspensionLimit(enable bool) {
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointEnableSuspensionLimit, &enable)
 	if enable != d.enableSuspensionLimit {
 		d.lowerSuspensionImpulse, d.upperSuspensionImpulse = 0, 0
 	}
@@ -150,6 +156,7 @@ func (id WheelJointId) IsSuspensionLimitEnabled() bool {
 func (id WheelJointId) SetSuspensionLimits(lower, upper float32) {
 	checkRange(lower, upper)
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointSetSuspensionLimits, &lower, &upper)
 	if lower != d.lowerSuspensionLimit || upper != d.upperSuspensionLimit {
 		d.lowerSuspensionImpulse, d.upperSuspensionImpulse = 0, 0
 	}
@@ -169,6 +176,7 @@ func (id WheelJointId) GetUpperSuspensionLimit() float32 {
 // EnableSpinMotor turns the motor of the wheel on or off.
 func (id WheelJointId) EnableSpinMotor(enable bool) {
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointEnableSpinMotor, &enable)
 	if enable != d.enableSpinMotor {
 		d.spinImpulse = 0
 	}
@@ -184,6 +192,7 @@ func (id WheelJointId) IsSpinMotorEnabled() bool {
 func (id WheelJointId) SetSpinMotorSpeed(speed float32) {
 	checkFloat(speed, "speed")
 	changePart[wheelJoint](id.JointId).spinSpeed = speed
+	recordJoint(id.JointId, opWheelJointSetSpinMotorSpeed, &speed)
 }
 
 // GetSpinMotorSpeed returns the speed that the motor wants, in radians per
@@ -196,6 +205,7 @@ func (id WheelJointId) GetSpinMotorSpeed() float32 {
 func (id WheelJointId) SetMaxSpinTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[wheelJoint](id.JointId).maxSpinTorque = torque
+	recordJoint(id.JointId, opWheelJointSetMaxSpinTorque, &torque)
 }
 
 // GetMaxSpinTorque returns the largest torque of the motor, in newton-meters.
@@ -228,6 +238,7 @@ func (id WheelJointId) GetSpinTorque() float32 {
 // EnableSteering lets the wheel steer, or makes it point forward.
 func (id WheelJointId) EnableSteering(enable bool) {
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointEnableSteering, &enable)
 	if enable != d.enableSteering {
 		d.perpImpulse = Vec2{}
 		d.steeringSpringImpulse = 0
@@ -245,6 +256,7 @@ func (id WheelJointId) IsSteeringEnabled() bool {
 func (id WheelJointId) SetSteeringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[wheelJoint](id.JointId).steeringHertz = hertz
+	recordJoint(id.JointId, opWheelJointSetSteeringHertz, &hertz)
 }
 
 // GetSteeringHertz returns the stiffness of the steering, in cycles per second.
@@ -257,6 +269,7 @@ func (id WheelJointId) GetSteeringHertz() float32 {
 func (id WheelJointId) SetSteeringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[wheelJoint](id.JointId).steeringDampingRatio = dampingRatio
+	recordJoint(id.JointId, opWheelJointSetSteeringDampingRatio, &dampingRatio)
 }
 
 // GetSteeringDampingRatio returns the damping of the steering.
@@ -269,6 +282,7 @@ func (id WheelJointId) GetSteeringDampingRatio() float32 {
 func (id WheelJointId) SetMaxSteeringTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[wheelJoint](id.JointId).maxSteeringTorque = torque
+	recordJoint(id.JointId, opWheelJointSetMaxSteeringTorque, &torque)
 }
 
 // GetMaxSteeringTorque returns the largest torque of the steering, in
@@ -281,6 +295,7 @@ func (id WheelJointId) GetMaxSteeringTorque() float32 {
 func (id WheelJointId) SetTargetSteeringAngle(angle float32) {
 	checkFloat(angle, "angle")
 	changePart[wheelJoint](id.JointId).targetSteeringAngle = angle
+	recordJoint(id.JointId, opWheelJointSetTargetSteeringAngle, &angle)
 }
 
 // GetTargetSteeringAngle returns where the wheel must point, in radians.
@@ -291,6 +306,7 @@ func (id WheelJointId) GetTargetSteeringAngle() float32 {
 // EnableSteeringLimit turns the limits of the steering on or off.
 func (id WheelJointId) EnableSteeringLimit(enable bool) {
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointEnableSteeringLimit, &enable)
 	if enable != d.enableSteeringLimit {
 		d.lowerSteeringImpulse, d.upperSteeringImpulse = 0, 0
 	}
@@ -306,6 +322,7 @@ func (id WheelJointId) IsSteeringLimitEnabled() bool {
 func (id WheelJointId) SetSteeringLimits(lower, upper float32) {
 	checkRange(lower, upper)
 	d := changePart[wheelJoint](id.JointId)
+	recordJoint(id.JointId, opWheelJointSetSteeringLimits, &lower, &upper)
 	d.lowerSteeringLimit, d.upperSteeringLimit = lower, upper
 }
 

@@ -306,7 +306,8 @@ func (w *world) destroyJoint(j *joint, wakeBodies bool) {
 // The bodies can collide again from the next step in which their shapes move.
 func DestroyJoint(id JointId, wakeAttached bool) {
 	w, j := readJoint(id)
-	w.mustBeUnlocked().destroyJoint(j, wakeAttached)
+	w.mustBeUnlocked().record(opDestroyJoint, &id, &wakeAttached)
+	w.destroyJoint(j, wakeAttached)
 }
 
 func (w *world) makeJointId(j *joint) JointId {
@@ -385,6 +386,7 @@ func (id JointId) SetLocalFrameA(localFrame Transform) {
 		panic("box3d: SetLocalFrameA needs a valid transform")
 	}
 	_, j := changeJoint(id)
+	recordJoint(id, opJointSetLocalFrameA, &localFrame)
 	j.localFrameA = localFrame
 }
 
@@ -400,6 +402,7 @@ func (id JointId) SetLocalFrameB(localFrame Transform) {
 		panic("box3d: SetLocalFrameB needs a valid transform")
 	}
 	_, j := changeJoint(id)
+	recordJoint(id, opJointSetLocalFrameB, &localFrame)
 	j.localFrameB = localFrame
 }
 
@@ -413,6 +416,7 @@ func (id JointId) GetLocalFrameB() Transform {
 // it.
 func (id JointId) SetCollideConnected(shouldCollide bool) {
 	w, j := changeJoint(id)
+	recordJoint(id, opJointSetCollideConnected, &shouldCollide)
 	if j.collideConnected == shouldCollide {
 		return
 	}
@@ -461,6 +465,7 @@ func (id JointId) GetUserData() any {
 // because the functions of a joint wake no body.
 func (id JointId) WakeBodies() {
 	w, j := changeJoint(id)
+	recordJoint(id, opJointWakeBodies)
 	w.wakeBody(&w.bodies[j.edges[0].bodyId])
 	w.wakeBody(&w.bodies[j.edges[1].bodyId])
 }
@@ -477,6 +482,7 @@ func (id JointId) SetConstraintTuning(hertz, dampingRatio float32) {
 	checkNonNegative(hertz, "hertz")
 	checkNonNegative(dampingRatio, "dampingRatio")
 	_, j := changeJoint(id)
+	recordJoint(id, opJointSetConstraintTuning, &hertz, &dampingRatio)
 	j.constraintHertz = hertz
 	j.constraintDampingRatio = dampingRatio
 }
@@ -491,6 +497,7 @@ func (id JointId) GetConstraintTuning() (hertz, dampingRatio float32) {
 func (id JointId) SetForceThreshold(threshold float32) {
 	checkNonNegative(threshold, "threshold")
 	_, j := changeJoint(id)
+	recordJoint(id, opJointSetForceThreshold, &threshold)
 	j.forceThreshold = threshold
 }
 
@@ -505,6 +512,7 @@ func (id JointId) GetForceThreshold() float32 {
 func (id JointId) SetTorqueThreshold(threshold float32) {
 	checkNonNegative(threshold, "threshold")
 	_, j := changeJoint(id)
+	recordJoint(id, opJointSetTorqueThreshold, &threshold)
 	j.torqueThreshold = threshold
 }
 
@@ -576,7 +584,10 @@ func (id WorldId) GetJointEvents() JointEvents {
 // not touch their motion. Start the definition from [DefaultFilterJointDef].
 func CreateFilterJoint(worldId WorldId, def *FilterJointDef) JointId {
 	def.check()
-	return getWorldFromId(worldId).mustBeUnlocked().createJoint(&def.JointDef, filterJoint{})
+	w := getWorldFromId(worldId).mustBeUnlocked()
+	id := w.createJoint(&def.JointDef, filterJoint{})
+	w.record(opCreateFilterJoint, &worldId, def, &id)
+	return id
 }
 
 // filterJoint solves nothing.

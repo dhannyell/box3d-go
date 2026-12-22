@@ -240,6 +240,7 @@ func (id BodyId) IsAwake() bool {
 // A static or a disabled body ignores it.
 func (id BodyId) SetAwake(awake bool) {
 	w, b := changeBody(id, awake)
+	w.record(opBodySetAwake, &id, &awake)
 	if awake || b.setIndex != awakeSet {
 		return
 	}
@@ -256,6 +257,7 @@ func (id WorldId) EnableSleeping(enable bool) {
 	if enable == w.enableSleep {
 		return
 	}
+	w.record(opWorldEnableSleeping, &id, &enable)
 	w.enableSleep = enable
 	if enable {
 		return
