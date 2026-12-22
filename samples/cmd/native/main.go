@@ -44,12 +44,13 @@ var keys = map[glfw.Key]app.Key{
 
 // heldKeys are the keys that a sample reads.
 var heldKeys = map[glfw.Key]samples.Key{
-	glfw.KeyW: samples.KeyW,
-	glfw.KeyA: samples.KeyA,
-	glfw.KeyS: samples.KeyS,
-	glfw.KeyD: samples.KeyD,
-	glfw.KeyL: samples.KeyL,
-	glfw.KeyT: samples.KeyT,
+	glfw.KeyW:     samples.KeyW,
+	glfw.KeyA:     samples.KeyA,
+	glfw.KeyS:     samples.KeyS,
+	glfw.KeyD:     samples.KeyD,
+	glfw.KeyL:     samples.KeyL,
+	glfw.KeyT:     samples.KeyT,
+	glfw.KeySpace: samples.KeySpace,
 }
 
 func run(width, height int) error {

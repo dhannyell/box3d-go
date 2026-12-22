@@ -12,6 +12,7 @@ const (
 	KeyD
 	KeyL
 	KeyT
+	KeySpace
 	keyCount
 )
 

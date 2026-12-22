@@ -193,3 +193,76 @@ func TestKeysDriveTheCar(t *testing.T) {
 		t.Errorf("the wheels stay at %v without a key", angle)
 	}
 }
+
+func TestKeysDriveTheRaycastVehicle(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	car := newRaycastVehicle(ctx).(*raycastVehicle)
+	defer car.Destroy()
+	run := func(steps int) {
+		for range steps {
+			car.Step()
+		}
+	}
+	run(60)
+	ctx.SetKey(KeyW, true)
+	run(60)
+	if speed := car.speed(); speed < 3 {
+		t.Errorf("W gives a speed of %v", speed)
+	}
+	ctx.SetKey(KeyA, true)
+	run(30)
+	// The car looks along +X, so its left side is -Z.
+	if forward := car.chassis.GetWorldVector(b3.Vec3AxisX()); forward.Z >= 0 {
+		t.Errorf("A turns the car to %v", forward)
+	}
+	ctx.ReleaseKeys()
+	ctx.SetKey(KeySpace, true)
+	run(120)
+	if speed := car.chassis.GetLinearVelocity().Len(); speed > 0.1 {
+		t.Errorf("Space leaves a speed of %v", speed)
+	}
+}
+
+func TestKeysDriveTheWagon(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	scene := newWagonScene(ctx).(*wagonScene)
+	defer scene.Destroy()
+	run := func(steps int) {
+		for range steps {
+			scene.Step()
+		}
+	}
+	press := func(key Key) {
+		ctx.SetKey(key, true)
+		ctx.SetKey(key, false)
+		run(1)
+	}
+	run(120)
+	for i := range scene.wagon.wheels {
+		if !scene.wagon.wheels[i].grounded {
+			t.Errorf("wheel %d has no ground", i)
+		}
+	}
+
+	press(KeyW)
+	ctx.SetKey(KeyA, true)
+	run(240)
+	if scene.wagon.gait != gaitWalk || scene.wagon.speed < 0.8*gaitSpeed[gaitWalk] {
+		t.Errorf("W gives the gait %v and a speed of %v", scene.wagon.gait, scene.wagon.speed)
+	}
+	if forward := scene.wagon.chassis.GetWorldVector(b3.Vec3AxisX()); forward.Z >= 0 {
+		t.Errorf("A turns the wagon to %v", forward)
+	}
+	ctx.ReleaseKeys()
+
+	press(KeyS)
+	run(180)
+	if speed := scene.wagon.chassis.GetLinearVelocity().Len(); speed > 0.1 {
+		t.Errorf("the wagon stops with a speed of %v", speed)
+	}
+	press(KeyS)
+	run(180)
+	if scene.wagon.speed > -0.5 {
+		t.Errorf("the horse goes back with a speed of %v", scene.wagon.speed)
+	}
+}
