@@ -77,7 +77,7 @@ GOEXPERIMENT=simd go build -tags box3d_simd ./...
 ```
 
 The results are the same bits as without the tag. On one worker, a pyramid of
-820 boxes steps about twice as fast. On other architectures, the tag changes
+820 boxes steps about 3.5 times as fast. On other architectures, the tag changes
 nothing.
 
 ### Many workers
