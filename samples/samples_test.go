@@ -386,3 +386,54 @@ func TestRigidCharacterStepsUp(t *testing.T) {
 		t.Errorf("the character climbs the stairs to %v", highest)
 	}
 }
+
+func TestKeyLaunchesTheBullet(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	s := newBulletStack(ctx).(*bulletStack)
+	defer s.Destroy()
+	bullet := s.bullet
+	ctx.SetKey(KeyL, true)
+	s.Step()
+	if s.bullet == bullet {
+		t.Error("L launches no bullet")
+	}
+}
+
+// Every mode of the cast finds the shapes that its text promises.
+func TestCastModes(t *testing.T) {
+	ctx := &Context{Settings: DefaultSettings()}
+	s := newCastWorld(ctx).(*castWorld)
+	defer s.Destroy()
+	// Four spheres in a row, from the farthest to the nearest.
+	for _, body := range s.bodies {
+		if body.IsValid() {
+			b3.DestroyBody(body)
+		}
+	}
+	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
+	for x := float32(40); x > 0; x -= 10 {
+		bodyDef.Position.X = x
+		b3.CreateSphereShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, &b3.Sphere{Radius: 1})
+	}
+	s.origin, s.translation = b3.Vec3{}, b3.Vec3{X: 50}
+	for kind := range castKindNames {
+		s.kind = kind
+		shape := s.castShape()
+		for mode, want := range map[castMode]int{castAny: 1, castClosest: 1, castMultiple: 3, castSorted: 3} {
+			s.mode = int(mode)
+			hits := s.collect(&shape)
+			if len(hits) != want {
+				t.Errorf("%s, mode %d: got %d hits, want %d", castKindNames[kind], mode, len(hits), want)
+				continue
+			}
+			if mode != castClosest && mode != castSorted {
+				continue
+			}
+			for i, hit := range hits {
+				if x := hit.ShapeId.GetBody().GetPosition().X; x != float32(10*(i+1)) {
+					t.Errorf("%s, mode %d: hit %d is at %v", castKindNames[kind], mode, i, x)
+				}
+			}
+		}
+	}
+}

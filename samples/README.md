@@ -43,7 +43,7 @@ Then open <http://localhost:8080>.
 | T | Follow the vehicle or the character, or not |
 | V | Show the casts in "Rigid Body", or not |
 | B | Launch the ball in "Sensor Hits" |
-| L | Push the boxes in the two samples about motion locks |
+| L | Push the boxes in the two samples about motion locks, launch the bullet in "Bullet vs Stack" |
 | C | Record, stop and replay, go back to the sample |
 | Tab | Hide the panel |
 

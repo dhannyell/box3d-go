@@ -38,6 +38,10 @@ func TestEverySampleDraws(t *testing.T) {
 					t.Errorf("%s has a model without triangles", a.entries[a.index].Name)
 				}
 			}
+			// Shape Distance has no body: it draws the shapes of its query as lines.
+			if a.entries[a.index].Name == "Shape Distance" {
+				visible = len(frame.Lines)
+			}
 			if visible == 0 {
 				t.Errorf("%s shows no shape", a.entries[a.index].Name)
 			}
