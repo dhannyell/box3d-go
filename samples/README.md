@@ -35,8 +35,18 @@ Then open <http://localhost:8080>.
 | Shift and click | Throw a ball |
 | Left and right arrows | Previous and next sample |
 | P, O | Pause, one step |
-| R, Home | Restart, restart with the first view |
+| R, Home | Restart, go to the first view |
+| C | Record, stop and replay, go back to the sample |
 | Tab | Hide the panel |
+
+## Record and replay
+
+`C` records the current sample, with all that you do to it. Press it again to see
+the recording: move the frame slider to go back in time, or change the speed. The
+replay also draws the ray of each click, because a click is a query of the world.
+A recording stops after 3600 steps.
+
+[`replay.go`](replay.go) shows how to use `b3.Player` in your own program.
 
 ## Add a scene
 

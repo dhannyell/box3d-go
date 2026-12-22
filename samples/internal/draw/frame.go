@@ -3,6 +3,8 @@
 package draw
 
 import (
+	"math"
+
 	b3 "github.com/dhannyell/box3d-go"
 	"github.com/dhannyell/box3d-go/samples"
 )
@@ -118,6 +120,14 @@ func (f *Frame) Connect(ctx *samples.Context) {
 		f.addBox(half, b3.WorldTransform{P: box.LowerBound.Add(half), Q: b3.QuatIdentity()}, color)
 	}
 	ctx.Draw.DrawBox = f.addBox
+	ctx.Draw.DrawSphere = func(p b3.Pos, radius float32, color b3.HexColor, _ float32) {
+		f.addSphere(p, radius, color)
+	}
+	ctx.Draw.DrawCapsule = func(p1, p2 b3.Pos, radius float32, color b3.HexColor, _ float32) {
+		f.addSphere(p1, radius, color)
+		f.addSphere(p2, radius, color)
+		f.AddSegment(p1, p2, color)
+	}
 	ctx.Draw.DrawString = func(p b3.Pos, text string, color b3.HexColor) {
 		if x, y, visible := f.Camera.Project(p); visible {
 			f.AddText(x, y, text, colorOf(color))
@@ -143,6 +153,21 @@ func (f *Frame) addSolid(s *solid, transform b3.WorldTransform, color b3.HexColo
 		instance.Color[3] = gridAlpha
 	}
 	batch.Instances = append(batch.Instances, instance)
+}
+
+// addSphere adds one circle around each axis.
+func (f *Frame) addSphere(center b3.Pos, radius float32, color b3.HexColor) {
+	const segmentCount = 24
+	x, y, z := b3.Vec3{X: radius}, b3.Vec3{Y: radius}, b3.Vec3{Z: radius}
+	for _, axes := range [][2]b3.Vec3{{x, y}, {y, z}, {z, x}} {
+		from := center.Add(axes[0])
+		for i := range segmentCount {
+			sin, cos := math.Sincos(2 * math.Pi * float64(i+1) / segmentCount)
+			to := center.Add(axes[0].Mul(float32(cos))).Add(axes[1].Mul(float32(sin)))
+			f.AddSegment(from, to, color)
+			from = to
+		}
+	}
 }
 
 // AddSegment adds a line between two world points.

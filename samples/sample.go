@@ -63,6 +63,9 @@ type Context struct {
 	// Ground is the shape to draw with a grid.
 	Ground b3.ShapeId
 
+	// Home is the first view of the sample.
+	Home View
+
 	// KeepCamera is true while a sample starts again.
 	KeepCamera bool
 }
@@ -73,6 +76,7 @@ type Controls interface {
 	Button(label string) bool
 	Checkbox(label string, value *bool) bool
 	Slider(label string, value *float32, low, high float32) bool
+	IntSlider(label string, value *int, low, high int) bool
 }
 
 // Sample is a scene. Embed [Base] and replace the functions that you need.
@@ -94,6 +98,14 @@ type Sample interface {
 
 	// Throw shoots a ball from the camera to a pixel.
 	Throw(x, y float32)
+
+	// StartRecording records the world from now on. StopRecording returns the
+	// recording, for [NewReplay].
+	StartRecording()
+	StopRecording() []byte
+
+	// RecordedSteps returns the length of the active recording.
+	RecordedSteps() (steps int, isRecording bool)
 
 	Destroy()
 }
@@ -138,10 +150,14 @@ type Base struct {
 	grabFraction float32
 
 	lockGround b3.BodyId
+
+	recording     *b3.Recording
+	recordingFrom int
 }
 
 // NewBase makes an empty world and points the camera at it.
 func NewBase(ctx *Context, view View) Base {
+	ctx.Home = view
 	if !ctx.KeepCamera {
 		ctx.Camera.SetView(view)
 	}
@@ -188,6 +204,28 @@ func (b *Base) Render() {
 		b.Print("bodies %d, shapes %d, contacts %d, joints %d, islands %d",
 			c.BodyCount, c.ShapeCount, c.ContactCount, c.JointCount, c.IslandCount)
 	}
+}
+
+// StartRecording records the world from now on, with the calls of the sample.
+func (b *Base) StartRecording() {
+	b.recording, b.recordingFrom = &b3.Recording{}, b.StepCount
+	b.World.StartRecording(b.recording)
+}
+
+// StopRecording ends the recording and returns it.
+func (b *Base) StopRecording() []byte {
+	b.World.StopRecording()
+	data := b.recording.Bytes()
+	b.recording = nil
+	return data
+}
+
+// RecordedSteps returns the length of the active recording.
+func (b *Base) RecordedSteps() (steps int, isRecording bool) {
+	if b.recording == nil {
+		return 0, false
+	}
+	return b.StepCount - b.recordingFrom, true
 }
 
 // Print writes a line of text on the screen.

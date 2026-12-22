@@ -78,8 +78,8 @@ func (p *panel) build() {
 	restart := p.Button("Restart (R)")
 	if p.Button("Reset the view (Home)") {
 		a.KeyDown(KeyResetView)
-		return
 	}
+	record := p.Button(a.recordLabel())
 
 	top := p.y
 	p.y += margin + rowHeight
@@ -101,14 +101,15 @@ func (p *panel) build() {
 	p.Checkbox("Mass", &s.Mass)
 	p.Checkbox("Islands", &s.Islands)
 	p.Checkbox("Counters", &s.Counters)
-	p.title("Solver")
-	p.Checkbox("Sleep", &s.Sleep)
-	p.Checkbox("Warm starting", &s.WarmStarting)
-	p.Checkbox("Continuous", &s.Continuous)
-	p.Slider("Hertz", &s.Hertz, 15, 240)
-	subSteps := float32(s.SubStepCount)
-	p.Slider("Sub-steps", &subSteps, 1, 16)
-	s.SubStepCount = int(subSteps + 0.5)
+	// A replay uses the solver settings of the recording.
+	if a.replay == nil {
+		p.title("Solver")
+		p.Checkbox("Sleep", &s.Sleep)
+		p.Checkbox("Warm starting", &s.WarmStarting)
+		p.Checkbox("Continuous", &s.Continuous)
+		p.Slider("Hertz", &s.Hertz, 15, 240)
+		p.IntSlider("Sub-steps", &s.SubStepCount, 1, 16)
+	}
 
 	next := a.index
 	category := ""
@@ -124,8 +125,25 @@ func (p *panel) build() {
 	p.height = p.y - start + 2*margin
 
 	// The sample changes last, because the controls above belong to the old one.
-	if restart || next != a.index {
+	switch {
+	case next != a.index:
 		a.show(next)
+	case restart:
+		a.KeyDown(KeyRestart)
+	case record:
+		a.KeyDown(KeyRecord)
+	}
+}
+
+func (a *App) recordLabel() string {
+	_, isRecording := a.sample.RecordedSteps()
+	switch {
+	case a.replay != nil:
+		return "Back to the sample (C)"
+	case isRecording:
+		return "Stop and replay (C)"
+	default:
+		return "Record (C)"
 	}
 }
 
@@ -189,18 +207,37 @@ func (p *panel) Checkbox(label string, value *bool) bool {
 
 // Slider shows a value that the user can drag.
 func (p *panel) Slider(label string, value *float32, low, high float32) bool {
-	left, width := p.left()+margin, float32(panelWidth-2*margin)
+	old := *value
+	if part, isActive := p.dragged(label); isActive {
+		*value = low + (high-low)*part
+	}
+	p.bar(fmt.Sprintf("%s: %.3g", label, *value), (*value-low)/(high-low))
+	return *value != old
+}
+
+// IntSlider is a [panel.Slider] for whole numbers.
+func (p *panel) IntSlider(label string, value *int, low, high int) bool {
+	old, length := *value, float32(high-low)
+	if part, isActive := p.dragged(label); isActive {
+		*value = low + int(length*part+0.5)
+	}
+	p.bar(fmt.Sprintf("%s: %d", label, *value), float32(*value-low)/length)
+	return *value != old
+}
+
+// dragged returns the place of the mouse on a slider, from 0 to 1.
+func (p *panel) dragged(label string) (part float32, isActive bool) {
 	if p.pressed && p.isOver() {
 		p.active = label
 	}
-	old := *value
-	if p.active == label {
-		part := min(max((p.app.mouseX-left)/width, 0), 1)
-		*value = low + (high-low)*part
-	}
+	left, width := p.left()+margin, float32(panelWidth-2*margin)
+	return min(max((p.app.mouseX-left)/width, 0), 1), p.active == label
+}
+
+func (p *panel) bar(text string, part float32) {
+	left, width := p.left()+margin, float32(panelWidth-2*margin)
 	p.app.frame.AddRect(left, p.y, width, rowHeight, buttonColor)
-	p.app.frame.AddRect(left, p.y, width*(*value-low)/(high-low), rowHeight, accentColor)
-	p.app.frame.AddText(left+margin, p.y+textTop, fmt.Sprintf("%s: %.3g", label, *value), textColor)
+	p.app.frame.AddRect(left, p.y, width*part, rowHeight, accentColor)
+	p.app.frame.AddText(left+margin, p.y+textTop, text, textColor)
 	p.y += rowHeight + rowGap
-	return *value != old
 }

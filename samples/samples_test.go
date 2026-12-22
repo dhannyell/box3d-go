@@ -43,6 +43,73 @@ func TestSamplesRun(t *testing.T) {
 	}
 }
 
+func (panelClicker) IntSlider(_ string, value *int, low, high int) bool {
+	*value = (low + high) / 2
+	return true
+}
+
+// A replay of each sample, with a ball and a pull, gives the same world.
+func TestReplayOfEverySample(t *testing.T) {
+	const steps = 60
+	for _, entry := range Entries() {
+		t.Run(entry.Slug(), func(t *testing.T) {
+			ctx := &Context{Settings: DefaultSettings(), Draw: b3.DefaultDebugDraw()}
+			ctx.Camera.Width, ctx.Camera.Height = 800, 600
+			s := entry.Create(ctx)
+			s.Step()
+			s.StartRecording()
+			for step := range steps {
+				switch step {
+				case 10:
+					// The panel of this sample makes a new world, and this ends
+					// the recording.
+					if entry.Name != "Jenga" {
+						s.Panel(panelClicker{})
+					}
+				case 20:
+					s.Throw(400, 300)
+				case 30:
+					s.Grab(400, 300)
+				case 40:
+					s.Drag(400, 200)
+				case 50:
+					s.Release()
+				}
+				s.Step()
+			}
+			if got, _ := s.RecordedSteps(); got != steps {
+				t.Errorf("recorded %d steps, want %d", got, steps)
+			}
+			data := s.StopRecording()
+			s.Destroy()
+
+			r, err := NewReplay(ctx, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Destroy()
+			if ctx.Ground != (b3.ShapeId{}) && !ctx.Ground.IsValid() {
+				t.Error("the replay lost the ground")
+			}
+			for !r.player.AtEnd() {
+				r.Step()
+				r.Render()
+			}
+			if r.player.Frame() != steps || r.player.DivergeFrame() >= 0 || r.player.Err() != nil {
+				t.Errorf("stopped at frame %d, differs at %d, error %v", r.player.Frame(), r.player.DivergeFrame(), r.player.Err())
+			}
+			r.Step()
+			if r.player.Frame() != 0 {
+				t.Errorf("got frame %d after the end, want 0", r.player.Frame())
+			}
+			r.Panel(panelClicker{})
+			if want := steps/2 - 1; r.player.Frame() != want {
+				t.Errorf("the panel went to frame %d, want %d", r.player.Frame(), want)
+			}
+		})
+	}
+}
+
 // A grab lifts a body to the pixel of the mouse.
 func TestGrabMovesABody(t *testing.T) {
 	ctx := &Context{Settings: DefaultSettings(), Draw: b3.DefaultDebugDraw()}

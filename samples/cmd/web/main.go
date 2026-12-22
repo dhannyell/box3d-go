@@ -27,6 +27,7 @@ var keys = map[string]app.Key{
 	"p":          app.KeyPause,
 	"o":          app.KeyStep,
 	"r":          app.KeyRestart,
+	"c":          app.KeyRecord,
 	"ArrowLeft":  app.KeyPrevious,
 	"ArrowRight": app.KeyNext,
 	"Home":       app.KeyResetView,
