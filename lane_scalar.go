@@ -1,6 +1,8 @@
-//go:build !(box3d_simd && goexperiment.simd && amd64)
+//go:build !(box3d_simd && goexperiment.simd && go1.27 && amd64)
 
 package b3
+
+const laneCount = 4
 
 // floatW holds one number for each of four contacts. The named fields let the
 // compiler keep it in registers, which it does not do for an array.
@@ -11,11 +13,14 @@ type floatW struct {
 // maskW holds true or false for each lane, as 1 or 0.
 type maskW = floatW
 
-func makeW(a, b, c, d float32) floatW { return floatW{a, b, c, d} }
-
 func splatW(a float32) floatW { return floatW{a, a, a, a} }
 
-func (a floatW) lanes() [laneCount]float32 { return [laneCount]float32{a.x, a.y, a.z, a.w} }
+func fromLanes(a *[laneCount]float32) floatW { return floatW{a[0], a[1], a[2], a[3]} }
+
+func (a floatW) store(out *[laneCount]float32) { out[0], out[1], out[2], out[3] = a.x, a.y, a.z, a.w }
+
+// clearUpper is for the vector registers of the other form.
+func clearUpper() {}
 
 func (a floatW) neg() floatW { return floatW{-a.x, -a.y, -a.z, -a.w} }
 
@@ -73,19 +78,12 @@ func (a floatW) where(mask maskW) floatW { return floatW{}.blend(a, mask) }
 // isZero reports whether every lane is zero.
 func (a floatW) isZero() bool { return a == floatW{} }
 
-func (a vec3W) lanes() [laneCount]Vec3 {
-	return [laneCount]Vec3{
-		{X: a.x.x, Y: a.y.x, Z: a.z.x},
-		{X: a.x.y, Y: a.y.y, Z: a.z.y},
-		{X: a.x.z, Y: a.y.z, Z: a.z.z},
-		{X: a.x.w, Y: a.y.w, Z: a.z.w},
-	}
-}
-
-// scatter writes the velocities of each lane.
-func (r *bodyStateW) scatter(a, b, c, d *bodyState) {
-	r.v.scatter(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
-	r.w.scatter(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
+// gather puts one vector in each lane. It stores one axis at a time, because a
+// literal of a vec3W goes through the stack.
+func (r *vec3W) gather(a, b, c, d *Vec3) {
+	r.x = floatW{a.X, b.X, c.X, d.X}
+	r.y = floatW{a.Y, b.Y, c.Y, d.Y}
+	r.z = floatW{a.Z, b.Z, c.Z, d.Z}
 }
 
 func (r *vec3W) scatter(a, b, c, d *Vec3) {
@@ -93,3 +91,23 @@ func (r *vec3W) scatter(a, b, c, d *Vec3) {
 	a.Y, b.Y, c.Y, d.Y = r.y.x, r.y.y, r.y.z, r.y.w
 	a.Z, b.Z, c.Z, d.Z = r.z.x, r.z.y, r.z.z, r.z.w
 }
+
+// The constants of the solver. The compiler folds them.
+
+func oneW() floatW { return splatW(1) }
+
+func twoW() floatW { return splatW(2) }
+
+func halfW() floatW { return splatW(0.5) }
+
+func tinyW() floatW { return splatW(scalarTiny) }
+
+func epsilonW() floatW { return splatW(scalarEpsilon) }
+
+func speculativeW() floatW { return splatW(1 / SpeculativeDistance) }
+
+func minFrictionW() floatW { return splatW(minFrictionWeight) }
+
+func toiW() floatW { return splatW(toiRigidSeparationLimit) }
+
+func indexW(i int) floatW { return splatW(float32(i)) }

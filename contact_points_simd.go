@@ -1,4 +1,4 @@
-//go:build box3d_simd && goexperiment.simd && amd64
+//go:build box3d_simd && goexperiment.simd && go1.27 && amd64
 
 package b3
 
@@ -28,7 +28,7 @@ func (m *manifoldConstraintW) pushPoints(
 		s := motion.separation.add(rotated).add(p.baseSeparation)
 		apart := s.greater(floatW{})
 		bias := soft.biasRate.mul(s).max(soft.contactSpeed).blend(s.mul(soft.invH), apart)
-		pointMassScale := soft.massScale.blend(splatW(1), apart)
+		pointMassScale := soft.massScale.blend(oneW(), apart)
 		pointImpulseScale := soft.impulseScale.blend(floatW{}, apart)
 
 		// Only the angular velocity changes between two points. The linear part
@@ -141,7 +141,7 @@ func (m *manifoldConstraintW) solveFriction(
 	maxImpulse := c.friction.mul(totalImpulse)
 	lengthSq := newX.mul(newX).add(newY.mul(newY))
 	tooLong := lengthSq.greater(maxImpulse.mul(maxImpulse))
-	scale := splatW(1).blend(maxImpulse.div(lengthSq.sqrt().add(splatW(scalarEpsilon))), tooLong)
+	scale := oneW().blend(maxImpulse.div(lengthSq.sqrt().add(epsilonW())), tooLong)
 	newX, newY = scale.mul(newX), scale.mul(newY)
 	m.frictionImpulse.x, m.frictionImpulse.y = newX, newY
 

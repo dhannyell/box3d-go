@@ -1,52 +1,77 @@
-//go:build box3d_simd && goexperiment.simd && amd64
+//go:build box3d_simd && goexperiment.simd && go1.27 && amd64
 
 package b3
 
 import (
 	"math"
 	"simd/archsimd"
-	"unsafe"
 )
 
-// The vector instructions of this file need AVX2, for the broadcast of a register.
+const laneCount = 8
+
+// The vector instructions of the lanes need AVX2.
 func init() {
 	if !archsimd.X86.AVX2() {
 		panic("b3: the box3d_simd tag needs a CPU with AVX2")
 	}
+	constants.one, constants.two, constants.half = splatW(1), splatW(2), splatW(0.5)
+	constants.tiny, constants.epsilon = splatW(scalarTiny), splatW(scalarEpsilon)
+	constants.speculative = splatW(1 / SpeculativeDistance)
+	constants.minFriction = splatW(minFrictionWeight)
+	constants.toi = splatW(toiRigidSeparationLimit)
+	for i := range constants.index {
+		constants.index[i] = splatW(float32(i))
+	}
+	clearUpper()
 }
 
-// floatW holds one number for each of four contacts, in one vector register.
+// floatW holds one number for each of eight contacts, in one vector register.
 // Each operation works on each lane alone, so the results are the same bits as
 // the scalar form.
 type floatW struct {
-	v archsimd.Float32x4
+	v archsimd.Float32x8
 }
 
 // maskW holds true or false for each lane.
 type maskW struct {
-	m archsimd.Mask32x4
+	m archsimd.Mask32x8
 }
 
 // makeW builds the vector in registers. An array in memory is slow here: the
-// processor waits for the four small stores before it can do the wide load.
-func makeW(a, b, c, d float32) floatW {
-	var zero archsimd.Float32x4
-	ac := zero.SetElem(0, a).AsInt32x4().InterleaveLo(zero.SetElem(0, c).AsInt32x4())
-	bd := zero.SetElem(0, b).AsInt32x4().InterleaveLo(zero.SetElem(0, d).AsInt32x4())
-	return floatW{ac.InterleaveLo(bd).AsFloat32x4()}
+// processor waits for the small stores before it can do the wide load. The
+// numbers are the bits of floats, because a scalar float load is a legacy
+// instruction. See clearUpper.
+func makeW(a, b, c, d, e, f, g, h uint32) floatW {
+	var out archsimd.Uint32x8
+	return floatW{out.SetLo(make4(a, b, c, d)).SetHi(make4(e, f, g, h)).BitsToFloat32()}
 }
 
-func splatW(a float32) floatW { return floatW{archsimd.BroadcastFloat32x4(a)} }
-
-func (a floatW) lanes() [laneCount]float32 {
-	var out [laneCount]float32
-	a.v.Store(&out)
-	return out
+func make4(a, b, c, d uint32) archsimd.Uint32x4 {
+	var out archsimd.Uint32x4
+	return out.SetElem(0, a).SetElem(1, b).SetElem(2, c).SetElem(3, d)
 }
+
+func splatW(a float32) floatW {
+	return floatW{archsimd.BroadcastUint32x8(math.Float32bits(a)).BitsToFloat32()}
+}
+
+func fromLanes(a *[laneCount]float32) floatW {
+	return makeW(
+		math.Float32bits(a[0]), math.Float32bits(a[1]), math.Float32bits(a[2]), math.Float32bits(a[3]),
+		math.Float32bits(a[4]), math.Float32bits(a[5]), math.Float32bits(a[6]), math.Float32bits(a[7]),
+	)
+}
+
+func (a floatW) store(out *[laneCount]float32) { a.v.StoreArray(out) }
+
+// clearUpper clears the upper halves of the vector registers. Go uses legacy
+// instructions for a float32, and each one is slow while these halves hold
+// data. Go does not clear them by itself, so each stage does it at the end.
+func clearUpper() { archsimd.ClearAVXUpperBits() }
 
 // neg flips the sign bit, so that a zero changes its sign too.
 func (a floatW) neg() floatW {
-	return floatW{a.v.AsInt32x4().Xor(archsimd.BroadcastInt32x4(math.MinInt32)).AsFloat32x4()}
+	return floatW{a.v.ToBits().Xor(archsimd.BroadcastUint32x8(1 << 31)).BitsToFloat32()}
 }
 
 func (a floatW) add(b floatW) floatW { return floatW{a.v.Add(b.v)} }
@@ -63,10 +88,10 @@ func (a floatW) abs() floatW { return a.blend(a.neg(), a.less(floatW{})) }
 
 // min returns the smaller number of each lane, and a on a tie. The vector
 // instruction returns the other number on a tie, so it does not fit.
-func (a floatW) min(b floatW) floatW { return floatW{b.v.Merge(a.v, b.v.Less(a.v))} }
+func (a floatW) min(b floatW) floatW { return floatW{b.v.IfElse(b.v.Less(a.v), a.v)} }
 
 // max returns the larger number of each lane, and a on a tie.
-func (a floatW) max(b floatW) floatW { return floatW{b.v.Merge(a.v, a.v.Less(b.v))} }
+func (a floatW) max(b floatW) floatW { return floatW{b.v.IfElse(a.v.Less(b.v), a.v)} }
 
 func (a floatW) less(b floatW) maskW { return maskW{a.v.Less(b.v)} }
 
@@ -75,41 +100,36 @@ func (a floatW) greater(b floatW) maskW { return maskW{b.v.Less(a.v)} }
 func (a maskW) and(b maskW) maskW { return maskW{a.m.And(b.m)} }
 
 // blend returns b where the mask is true, and a elsewhere.
-func (a floatW) blend(b floatW, mask maskW) floatW { return floatW{b.v.Merge(a.v, mask.m)} }
+func (a floatW) blend(b floatW, mask maskW) floatW { return floatW{b.v.IfElse(mask.m, a.v)} }
 
 // where returns a where the mask is true, and zero elsewhere.
-func (a floatW) where(mask maskW) floatW { return floatW{a.v.Merge(archsimd.Float32x4{}, mask.m)} }
+func (a floatW) where(mask maskW) floatW { return floatW{a.v.IfElse(mask.m, archsimd.Float32x8{})} }
 
 // isZero reports whether every lane is zero.
-func (a floatW) isZero() bool { return a.v.Equal(archsimd.Float32x4{}).ToBits() == 0xF }
+func (a floatW) isZero() bool { return a.v.Equal(archsimd.Float32x8{}).ToBits() == 0xFF }
 
-func (a vec3W) lanes() [laneCount]Vec3 {
-	x, y, z := a.x.lanes(), a.y.lanes(), a.z.lanes()
-	return [laneCount]Vec3{
-		{X: x[0], Y: y[0], Z: z[0]},
-		{X: x[1], Y: y[1], Z: z[1]},
-		{X: x[2], Y: y[2], Z: z[2]},
-		{X: x[3], Y: y[3], Z: z[3]},
-	}
+// constants holds the constants of the solver as vectors. A new vector for each
+// use costs more than a load.
+var constants struct {
+	one, two, half, tiny, epsilon floatW
+	speculative, minFriction, toi floatW
+	index                         [MaxManifoldPoints]floatW
 }
 
-// wide returns the vector and the four bytes after it. Each vector of a
-// bodyState has a field of four bytes behind it, so this stays in the struct.
-func wide(a *Vec3) *[laneCount]float32 { return (*[laneCount]float32)(unsafe.Pointer(a)) }
+func oneW() floatW { return constants.one }
 
-// scatter writes the velocities of each lane, and a zero in the padding.
-func (r *bodyStateW) scatter(a, b, c, d *bodyState) {
-	r.v.scatter(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
-	r.w.scatter(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
-}
+func twoW() floatW { return constants.two }
 
-func (r *vec3W) scatter(a, b, c, d *Vec3) {
-	var zero archsimd.Int32x4
-	x, y, z := r.x.v.AsInt32x4(), r.y.v.AsInt32x4(), r.z.v.AsInt32x4()
-	xy, zw := x.InterleaveLo(y).AsInt64x2(), z.InterleaveLo(zero).AsInt64x2()
-	xy.InterleaveLo(zw).AsFloat32x4().Store(wide(a))
-	xy.InterleaveHi(zw).AsFloat32x4().Store(wide(b))
-	xy, zw = x.InterleaveHi(y).AsInt64x2(), z.InterleaveHi(zero).AsInt64x2()
-	xy.InterleaveLo(zw).AsFloat32x4().Store(wide(c))
-	xy.InterleaveHi(zw).AsFloat32x4().Store(wide(d))
-}
+func halfW() floatW { return constants.half }
+
+func tinyW() floatW { return constants.tiny }
+
+func epsilonW() floatW { return constants.epsilon }
+
+func speculativeW() floatW { return constants.speculative }
+
+func minFrictionW() floatW { return constants.minFriction }
+
+func toiW() floatW { return constants.toi }
+
+func indexW(i int) floatW { return constants.index[i] }
