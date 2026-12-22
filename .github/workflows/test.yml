@@ -120,7 +120,7 @@ jobs:
           working-directory: samples
 
   # A linter from an older Go cannot read the library of Go 1.27, so this job
-  # builds the linter too.
+  # builds the linter too. The staticcheck of v2.12.2 fails on that library.
   lint-simd:
     runs-on: ubuntu-latest
     steps:
@@ -132,6 +132,6 @@ jobs:
         env:
           GOEXPERIMENT: simd
         with:
-          version: v2.12.2
+          version: v2.16.0
           install-mode: goinstall
           args: --build-tags=box3d_simd
