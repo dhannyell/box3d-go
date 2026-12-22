@@ -10,7 +10,8 @@ func (id ShapeId) GetWorld() WorldId {
 
 // SetName replaces the name of the shape.
 func (id ShapeId) SetName(name string) {
-	_, s := readShape(id)
+	w, s := readShape(id)
+	w.record(opShapeSetName, &id, &name)
 	s.name = name
 }
 
@@ -43,6 +44,7 @@ func (id ShapeId) SetDensity(density float32, updateBodyMass bool) {
 		panic("box3d: SetDensity needs a density that is not negative")
 	}
 	w, s := changeShape(id)
+	w.record(opShapeSetDensity, &id, &density, &updateBodyMass)
 	if density == s.density {
 		return
 	}
@@ -63,7 +65,7 @@ func (id ShapeId) GetDensity() float32 {
 func (id ShapeId) SetFriction(friction float32) {
 	material := id.GetSurfaceMaterial()
 	material.Friction = friction
-	id.SetSurfaceMaterial(material)
+	id.setSurfaceMaterial(&material).record(opShapeSetFriction, &id, &friction)
 }
 
 // GetFriction returns the friction of the shape.
@@ -74,7 +76,7 @@ func (id ShapeId) GetFriction() float32 { return id.GetSurfaceMaterial().Frictio
 func (id ShapeId) SetRestitution(restitution float32) {
 	material := id.GetSurfaceMaterial()
 	material.Restitution = restitution
-	id.SetSurfaceMaterial(material)
+	id.setSurfaceMaterial(&material).record(opShapeSetRestitution, &id, &restitution)
 }
 
 // GetRestitution returns how much the shape bounces.
@@ -83,12 +85,17 @@ func (id ShapeId) GetRestitution() float32 { return id.GetSurfaceMaterial().Rest
 // SetSurfaceMaterial replaces the material of the shape. The next step uses it,
 // also for the contacts that exist. The materials of a compound do not change.
 func (id ShapeId) SetSurfaceMaterial(material SurfaceMaterial) {
-	if !isValidMaterial(&material) {
+	id.setSurfaceMaterial(&material).record(opShapeSetSurfaceMaterial, &id, &material)
+}
+
+func (id ShapeId) setSurfaceMaterial(material *SurfaceMaterial) *world {
+	if !isValidMaterial(material) {
 		panic("box3d: the surface material has a value that is negative or not valid")
 	}
 	w, s := changeMaterials(id)
-	*s.firstMaterial() = material
+	*s.firstMaterial() = *material
 	w.invalidateRecycling(s)
+	return w
 }
 
 // GetSurfaceMaterial returns the material of the shape.
@@ -113,6 +120,7 @@ func (id ShapeId) SetMeshMaterial(material SurfaceMaterial, index int) {
 	}
 	w, s := changeMaterials(id)
 	*s.mustHaveMaterial(index) = material
+	w.record(opShapeSetMeshMaterial, &id, &material, &index)
 	w.invalidateRecycling(s)
 }
 
@@ -148,6 +156,7 @@ func (w *world) resetProxy(s *shape) {
 // in the next step.
 func (id ShapeId) SetFilter(filter Filter, updateContacts bool) {
 	w, s := changeShape(id)
+	w.record(opShapeSetFilter, &id, &filter, &updateContacts)
 	if filter == s.filter {
 		return
 	}
@@ -167,7 +176,8 @@ func (id ShapeId) GetFilter() Filter {
 // contacts that begin after this call use it. See
 // [ShapeDef].EnableContactEvents.
 func (id ShapeId) EnableContactEvents(enable bool) {
-	_, s := changeShape(id)
+	w, s := changeShape(id)
+	w.record(opShapeEnableContactEvents, &id, &enable)
 	s.setFlag(enableContactEvents, enable)
 }
 
@@ -180,7 +190,8 @@ func (id ShapeId) AreContactEventsEnabled() bool {
 // EnablePreSolveEvents turns the calls of the pre-solve callback on or off for
 // this shape. See [WorldId.SetPreSolveCallback].
 func (id ShapeId) EnablePreSolveEvents(enable bool) {
-	_, s := changeShape(id)
+	w, s := changeShape(id)
+	w.record(opShapeEnablePreSolveEvents, &id, &enable)
 	s.setFlag(enablePreSolveEvents, enable)
 }
 
@@ -195,6 +206,7 @@ func (id ShapeId) ArePreSolveEventsEnabled() bool {
 // [ContactHitEvent].
 func (id ShapeId) EnableHitEvents(enable bool) {
 	w, s := changeShape(id)
+	w.record(opShapeEnableHitEvents, &id, &enable)
 	s.setFlag(enableHitEvents, enable)
 	w.invalidateRecycling(s)
 }
@@ -251,6 +263,7 @@ func (w *world) setGeometry(s *shape, g geometry) {
 func (id ShapeId) SetSphere(sphere *Sphere) {
 	checkSphere(sphere, "SetSphere")
 	w, s := changeShape(id)
+	w.record(opShapeSetSphere, &id, sphere)
 	w.setGeometry(s, geometry{shapeType: SphereShape, sphere: *sphere})
 }
 
@@ -260,6 +273,7 @@ func (id ShapeId) SetSphere(sphere *Sphere) {
 func (id ShapeId) SetCapsule(capsule *Capsule) {
 	checkCapsule(capsule, "SetCapsule")
 	w, s := changeShape(id)
+	w.record(opShapeSetCapsule, &id, capsule)
 	w.setGeometry(s, geometry{shapeType: CapsuleShape, capsule: *capsule})
 }
 
@@ -274,6 +288,10 @@ func (id ShapeId) SetHull(hull *HullData) {
 	if s.shapeType == HullShape && equalHulls(s.hull, hull) {
 		return
 	}
+	if w.recording != nil {
+		index := w.recording.geometryIndex(hull)
+		w.record(opShapeSetHull, &id, &index)
+	}
 	w.setGeometry(s, geometry{shapeType: HullShape, hull: hull})
 }
 
@@ -283,6 +301,10 @@ func (id ShapeId) SetHull(hull *HullData) {
 func (id ShapeId) SetMesh(mesh *MeshData, scale Vec3) {
 	checkMesh(mesh, scale, "SetMesh")
 	w, s := changeShape(id)
+	if w.recording != nil {
+		index := w.recording.geometryIndex(mesh)
+		w.record(opShapeSetMesh, &id, &index, &scale)
+	}
 	w.setGeometry(s, geometry{shapeType: MeshShape, mesh: Mesh{Data: mesh, Scale: SafeScale(scale)}})
 }
 

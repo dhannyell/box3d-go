@@ -45,7 +45,7 @@ func CreateMotorJoint(worldId WorldId, def *MotorJointDef) MotorJointId {
 	checkNonNegative(def.MaxSpringTorque, "MaxSpringTorque")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return MotorJointId{w.createJoint(&def.JointDef, &motorJoint{
+	id := w.createJoint(&def.JointDef, &motorJoint{
 		linearVelocity:      def.LinearVelocity,
 		angularVelocity:     def.AngularVelocity,
 		maxVelocityForce:    def.MaxVelocityForce,
@@ -56,7 +56,9 @@ func CreateMotorJoint(worldId WorldId, def *MotorJointDef) MotorJointId {
 		angularHertz:        def.AngularHertz,
 		angularDampingRatio: def.AngularDampingRatio,
 		maxSpringTorque:     def.MaxSpringTorque,
-	})}
+	})
+	w.record(opCreateMotorJoint, &worldId, def, &id)
+	return MotorJointId{id}
 }
 
 // SetLinearVelocity sets the velocity of anchor B relative to anchor A, in
@@ -66,6 +68,7 @@ func (id MotorJointId) SetLinearVelocity(velocity Vec3) {
 		panic("box3d: SetLinearVelocity needs a valid velocity")
 	}
 	changePart[motorJoint](id.JointId).linearVelocity = velocity
+	recordJoint(id.JointId, opMotorJointSetLinearVelocity, &velocity)
 }
 
 // GetLinearVelocity returns the velocity that the joint wants, in meters per
@@ -81,6 +84,7 @@ func (id MotorJointId) SetAngularVelocity(velocity Vec3) {
 		panic("box3d: SetAngularVelocity needs a valid velocity")
 	}
 	changePart[motorJoint](id.JointId).angularVelocity = velocity
+	recordJoint(id.JointId, opMotorJointSetAngularVelocity, &velocity)
 }
 
 // GetAngularVelocity returns the angular velocity that the joint wants, in
@@ -94,6 +98,7 @@ func (id MotorJointId) GetAngularVelocity() Vec3 {
 func (id MotorJointId) SetMaxVelocityForce(maxForce float32) {
 	checkNonNegative(maxForce, "maxForce")
 	changePart[motorJoint](id.JointId).maxVelocityForce = maxForce
+	recordJoint(id.JointId, opMotorJointSetMaxVelocityForce, &maxForce)
 }
 
 // GetMaxVelocityForce returns the largest force for the linear velocity, in
@@ -107,6 +112,7 @@ func (id MotorJointId) GetMaxVelocityForce() float32 {
 func (id MotorJointId) SetMaxVelocityTorque(maxTorque float32) {
 	checkNonNegative(maxTorque, "maxTorque")
 	changePart[motorJoint](id.JointId).maxVelocityTorque = maxTorque
+	recordJoint(id.JointId, opMotorJointSetMaxVelocityTorque, &maxTorque)
 }
 
 // GetMaxVelocityTorque returns the largest torque for the angular velocity, in
@@ -120,6 +126,7 @@ func (id MotorJointId) GetMaxVelocityTorque() float32 {
 func (id MotorJointId) SetLinearHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[motorJoint](id.JointId).linearHertz = hertz
+	recordJoint(id.JointId, opMotorJointSetLinearHertz, &hertz)
 }
 
 // GetLinearHertz returns the stiffness of the linear spring, in cycles per
@@ -133,6 +140,7 @@ func (id MotorJointId) GetLinearHertz() float32 {
 func (id MotorJointId) SetLinearDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[motorJoint](id.JointId).linearDampingRatio = dampingRatio
+	recordJoint(id.JointId, opMotorJointSetLinearDampingRatio, &dampingRatio)
 }
 
 // GetLinearDampingRatio returns the damping of the linear spring.
@@ -145,6 +153,7 @@ func (id MotorJointId) GetLinearDampingRatio() float32 {
 func (id MotorJointId) SetMaxSpringForce(maxForce float32) {
 	checkNonNegative(maxForce, "maxForce")
 	changePart[motorJoint](id.JointId).maxSpringForce = maxForce
+	recordJoint(id.JointId, opMotorJointSetMaxSpringForce, &maxForce)
 }
 
 // GetMaxSpringForce returns the largest force of the linear spring, in newtons.
@@ -157,6 +166,7 @@ func (id MotorJointId) GetMaxSpringForce() float32 {
 func (id MotorJointId) SetAngularHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[motorJoint](id.JointId).angularHertz = hertz
+	recordJoint(id.JointId, opMotorJointSetAngularHertz, &hertz)
 }
 
 // GetAngularHertz returns the stiffness of the angular spring, in cycles per
@@ -170,6 +180,7 @@ func (id MotorJointId) GetAngularHertz() float32 {
 func (id MotorJointId) SetAngularDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[motorJoint](id.JointId).angularDampingRatio = dampingRatio
+	recordJoint(id.JointId, opMotorJointSetAngularDampingRatio, &dampingRatio)
 }
 
 // GetAngularDampingRatio returns the damping of the angular spring.
@@ -182,6 +193,7 @@ func (id MotorJointId) GetAngularDampingRatio() float32 {
 func (id MotorJointId) SetMaxSpringTorque(maxTorque float32) {
 	checkNonNegative(maxTorque, "maxTorque")
 	changePart[motorJoint](id.JointId).maxSpringTorque = maxTorque
+	recordJoint(id.JointId, opMotorJointSetMaxSpringTorque, &maxTorque)
 }
 
 // GetMaxSpringTorque returns the largest torque of the angular spring, in

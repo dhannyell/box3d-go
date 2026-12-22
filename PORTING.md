@@ -241,7 +241,7 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   on debug draw.
 - Orders 13 to 16: a world creates and destroys its bodies and its shapes, and
   keeps their mass, their extents and their boxes. A body and a shape keep their
-  names. The cache of names is for the recording, and it comes back with it.
+  names. The cache of names does not cross: a snapshot holds the names itself.
 - Order 20: a step integrates the awake bodies, caps their speed, and updates
   their inertia and their boxes. `stepIndex` waits for its first reader.
 - Orders 18 and 19: the step needs no arena yet.
@@ -279,9 +279,7 @@ Orders 3 to 7, 9 to 17, 20 to 27, 29 to 41 have landed, with these gaps:
   are in `query.go`, and the explosion is in `explosion.go`. The worker count
   and the counters are in `world_settings.go`, and the profile of a step is in
   `step.go`. The four queries of only the static tree do not cross; see D-027.
-  These parts wait:
-  - the recording of a query;
-  - the functions that write a world or a shape to a file.
+  The functions that write a world or a shape to a file wait.
 - Order 40: the workers find the overlaps of the sensors, and the events go out
   in the order of the sensors.
 - `shapes2`: the mesh data and its queries are in `mesh.go`, `mesh_edges.go` and
@@ -355,12 +353,12 @@ for a stage that has no order yet.
 | `include/box3d/box3d.h` | public API | T0/T2 | surface | 39 | 2048 lines. Free functions that take an id become methods on that id type. Decides whether the pull form of the step crosses; see finding 9. |
 | `src/sensor.h`, `src/sensor.c` | `sensor.go` | T0/T2 | surface | 40 | Double-buffered overlap sets, begin and end touch events. |
 | `src/mover.c` | `mover.go` | T0/T2 | surface | 41 | `SolvePlanes`, `ClipVector` and the mover collision functions. |
-| `src/name_cache.h`, `src/name_cache.c` | `name_cache.go` | T0/T2 | surface | 42 | An id-to-name map for debugging. A Go map replaces `verstable`; see finding 4. |
+| `src/name_cache.h`, `src/name_cache.c` | — | — | surface | 42 | An id-to-name map for debugging. It does not cross: a snapshot and a record hold the names themselves. |
 | `src/mesh.c` | `mesh.go`, `mesh_edges.go`, `mesh_query.go` | T3 | shapes2 | — | 3455 lines. The tree of boxes, the welding, the angles of the edges, the vertex rings and the queries. See D-022. |
 | `src/mesh_contact.c` | `mesh_contact.go`, `mesh_cull.go` | T3 | shapes2 | — | 2133 lines. The mesh narrowphase, with point culling and cluster reduction. Depends on `mesh.go` and `triangle_manifold.go`. See D-023. |
 | `src/height_field.c` | `height_field.go`, `height_field_query.go` | T3 | shapes2 | — | 1836 lines. The grid, the points that stick out and the queries. The contacts are in `mesh_contact.go`. See D-024. |
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. The children, their tree, the queries and the contacts of a child. Depends on every other shape type. See D-025. |
-| `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go` | T3 | recording | — | 1932 lines. Its state hash lands early at order 21; the command log waits until the public surface is stable, because it records that surface call by call. |
+| `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go`, `recording_ops.go`, `recording_wire.go`, `recording_query.go` | T2 | recording | — | 1932 lines. The records have the bytes of the reference; the file around them is of the port. See D-029. |
 | `src/replay.h`, `src/replay.c` | `replay.go` | T3 | recording | — | 4082 lines. Returns with `recording.go`. |
 | `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go`, `snapshot_joints.go`, `snapshot_geometry.go`, `codec.go` | T2 | recording | — | 1426 lines. Writes and reads every solver set, tree and pool. Internal until the recording uses it. See D-028. |
 | `src/verstable.h` | Go map | T2 | — | — | No iteration reaches a result; see finding 4. |

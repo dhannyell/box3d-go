@@ -196,6 +196,7 @@ func (id ShapeId) IsSensor() bool {
 func (id ShapeId) EnableSensorEvents(enable bool) {
 	w, s := readShape(id)
 	w.mustBeUnlocked()
+	w.record(opShapeEnableSensorEvents, &id, &enable)
 	s.setFlag(enableSensorEvents, enable)
 }
 

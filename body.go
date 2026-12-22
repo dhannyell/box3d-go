@@ -327,7 +327,9 @@ func CreateBody(worldId WorldId, def *BodyDef) BodyId {
 	if setId >= awakeSet {
 		w.addBodyToIsland(w.createIsland(setId), b)
 	}
-	return w.makeBodyId(b)
+	id := w.makeBodyId(b)
+	w.record(opCreateBody, &worldId, def, &id)
+	return id
 }
 
 func (w *world) makeBodyId(b *body) BodyId {
@@ -339,6 +341,7 @@ func (w *world) makeBodyId(b *body) BodyId {
 func DestroyBody(bodyId BodyId) {
 	w := getWorld(bodyId.world0).mustBeUnlocked()
 	b := w.bodyFromId(bodyId)
+	w.record(opDestroyBody, &bodyId)
 
 	for key := b.headJointKey; key != nullIndex; {
 		j := &w.joints[key>>1]
@@ -559,6 +562,7 @@ func (id BodyId) SetTransform(position Pos, rotation Quat) {
 	}
 	w, b, sim := readBody(id)
 	w.mustBeUnlocked()
+	w.record(opBodySetTransform, &id, &position, &rotation)
 
 	sim.transform = WorldTransform{P: position, Q: rotation}
 	sim.center = TransformPoint(sim.transform, sim.localCenter)
@@ -615,6 +619,7 @@ func (id BodyId) SetLinearVelocity(linearVelocity Vec3) {
 		panic("box3d: SetLinearVelocity needs a valid velocity")
 	}
 	w, b := changeBody(id, linearVelocity.LenSq() > 0)
+	w.record(opBodySetLinearVelocity, &id, &linearVelocity)
 	if state := w.bodyState(b); state != nil {
 		state.linearVelocity = linearVelocity
 	}
@@ -627,10 +632,12 @@ func (id BodyId) SetAngularVelocity(angularVelocity Vec3) {
 	if !IsValidVec3(angularVelocity) {
 		panic("box3d: SetAngularVelocity needs a valid velocity")
 	}
-	if _, b, _ := readBody(id); b.flags&fixedRotation != 0 {
+	w, b, _ := readBody(id)
+	w.mustBeUnlocked().record(opBodySetAngularVelocity, &id, &angularVelocity)
+	if b.flags&fixedRotation != 0 {
 		angularVelocity = Vec3{}
 	}
-	w, b := changeBody(id, angularVelocity.LenSq() != 0)
+	w, b = changeBody(id, angularVelocity.LenSq() != 0)
 	if state := w.bodyState(b); state != nil {
 		state.angularVelocity = angularVelocity
 	}
@@ -640,6 +647,7 @@ func (id BodyId) SetAngularVelocity(angularVelocity Vec3) {
 // off. See [BodyDef].IsBullet.
 func (id BodyId) SetBullet(flag bool) {
 	w, b := changeBody(id, false)
+	w.record(opBodySetBullet, &id, &flag)
 	w.setBodyFlag(b, isBullet, flag)
 }
 
@@ -657,6 +665,7 @@ func (id BodyId) ApplyForce(force Vec3, point Pos, wake bool) {
 		panic("box3d: ApplyForce needs a valid force and point")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyForce, &id, &force, &point, &wake)
 	if b.setIndex == awakeSet {
 		sim := w.bodySim(b)
 		sim.force = sim.force.Add(force)
@@ -671,6 +680,7 @@ func (id BodyId) ApplyForceToCenter(force Vec3, wake bool) {
 		panic("box3d: ApplyForceToCenter needs a valid force")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyForceToCenter, &id, &force, &wake)
 	if b.setIndex == awakeSet {
 		sim := w.bodySim(b)
 		sim.force = sim.force.Add(force)
@@ -684,6 +694,7 @@ func (id BodyId) ApplyTorque(torque Vec3, wake bool) {
 		panic("box3d: ApplyTorque needs a valid torque")
 	}
 	w, b := changeBody(id, wake)
+	w.record(opBodyApplyTorque, &id, &torque, &wake)
 	if b.setIndex == awakeSet {
 		sim := w.bodySim(b)
 		sim.torque = sim.torque.Add(torque)
@@ -712,6 +723,7 @@ func (id BodyId) SetMassData(massData MassData) {
 	}
 	w, b, sim := readBody(id)
 	w.mustBeUnlocked()
+	w.record(opBodySetMassData, &id, &massData)
 
 	b.flags &^= dirtyMass
 	w.syncBodyFlags(b)
@@ -734,6 +746,7 @@ func (id BodyId) SetMassData(massData MassData) {
 // is off.
 func (id BodyId) ApplyMassFromShapes() {
 	w := getWorld(id.world0).mustBeUnlocked()
+	w.record(opBodyApplyMassFromShapes, &id)
 	w.updateBodyMassData(w.bodyFromId(id))
 }
 

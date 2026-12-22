@@ -42,6 +42,7 @@ func (id WorldId) Explode(def *ExplosionDef) {
 	}
 
 	w := getWorldFromId(id).mustBeUnlocked()
+	w.record(opWorldExplode, &id, def)
 	extent := def.Radius + def.Falloff
 	corner := Vec3{X: extent, Y: extent, Z: extent}
 	aabb := OffsetAABB(AABB{LowerBound: Neg(corner), UpperBound: corner}, def.Position)

@@ -70,7 +70,7 @@ func CreateRevoluteJoint(worldId WorldId, def *RevoluteJointDef) RevoluteJointId
 
 	lowerAngle, upperAngle := limitAngles(def.LowerAngle, def.UpperAngle)
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return RevoluteJointId{w.createJoint(&def.JointDef, &revoluteJoint{
+	id := w.createJoint(&def.JointDef, &revoluteJoint{
 		hertz:           def.Hertz,
 		dampingRatio:    def.DampingRatio,
 		maxSpringTorque: def.MaxSpringTorque,
@@ -82,7 +82,9 @@ func CreateRevoluteJoint(worldId WorldId, def *RevoluteJointDef) RevoluteJointId
 		enableSpring:    def.EnableSpring,
 		enableLimit:     def.EnableLimit,
 		enableMotor:     def.EnableMotor,
-	})}
+	})
+	w.record(opCreateRevoluteJoint, &worldId, def, &id)
+	return RevoluteJointId{id}
 }
 
 // GetAngle returns the angle of the hinge, in radians, from -pi to pi.
@@ -94,6 +96,7 @@ func (id RevoluteJointId) GetAngle() float32 {
 // EnableLimit turns the angle limits on or off.
 func (id RevoluteJointId) EnableLimit(enable bool) {
 	d := changePart[revoluteJoint](id.JointId)
+	recordJoint(id.JointId, opRevoluteJointEnableLimit, &enable)
 	if enable != d.enableLimit {
 		d.lowerImpulse, d.upperImpulse = 0, 0
 	}
@@ -111,6 +114,7 @@ func (id RevoluteJointId) SetLimits(lower, upper float32) {
 	checkFloat(lower, "lower")
 	checkFloat(upper, "upper")
 	d := changePart[revoluteJoint](id.JointId)
+	recordJoint(id.JointId, opRevoluteJointSetLimits, &lower, &upper)
 	d.lowerAngle, d.upperAngle = limitAngles(lower, upper)
 }
 
@@ -128,6 +132,7 @@ func (id RevoluteJointId) GetUpperLimit() float32 {
 // angle.
 func (id RevoluteJointId) EnableSpring(enable bool) {
 	d := changePart[revoluteJoint](id.JointId)
+	recordJoint(id.JointId, opRevoluteJointEnableSpring, &enable)
 	if enable != d.enableSpring {
 		d.springImpulse = 0
 	}
@@ -146,6 +151,7 @@ func (id RevoluteJointId) SetTargetAngle(angle float32) {
 		panic("box3d: SetTargetAngle needs an angle from -pi to pi")
 	}
 	changePart[revoluteJoint](id.JointId).targetAngle = angle
+	recordJoint(id.JointId, opRevoluteJointSetTargetAngle, &angle)
 }
 
 // GetTargetAngle returns the angle that the spring wants, in radians.
@@ -157,6 +163,7 @@ func (id RevoluteJointId) GetTargetAngle() float32 {
 func (id RevoluteJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[revoluteJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opRevoluteJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -167,6 +174,7 @@ func (id RevoluteJointId) GetSpringHertz() float32 { return readPart[revoluteJoi
 func (id RevoluteJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[revoluteJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opRevoluteJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -178,6 +186,7 @@ func (id RevoluteJointId) GetSpringDampingRatio() float32 {
 func (id RevoluteJointId) SetMaxSpringTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[revoluteJoint](id.JointId).maxSpringTorque = torque
+	recordJoint(id.JointId, opRevoluteJointSetMaxSpringTorque, &torque)
 }
 
 // GetMaxSpringTorque returns the largest torque of the spring, in
@@ -189,6 +198,7 @@ func (id RevoluteJointId) GetMaxSpringTorque() float32 {
 // EnableMotor turns the motor on or off.
 func (id RevoluteJointId) EnableMotor(enable bool) {
 	d := changePart[revoluteJoint](id.JointId)
+	recordJoint(id.JointId, opRevoluteJointEnableMotor, &enable)
 	if enable != d.enableMotor {
 		d.motorImpulse = 0
 	}
@@ -204,6 +214,7 @@ func (id RevoluteJointId) IsMotorEnabled() bool {
 func (id RevoluteJointId) SetMotorSpeed(motorSpeed float32) {
 	checkFloat(motorSpeed, "motorSpeed")
 	changePart[revoluteJoint](id.JointId).motorSpeed = motorSpeed
+	recordJoint(id.JointId, opRevoluteJointSetMotorSpeed, &motorSpeed)
 }
 
 // GetMotorSpeed returns the speed of the motor, in radians per second.
@@ -215,6 +226,7 @@ func (id RevoluteJointId) GetMotorSpeed() float32 {
 func (id RevoluteJointId) SetMaxMotorTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[revoluteJoint](id.JointId).maxMotorTorque = torque
+	recordJoint(id.JointId, opRevoluteJointSetMaxMotorTorque, &torque)
 }
 
 // GetMaxMotorTorque returns the largest torque of the motor, in newton-meters.

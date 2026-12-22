@@ -58,7 +58,7 @@ func CreateSphericalJoint(worldId WorldId, def *SphericalJointDef) SphericalJoin
 
 	lowerAngle, upperAngle := limitAngles(def.LowerTwistAngle, def.UpperTwistAngle)
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return SphericalJointId{w.createJoint(&def.JointDef, &sphericalJoint{
+	id := w.createJoint(&def.JointDef, &sphericalJoint{
 		hertz:            def.Hertz,
 		dampingRatio:     def.DampingRatio,
 		targetRotation:   def.TargetRotation,
@@ -71,7 +71,9 @@ func CreateSphericalJoint(worldId WorldId, def *SphericalJointDef) SphericalJoin
 		enableConeLimit:  def.EnableConeLimit,
 		enableTwistLimit: def.EnableTwistLimit,
 		enableMotor:      def.EnableMotor,
-	})}
+	})
+	w.record(opCreateSphericalJoint, &worldId, def, &id)
+	return SphericalJointId{id}
 }
 
 func checkConeAngle(angle float32) {
@@ -83,6 +85,7 @@ func checkConeAngle(angle float32) {
 // EnableConeLimit turns the cone limit on or off.
 func (id SphericalJointId) EnableConeLimit(enable bool) {
 	d := changePart[sphericalJoint](id.JointId)
+	recordJoint(id.JointId, opSphericalJointEnableConeLimit, &enable)
 	if enable != d.enableConeLimit {
 		d.swingImpulse = 0
 	}
@@ -99,6 +102,7 @@ func (id SphericalJointId) IsConeLimitEnabled() bool {
 func (id SphericalJointId) SetConeLimit(angle float32) {
 	checkConeAngle(angle)
 	changePart[sphericalJoint](id.JointId).coneAngle = angle
+	recordJoint(id.JointId, opSphericalJointSetConeLimit, &angle)
 }
 
 // GetConeLimit returns the largest angle between the two z axes, in radians.
@@ -115,6 +119,7 @@ func (id SphericalJointId) GetConeAngle() float32 {
 // EnableTwistLimit turns the twist limits on or off.
 func (id SphericalJointId) EnableTwistLimit(enable bool) {
 	d := changePart[sphericalJoint](id.JointId)
+	recordJoint(id.JointId, opSphericalJointEnableTwistLimit, &enable)
 	if enable != d.enableTwistLimit {
 		d.lowerTwistImpulse, d.upperTwistImpulse = 0, 0
 	}
@@ -132,6 +137,7 @@ func (id SphericalJointId) SetTwistLimits(lower, upper float32) {
 	checkFloat(lower, "lower")
 	checkFloat(upper, "upper")
 	d := changePart[sphericalJoint](id.JointId)
+	recordJoint(id.JointId, opSphericalJointSetTwistLimits, &lower, &upper)
 	d.lowerTwistAngle, d.upperTwistAngle = limitAngles(lower, upper)
 }
 
@@ -156,6 +162,7 @@ func (id SphericalJointId) GetTwistAngle() float32 {
 // rotation.
 func (id SphericalJointId) EnableSpring(enable bool) {
 	d := changePart[sphericalJoint](id.JointId)
+	recordJoint(id.JointId, opSphericalJointEnableSpring, &enable)
 	if enable != d.enableSpring {
 		d.springImpulse = Vec3{}
 	}
@@ -174,6 +181,7 @@ func (id SphericalJointId) SetTargetRotation(targetRotation Quat) {
 		panic("box3d: SetTargetRotation needs a unit quaternion")
 	}
 	changePart[sphericalJoint](id.JointId).targetRotation = targetRotation
+	recordJoint(id.JointId, opSphericalJointSetTargetRotation, &targetRotation)
 }
 
 // GetTargetRotation returns the rotation that the spring wants.
@@ -185,6 +193,7 @@ func (id SphericalJointId) GetTargetRotation() Quat {
 func (id SphericalJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[sphericalJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opSphericalJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -197,6 +206,7 @@ func (id SphericalJointId) GetSpringHertz() float32 {
 func (id SphericalJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[sphericalJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opSphericalJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -207,6 +217,7 @@ func (id SphericalJointId) GetSpringDampingRatio() float32 {
 // EnableMotor turns the motor on or off.
 func (id SphericalJointId) EnableMotor(enable bool) {
 	d := changePart[sphericalJoint](id.JointId)
+	recordJoint(id.JointId, opSphericalJointEnableMotor, &enable)
 	if enable != d.enableMotor {
 		d.motorImpulse = Vec3{}
 	}
@@ -225,6 +236,7 @@ func (id SphericalJointId) SetMotorVelocity(motorVelocity Vec3) {
 		panic("box3d: SetMotorVelocity needs a valid velocity")
 	}
 	changePart[sphericalJoint](id.JointId).motorVelocity = motorVelocity
+	recordJoint(id.JointId, opSphericalJointSetMotorVelocity, &motorVelocity)
 }
 
 // GetMotorVelocity returns the angular velocity of the motor, in radians per
@@ -237,6 +249,7 @@ func (id SphericalJointId) GetMotorVelocity() Vec3 {
 func (id SphericalJointId) SetMaxMotorTorque(torque float32) {
 	checkNonNegative(torque, "torque")
 	changePart[sphericalJoint](id.JointId).maxMotorTorque = torque
+	recordJoint(id.JointId, opSphericalJointSetMaxMotorTorque, &torque)
 }
 
 // GetMaxMotorTorque returns the largest torque of the motor, in newton-meters.

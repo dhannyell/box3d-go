@@ -55,7 +55,7 @@ func CreatePrismaticJoint(worldId WorldId, def *PrismaticJointDef) PrismaticJoin
 	checkFloat(def.MotorSpeed, "MotorSpeed")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return PrismaticJointId{w.createJoint(&def.JointDef, &prismaticJoint{
+	id := w.createJoint(&def.JointDef, &prismaticJoint{
 		hertz:             def.Hertz,
 		dampingRatio:      def.DampingRatio,
 		targetTranslation: def.TargetTranslation,
@@ -66,12 +66,15 @@ func CreatePrismaticJoint(worldId WorldId, def *PrismaticJointDef) PrismaticJoin
 		enableSpring:      def.EnableSpring,
 		enableLimit:       def.EnableLimit,
 		enableMotor:       def.EnableMotor,
-	})}
+	})
+	w.record(opCreatePrismaticJoint, &worldId, def, &id)
+	return PrismaticJointId{id}
 }
 
 // EnableLimit turns the translation limits on or off.
 func (id PrismaticJointId) EnableLimit(enable bool) {
 	d := changePart[prismaticJoint](id.JointId)
+	recordJoint(id.JointId, opPrismaticJointEnableLimit, &enable)
 	if enable != d.enableLimit {
 		d.lowerImpulse, d.upperImpulse = 0, 0
 	}
@@ -88,6 +91,7 @@ func (id PrismaticJointId) SetLimits(lower, upper float32) {
 	checkFloat(lower, "lower")
 	checkFloat(upper, "upper")
 	d := changePart[prismaticJoint](id.JointId)
+	recordJoint(id.JointId, opPrismaticJointSetLimits, &lower, &upper)
 	d.lowerTranslation = MinFloat(lower, upper)
 	d.upperTranslation = MaxFloat(lower, upper)
 }
@@ -141,6 +145,7 @@ func (id PrismaticJointId) GetSpeed() float32 {
 // translation.
 func (id PrismaticJointId) EnableSpring(enable bool) {
 	d := changePart[prismaticJoint](id.JointId)
+	recordJoint(id.JointId, opPrismaticJointEnableSpring, &enable)
 	if enable != d.enableSpring {
 		d.springImpulse = 0
 	}
@@ -156,6 +161,7 @@ func (id PrismaticJointId) IsSpringEnabled() bool {
 func (id PrismaticJointId) SetTargetTranslation(translation float32) {
 	checkFloat(translation, "translation")
 	changePart[prismaticJoint](id.JointId).targetTranslation = translation
+	recordJoint(id.JointId, opPrismaticJointSetTargetTranslation, &translation)
 }
 
 // GetTargetTranslation returns the translation that the spring wants, in
@@ -168,6 +174,7 @@ func (id PrismaticJointId) GetTargetTranslation() float32 {
 func (id PrismaticJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[prismaticJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opPrismaticJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -180,6 +187,7 @@ func (id PrismaticJointId) GetSpringHertz() float32 {
 func (id PrismaticJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[prismaticJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opPrismaticJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -190,6 +198,7 @@ func (id PrismaticJointId) GetSpringDampingRatio() float32 {
 // EnableMotor turns the motor on or off.
 func (id PrismaticJointId) EnableMotor(enable bool) {
 	d := changePart[prismaticJoint](id.JointId)
+	recordJoint(id.JointId, opPrismaticJointEnableMotor, &enable)
 	if enable != d.enableMotor {
 		d.motorImpulse = 0
 	}
@@ -205,6 +214,7 @@ func (id PrismaticJointId) IsMotorEnabled() bool {
 func (id PrismaticJointId) SetMotorSpeed(motorSpeed float32) {
 	checkFloat(motorSpeed, "motorSpeed")
 	changePart[prismaticJoint](id.JointId).motorSpeed = motorSpeed
+	recordJoint(id.JointId, opPrismaticJointSetMotorSpeed, &motorSpeed)
 }
 
 // GetMotorSpeed returns the speed of the motor, in meters per second.
@@ -216,6 +226,7 @@ func (id PrismaticJointId) GetMotorSpeed() float32 {
 func (id PrismaticJointId) SetMaxMotorForce(force float32) {
 	checkNonNegative(force, "force")
 	changePart[prismaticJoint](id.JointId).maxMotorForce = force
+	recordJoint(id.JointId, opPrismaticJointSetMaxMotorForce, &force)
 }
 
 // GetMaxMotorForce returns the largest force of the motor, in newtons.

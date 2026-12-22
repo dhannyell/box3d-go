@@ -26,10 +26,12 @@ func CreateMoverJoint(worldId WorldId, def *MoverJointDef) MoverJointId {
 	checkNonNegative(def.MaxForce, "MaxForce")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return MoverJointId{w.createJoint(&def.JointDef, &moverJoint{
+	id := w.createJoint(&def.JointDef, &moverJoint{
 		linearVelocity: def.LinearVelocity,
 		maxForce:       def.MaxForce,
-	})}
+	})
+	w.record(opCreateMoverJoint, &worldId, def, &id)
+	return MoverJointId{id}
 }
 
 // SetLinearVelocity sets the velocity of body B relative to body A, in meters
@@ -39,6 +41,7 @@ func (id MoverJointId) SetLinearVelocity(velocity Vec3) {
 		panic("box3d: SetLinearVelocity needs a valid velocity")
 	}
 	changePart[moverJoint](id.JointId).linearVelocity = velocity
+	recordJoint(id.JointId, opMoverJointSetLinearVelocity, &velocity)
 }
 
 // GetLinearVelocity returns the velocity that the joint wants, in meters per
@@ -51,6 +54,7 @@ func (id MoverJointId) GetLinearVelocity() Vec3 {
 func (id MoverJointId) SetMaxVelocityForce(maxForce float32) {
 	checkNonNegative(maxForce, "maxForce")
 	changePart[moverJoint](id.JointId).maxForce = maxForce
+	recordJoint(id.JointId, opMoverJointSetMaxVelocityForce, &maxForce)
 }
 
 // GetMaxVelocityForce returns the largest force of the joint, in newtons.

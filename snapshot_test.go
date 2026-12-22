@@ -214,6 +214,7 @@ func TestDamagedSnapshot(t *testing.T) {
 // notInSnapshot lists the fields that a snapshot leaves out on purpose. The
 // test below fails for a new field that is neither here nor in the codec.
 var notInSnapshot = map[string]bool{
+	"world.recording": true,
 	// These belong to the application.
 	"world.userData": true, "body.userData": true, "shape.userData": true, "joint.userData": true,
 	"world.frictionCallback": true, "world.restitutionCallback": true, "world.customFilterCallback": true,

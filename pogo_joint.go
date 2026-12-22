@@ -32,7 +32,7 @@ func CreatePogoJoint(worldId WorldId, def *PogoJointDef) PogoJointId {
 	checkFloat(def.Velocity, "Velocity")
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return PogoJointId{w.createJoint(&def.JointDef, &pogoJoint{
+	id := w.createJoint(&def.JointDef, &pogoJoint{
 		normal:              def.Normal,
 		restLength:          def.RestLength,
 		hertz:               def.Hertz,
@@ -41,7 +41,9 @@ func CreatePogoJoint(worldId WorldId, def *PogoJointDef) PogoJointId {
 		maxCompressionForce: def.MaxCompressionForce,
 		impulse:             def.Impulse,
 		velocity:            def.Velocity,
-	})}
+	})
+	w.record(opCreatePogoJoint, &worldId, def, &id)
+	return PogoJointId{id}
 }
 
 func checkNormal(normal Vec3) {
@@ -54,6 +56,7 @@ func checkNormal(normal Vec3) {
 func (id PogoJointId) SetRestLength(length float32) {
 	checkNonNegative(length, "length")
 	changePart[pogoJoint](id.JointId).restLength = length
+	recordJoint(id.JointId, opPogoJointSetRestLength, &length)
 }
 
 // GetRestLength returns the length that the spring wants, in meters.
@@ -66,6 +69,7 @@ func (id PogoJointId) GetRestLength() float32 {
 func (id PogoJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[pogoJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opPogoJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -77,6 +81,7 @@ func (id PogoJointId) GetSpringHertz() float32 {
 func (id PogoJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[pogoJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opPogoJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -88,6 +93,7 @@ func (id PogoJointId) GetSpringDampingRatio() float32 {
 func (id PogoJointId) SetMaxTensionForce(force float32) {
 	checkNonNegative(force, "force")
 	changePart[pogoJoint](id.JointId).maxTensionForce = force
+	recordJoint(id.JointId, opPogoJointSetMaxTensionForce, &force)
 }
 
 // GetMaxTensionForce returns the largest force that pulls body B down, in
@@ -101,6 +107,7 @@ func (id PogoJointId) GetMaxTensionForce() float32 {
 func (id PogoJointId) SetMaxCompressionForce(force float32) {
 	checkNonNegative(force, "force")
 	changePart[pogoJoint](id.JointId).maxCompressionForce = force
+	recordJoint(id.JointId, opPogoJointSetMaxCompressionForce, &force)
 }
 
 // GetMaxCompressionForce returns the largest force that pushes body B up, in
@@ -114,6 +121,7 @@ func (id PogoJointId) GetMaxCompressionForce() float32 {
 func (id PogoJointId) SetNormal(normal Vec3) {
 	checkNormal(normal)
 	changePart[pogoJoint](id.JointId).normal = normal
+	recordJoint(id.JointId, opPogoJointSetNormal, &normal)
 }
 
 // GetNormal returns the normal of the ground.

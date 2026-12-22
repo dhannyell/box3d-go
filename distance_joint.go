@@ -54,7 +54,7 @@ func CreateDistanceJoint(worldId WorldId, def *DistanceJointDef) DistanceJointId
 	checkForceRange(def.LowerSpringForce, def.UpperSpringForce)
 
 	w := getWorldFromId(worldId).mustBeUnlocked()
-	return DistanceJointId{w.createJoint(&def.JointDef, &distanceJoint{
+	id := w.createJoint(&def.JointDef, &distanceJoint{
 		length:           MaxFloat(def.Length, LinearSlop),
 		hertz:            def.Hertz,
 		dampingRatio:     def.DampingRatio,
@@ -67,7 +67,9 @@ func CreateDistanceJoint(worldId WorldId, def *DistanceJointDef) DistanceJointId
 		enableSpring:     def.EnableSpring,
 		enableLimit:      def.EnableLimit,
 		enableMotor:      def.EnableMotor,
-	})}
+	})
+	w.record(opCreateDistanceJoint, &worldId, def, &id)
+	return DistanceJointId{id}
 }
 
 func checkForceRange(lower, upper float32) {
@@ -84,6 +86,7 @@ func (d *distanceJoint) clearImpulses() {
 func (id DistanceJointId) SetLength(length float32) {
 	checkFloat(length, "length")
 	d := changePart[distanceJoint](id.JointId)
+	recordJoint(id.JointId, opDistanceJointSetLength, &length)
 	d.length = ClampFloat(length, LinearSlop, Huge)
 	d.clearImpulses()
 }
@@ -102,6 +105,7 @@ func (id DistanceJointId) GetCurrentLength() float32 {
 // no motor.
 func (id DistanceJointId) EnableSpring(enable bool) {
 	changePart[distanceJoint](id.JointId).enableSpring = enable
+	recordJoint(id.JointId, opDistanceJointEnableSpring, &enable)
 }
 
 // IsSpringEnabled reports whether the joint is soft.
@@ -114,6 +118,7 @@ func (id DistanceJointId) IsSpringEnabled() bool {
 func (id DistanceJointId) SetSpringForceRange(lowerForce, upperForce float32) {
 	checkForceRange(lowerForce, upperForce)
 	d := changePart[distanceJoint](id.JointId)
+	recordJoint(id.JointId, opDistanceJointSetSpringForceRange, &lowerForce, &upperForce)
 	d.lowerSpringForce, d.upperSpringForce = lowerForce, upperForce
 }
 
@@ -128,6 +133,7 @@ func (id DistanceJointId) GetSpringForceRange() (lowerForce, upperForce float32)
 func (id DistanceJointId) SetSpringHertz(hertz float32) {
 	checkNonNegative(hertz, "hertz")
 	changePart[distanceJoint](id.JointId).hertz = hertz
+	recordJoint(id.JointId, opDistanceJointSetSpringHertz, &hertz)
 }
 
 // GetSpringHertz returns the stiffness of the spring, in cycles per second.
@@ -138,6 +144,7 @@ func (id DistanceJointId) GetSpringHertz() float32 { return readPart[distanceJoi
 func (id DistanceJointId) SetSpringDampingRatio(dampingRatio float32) {
 	checkNonNegative(dampingRatio, "dampingRatio")
 	changePart[distanceJoint](id.JointId).dampingRatio = dampingRatio
+	recordJoint(id.JointId, opDistanceJointSetSpringDampingRatio, &dampingRatio)
 }
 
 // GetSpringDampingRatio returns the damping of the spring.
@@ -148,6 +155,7 @@ func (id DistanceJointId) GetSpringDampingRatio() float32 {
 // EnableLimit turns the length range on or off. It needs the spring.
 func (id DistanceJointId) EnableLimit(enable bool) {
 	changePart[distanceJoint](id.JointId).enableLimit = enable
+	recordJoint(id.JointId, opDistanceJointEnableLimit, &enable)
 }
 
 // IsLimitEnabled reports whether the length range is on.
@@ -160,6 +168,7 @@ func (id DistanceJointId) SetLengthRange(minLength, maxLength float32) {
 	checkFloat(minLength, "minLength")
 	checkFloat(maxLength, "maxLength")
 	d := changePart[distanceJoint](id.JointId)
+	recordJoint(id.JointId, opDistanceJointSetLengthRange, &minLength, &maxLength)
 	minLength = ClampFloat(minLength, LinearSlop, Huge)
 	maxLength = ClampFloat(maxLength, LinearSlop, Huge)
 	d.minLength = MinFloat(minLength, maxLength)
@@ -180,6 +189,7 @@ func (id DistanceJointId) GetMaxLength() float32 {
 // EnableMotor turns the motor on or off. It needs the spring.
 func (id DistanceJointId) EnableMotor(enable bool) {
 	d := changePart[distanceJoint](id.JointId)
+	recordJoint(id.JointId, opDistanceJointEnableMotor, &enable)
 	if enable != d.enableMotor {
 		d.motorImpulse = 0
 	}
@@ -195,6 +205,7 @@ func (id DistanceJointId) IsMotorEnabled() bool {
 func (id DistanceJointId) SetMotorSpeed(motorSpeed float32) {
 	checkFloat(motorSpeed, "motorSpeed")
 	changePart[distanceJoint](id.JointId).motorSpeed = motorSpeed
+	recordJoint(id.JointId, opDistanceJointSetMotorSpeed, &motorSpeed)
 }
 
 // GetMotorSpeed returns the speed of the motor, in meters per second.
@@ -206,6 +217,7 @@ func (id DistanceJointId) GetMotorSpeed() float32 {
 func (id DistanceJointId) SetMaxMotorForce(force float32) {
 	checkNonNegative(force, "force")
 	changePart[distanceJoint](id.JointId).maxMotorForce = force
+	recordJoint(id.JointId, opDistanceJointSetMaxMotorForce, &force)
 }
 
 // GetMaxMotorForce returns the largest force of the motor, in newtons.
