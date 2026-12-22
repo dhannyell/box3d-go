@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>box3d-go samples</title>
+<title>box3d-go samples: Box3D physics in Go, in your browser</title>
+<meta name="description" content="Live samples of box3d-go, the Box3D 3D physics engine in pure Go. They run in the browser with WebAssembly and WebGPU.">
+<link rel="canonical" href="https://dhannyell.github.io/box3d-go/">
+<link rel="icon" href="data:,">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #181b21; }
   canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
@@ -24,7 +27,7 @@
     document.getElementById("canvas").style.display = "none";
   }
   async function start() {
-    if (!navigator.gpu) throw new Error("This page needs a browser with WebGPU.");
+    if (!navigator.gpu) throw new Error("These samples need a browser with WebGPU, for example a new Chrome, Edge or Safari.");
     const go = new Go();
     const result = await WebAssembly.instantiateStreaming(fetch("app.wasm"), go.importObject);
     // The WebGPU module reads the memory of the program through this name.

@@ -52,6 +52,22 @@ func TestEverySampleDraws(t *testing.T) {
 	}
 }
 
+// A link opens each sample, and a wrong link keeps the current one.
+func TestOpen(t *testing.T) {
+	a := newApp(t)
+	for i, entry := range a.entries {
+		a.Open(entry.Slug())
+		if a.index != i || a.Slug() != entry.Slug() {
+			t.Errorf("%s opened %s", entry.Slug(), a.Slug())
+		}
+	}
+	a.Open("joints/ball-and-chain")
+	a.Open("joints/nothing")
+	if name := a.entries[a.index].Name; name != "Ball and Chain" {
+		t.Errorf("got the sample %s", name)
+	}
+}
+
 type stepCounter struct {
 	samples.Sample
 	steps *int

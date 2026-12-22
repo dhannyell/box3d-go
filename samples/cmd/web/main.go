@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"syscall/js"
 
 	"github.com/dhannyell/webgpu/wgpu"
@@ -78,6 +79,7 @@ func run() error {
 		return err
 	}
 	connect(canvas, a)
+	followLink := connectLink(a)
 
 	// Nothing here releases the functions, because they work until the page
 	// closes.
@@ -98,6 +100,7 @@ func run() error {
 		}
 		if err == nil {
 			_, err = renderer.Draw(a.Frame(max(now-last, 0) / 1000))
+			followLink()
 		}
 		last = now
 		if err != nil {
@@ -109,6 +112,28 @@ func run() error {
 	})
 	window.Call("requestAnimationFrame", onFrame)
 	return <-failed
+}
+
+// connectLink opens the sample of the address, for example
+// "#joints/ball-and-chain". The result writes the current sample in the address.
+func connectLink(a *app.App) func() {
+	window := js.Global()
+	location := window.Get("location")
+	open := func() { a.Open(strings.TrimPrefix(location.Get("hash").String(), "#")) }
+	open()
+	written := ""
+	window.Call("addEventListener", "hashchange", js.FuncOf(func(js.Value, []js.Value) any {
+		open()
+		// A wrong link shows the same sample, so the address needs a correction.
+		written = ""
+		return nil
+	}))
+	return func() {
+		if slug := a.Slug(); slug != written {
+			written = slug
+			window.Get("history").Call("replaceState", nil, "", "#"+slug)
+		}
+	}
 }
 
 // connect sends the input of the page to the samples.
