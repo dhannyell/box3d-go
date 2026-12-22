@@ -1097,7 +1097,7 @@
 	b3World_CastRayClosest( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter );
 	b3World_CastShape( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &proxy, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, cast, NULL );
 	b3World_CastMover( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &pill, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, NULL, NULL );
-	b3World_CollideMover( world, (b3Vec3){ 0.25f, 1.0f, 0.25f }, &pill, filter, planes, NULL );
+	b3World_CollideMover( world, (b3Vec3){ 0.25f, 0.25f, 0.25f }, &pill, filter, planes, NULL );
 	filter.name = "ray";
 	b3World_OverlapAABB( world, ( b3AABB ){ { -4.0f, -1.0f, -4.0f }, { 4.0f, 6.0f, 4.0f } }, filter, overlap, NULL );
 	b3World_OverlapShape( world, (b3Vec3){ 0.25f, 2.0f, 0.25f }, &proxy, filter, overlap, NULL );
@@ -1105,7 +1105,7 @@
 	b3World_CastRayClosest( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter );
 	b3World_CastShape( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &proxy, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, cast, NULL );
 	b3World_CastMover( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &pill, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, overlap, NULL );
-	b3World_CollideMover( world, (b3Vec3){ 0.25f, 2.0f, 0.25f }, &pill, filter, planes, NULL );
+	b3World_CollideMover( world, (b3Vec3){ 0.25f, 0.5f, 0.25f }, &pill, filter, planes, NULL );
 	filter.name = "mover";
 	filter.id = 42;
 	b3World_OverlapAABB( world, ( b3AABB ){ { -4.0f, -1.0f, -4.0f }, { 4.0f, 6.0f, 4.0f } }, filter, overlap, NULL );
@@ -1114,7 +1114,7 @@
 	b3World_CastRayClosest( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter );
 	b3World_CastShape( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &proxy, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, cast, NULL );
 	b3World_CastMover( world, (b3Vec3){ 0.25f, 8.0f, 0.25f }, &pill, (b3Vec3){ 0.5f, -12.0f, 0.25f }, filter, overlap, NULL );
-	b3World_CollideMover( world, (b3Vec3){ 0.25f, 3.0f, 0.25f }, &pill, filter, planes, NULL );
+	b3World_CollideMover( world, (b3Vec3){ 0.25f, 2.5f, 0.25f }, &pill, filter, planes, NULL );
 
 	// The end
 	b3DestroyShape( capsuleShape, true );

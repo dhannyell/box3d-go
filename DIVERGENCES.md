@@ -469,3 +469,19 @@ divergence keeps its number and gains a `Resolved` line.
   in the reference, the callbacks of the application are not recorded.
 - Test: TestRecordingMatchesTheReference and TestRecordingHoldsTheStart in
   recording_test.go
+
+### D-030 The player reports errors, and it seeks from the start
+
+- File: replay.go, replay_ops.go and replay_query.go (upstream `replay.h` and
+  `replay.c`)
+- Tier: T2
+- Reason: the codec of the records works in both directions, so a record has one
+  description. A Go caller expects an error, and not only a false result.
+- Behaviour: `NewPlayer` and `Player.Err` give an error for damaged data and for
+  a new id that is not the recorded one. The calls check their arguments and
+  panic, and the player turns this into the error. A panic in a worker goroutine
+  still ends the program. A query that differs marks the frame of the next step,
+  also when no step follows. `SeekFrame` goes back by a restart, because there are
+  no keyframes yet.
+- Test: TestReplayOfEveryCall, TestReplayFindsTheFirstDifference and
+  TestDamagedRecording in replay_test.go

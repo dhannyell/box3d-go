@@ -36,8 +36,30 @@ to pure Go. It needs no cgo and has no dependencies.
 | Height fields for terrain, with holes and a material for each cell | Done |
 | Compound shapes: one static shape with thousands of parts | Done |
 | Debug draw: shapes, joints, contacts, forces and islands | Done |
+| Recording and replay, with a check of each step | Done |
 
 [PORTING.md](PORTING.md) has the order of the work and the state of each file.
+
+## Record and replay
+
+A recording holds the state of a world and the calls that change it. A player
+repeats them and finds the first frame that differs:
+
+```go
+var recording b3.Recording
+worldId.StartRecording(&recording)
+// Step the world as usual.
+worldId.StopRecording()
+
+player, err := b3.NewPlayer(recording.Bytes(), 1)
+if err != nil {
+	return err
+}
+defer player.Close()
+player.SeekFrame(120) // Draw player.WorldId() here.
+```
+
+The recording does not hold the callbacks of the application.
 
 ## Samples
 

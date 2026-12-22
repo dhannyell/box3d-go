@@ -8,7 +8,7 @@ type queryRecord struct {
 	recording *Recording
 	op        recordOp
 	filter    QueryFilter
-	writer    recordWriter
+	writer    recordCodec
 
 	// The place and the value of the number of results.
 	countOffset int
@@ -32,7 +32,7 @@ func (w *world) recordQuery(op recordOp, filter *QueryFilter, values ...any) *qu
 func (q *queryRecord) results() *queryRecord {
 	if q != nil {
 		q.countOffset = len(q.writer.data)
-		q.writer.u32(0)
+		q.writer.count(0, 0)
 	}
 	return q
 }
@@ -70,11 +70,11 @@ func (q *queryRecord) planes(shapeId ShapeId, planes []PlaneResult, answer bool)
 		return
 	}
 	q.hit(&shapeId)
-	q.writer.u32(uint32(len(planes)))
+	q.writer.count(len(planes), 0)
 	for i := range planes {
 		q.writer.values(&planes[i])
 	}
-	q.writer.bool(answer)
+	q.writer.bool(&answer)
 }
 
 // finish writes the record. The values come after the results.
@@ -134,8 +134,8 @@ func queryTagKey(id uint64, name string) uint64 {
 	return max(hashBytes(hashBytes(fnvOffsetBasis, idBytes[:]), name), 1)
 }
 
-func (t *queryTags) write(w *recordWriter) {
-	w.u32(uint32(len(t.items)))
+func (t *queryTags) write(w *recordCodec) {
+	w.count(len(t.items), 0)
 	for i := range t.items {
 		w.values(&t.items[i].key, &t.items[i].id, &t.items[i].name)
 	}

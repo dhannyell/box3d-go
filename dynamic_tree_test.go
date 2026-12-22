@@ -220,3 +220,18 @@ func TestEmptyDynamicTree(t *testing.T) {
 		t.Error("an empty tree has a content")
 	}
 }
+
+// Boxes this far away make the costs overflow. The search must not go below a
+// leaf then.
+func TestTreeSearchWhenTheCostOverflows(t *testing.T) {
+	const far = 1.7e38
+	tree := NewDynamicTree(60)
+	for i := range 60 {
+		corner := Vec3{X: float32(i % 7), Y: float32(i % 5), Z: float32(i % 3)}
+		if i%3 == 0 {
+			corner.X = far
+		}
+		tree.createProxy(AABB{LowerBound: corner, UpperBound: corner.Add(Vec3{1, 1, 1})}, 1, uint64(i), false)
+		validateTree(tree)
+	}
+}

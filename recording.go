@@ -6,7 +6,7 @@ import (
 )
 
 // Recording holds the calls that changed a world, and the state that the world
-// had at the start. A replay of the recording repeats the simulation.
+// had at the start. A [Player] repeats the simulation.
 //
 // The zero value is ready to use. Start it with [WorldId.StartRecording].
 //
@@ -18,7 +18,7 @@ type Recording struct {
 	mutex sync.Mutex
 
 	active bool
-	writer recordWriter
+	writer recordCodec
 
 	snapshotSize int
 	geometries   geometryTable
@@ -134,7 +134,7 @@ func (r *Recording) finish() {
 	r.tags = queryTags{}
 }
 
-// record writes one call. The values are pointers, see [recordWriter.values].
+// record writes one call. The values are pointers, see [recordCodec.values].
 // Without a recording it costs one test.
 func (w *world) record(op recordOp, values ...any) {
 	if w.recording != nil {

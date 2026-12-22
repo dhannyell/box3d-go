@@ -266,8 +266,9 @@ func (t *DynamicTree) findBestSibling(box AABB) int {
 			}
 		}
 
+		// The test of the second leaf counts only when a cost overflows.
 		next := 1
-		if lowerCost[0] < lowerCost[1] && !leaf[0] {
+		if !leaf[0] && (leaf[1] || lowerCost[0] < lowerCost[1]) {
 			next = 0
 		}
 		index = child1 + next
