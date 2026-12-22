@@ -75,8 +75,9 @@ amd64, a CPU with AVX2, and the experiment of Go for vector types:
 GOEXPERIMENT=simd go build -tags box3d_simd ./...
 ```
 
-The results are the same bits as without the tag. A stack of boxes steps about
-40% faster. On other architectures, the tag changes nothing.
+The results are the same bits as without the tag. On one worker, a pyramid of
+820 boxes steps about twice as fast. On other architectures, the tag changes
+nothing.
 
 ### Many workers
 
@@ -88,7 +89,7 @@ worldDef.WorkerCount = 0 // every core, up to b3.MaxWorkers
 ```
 
 Every worker count gives the same bits. A pyramid of 820 boxes steps about
-4.5 times faster with 8 workers. WebAssembly always uses one worker.
+4 times faster with 8 workers. WebAssembly always uses one worker.
 
 ## First world
 
