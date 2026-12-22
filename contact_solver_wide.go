@@ -1,7 +1,7 @@
 package b3
 
-// This file solves four contacts of one color at a time. The contacts do not
-// share a dynamic body. See contact_solver.go for the scalar form of the same
+// This file solves laneCount contacts of one color at a time. The contacts do
+// not share a dynamic body. See contact_solver.go for the scalar form of the same
 // stages, which the overflow color uses. The two forms order some operations
 // differently, so their bits differ.
 
@@ -21,9 +21,18 @@ type contactConstraintW struct {
 	invIA, invIB       symMat3W
 	rollingMass        symMat3W
 
+	surfaceW
+
+	// static selects the lanes with a static body.
+	static maskW
+}
+
+// surfaceW holds what the materials of each contact give.
+type surfaceW struct {
 	friction          floatW
 	rollingResistance floatW
 	restitution       floatW
+	tangentVelocity   vec3W
 }
 
 type manifoldConstraintW struct {
@@ -60,6 +69,17 @@ type pointConstraintW struct {
 	leverArm           floatW
 }
 
+// manifoldW and manifoldPointW hold what the prepare loads.
+type manifoldW struct {
+	normal, friction, rolling vec3W
+	twist, pointCounts        floatW
+}
+
+type manifoldPointW struct {
+	anchorA, anchorB          vec3W
+	separation, normalImpulse floatW
+}
+
 type bodyStateW struct {
 	v, w vec3W
 	dp   vec3W
@@ -68,33 +88,26 @@ type bodyStateW struct {
 
 func gatherBodies(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
 	var lanes [laneCount]*bodyState
-	for i, index := range indices {
-		lanes[i] = &identityState
-		if index != nullIndex {
-			lanes[i] = &states[index]
-		}
-	}
-	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
-	out.v.gather(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
-	out.w.gather(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
-	out.dp.gather(&a.deltaPosition, &b.deltaPosition, &c.deltaPosition, &d.deltaPosition)
-	out.dq.v.gather(&a.deltaRotation.V, &b.deltaRotation.V, &c.deltaRotation.V, &d.deltaRotation.V)
-	out.dq.s = makeW(a.deltaRotation.S, b.deltaRotation.S, c.deltaRotation.S, d.deltaRotation.S)
+	selectStates(states, indices, &lanes)
+	out.gatherVelocities(&lanes)
+	out.gatherMotion(&lanes)
 }
 
 // gatherVelocities loads only the velocities, for the stages that do not need
 // the motion of the sub-step.
 func gatherVelocities(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
 	var lanes [laneCount]*bodyState
+	selectStates(states, indices, &lanes)
+	out.gatherVelocities(&lanes)
+}
+
+func selectStates(states []bodyState, indices *[laneCount]int, lanes *[laneCount]*bodyState) {
 	for i, index := range indices {
 		lanes[i] = &identityState
 		if index != nullIndex {
 			lanes[i] = &states[index]
 		}
 	}
-	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
-	out.v.gather(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
-	out.w.gather(&a.angularVelocity, &b.angularVelocity, &c.angularVelocity, &d.angularVelocity)
 }
 
 // scatterBodies writes the velocities. It skips a body that is not dynamic,
@@ -108,8 +121,7 @@ func scatterBodies(states []bodyState, indices *[laneCount]int, body *bodyStateW
 			lanes[i] = &states[index]
 		}
 	}
-	a, b, c, d := lanes[0], lanes[1], lanes[2], lanes[3]
-	body.scatter(a, b, c, d)
+	body.scatter(&lanes)
 }
 
 // An empty lane reads these. Nothing writes to them.
@@ -131,6 +143,7 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 		contacts     [laneCount]*contact
 		simsA, simsB [laneCount]*bodySim
 		floors       [laneCount]float32
+		static       [laneCount]float32
 		sampleHits   bool
 	)
 	for lane := range laneCount {
@@ -145,21 +158,16 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 		indexA, indexB := decodeAwakeIndex(contact.encodedBodySimA), decodeAwakeIndex(contact.encodedBodySimB)
 		contacts[lane], simsA[lane], simsB[lane] = contact, context.solverSim(indexA), context.solverSim(indexB)
 		c.contactIds[lane], c.indexA[lane], c.indexB[lane] = contact.contactId, indexA, indexB
+		static[lane] = maskLane(indexA == nullIndex || indexB == nullIndex)
 		floors[lane] = separationFloor(simsA[lane], simsB[lane])
 		sampleHits = sampleHits || contact.flags&simEnableHitEvent != 0
 	}
 
-	c.invMassA = makeW(simsA[0].invMass, simsA[1].invMass, simsA[2].invMass, simsA[3].invMass)
-	c.invMassB = makeW(simsB[0].invMass, simsB[1].invMass, simsB[2].invMass, simsB[3].invMass)
-	c.invIA = gatherSymMat3(&simsA[0].invInertiaWorld, &simsA[1].invInertiaWorld, &simsA[2].invInertiaWorld, &simsA[3].invInertiaWorld)
-	c.invIB = gatherSymMat3(&simsB[0].invInertiaWorld, &simsB[1].invInertiaWorld, &simsB[2].invInertiaWorld, &simsB[3].invInertiaWorld)
-
-	c0, c1, c2, c3 := contacts[0], contacts[1], contacts[2], contacts[3]
-	c.friction = makeW(c0.friction, c1.friction, c2.friction, c3.friction)
-	c.restitution = makeW(c0.restitution, c1.restitution, c2.restitution, c3.restitution)
-	c.rollingResistance = makeW(c0.rollingResistance, c1.rollingResistance, c2.rollingResistance, c3.rollingResistance)
-	var tangentVelocity vec3W
-	tangentVelocity.gather(&c0.tangentVelocity, &c1.tangentVelocity, &c2.tangentVelocity, &c3.tangentVelocity)
+	floor, warmStartScale := fromLanes(&floors), splatW(context.warmStartScale)
+	c.static = fromLanes(&static).greater(floatW{})
+	gatherMass(&simsA, &c.invMassA, &c.invIA)
+	gatherMass(&simsB, &c.invMassB, &c.invIB)
+	c.gatherSurface(&contacts)
 
 	invI := c.invIA.add(&c.invIB)
 	if !c.rollingResistance.isZero() {
@@ -168,14 +176,13 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 
 	for i := range c.manifolds {
 		var manifolds [laneCount]*Manifold
-		for lane, contact := range contacts {
+		for lane, contact := range &contacts {
 			manifolds[lane] = &zeroManifold
 			if i < len(contact.manifolds) {
 				manifolds[lane] = &contact.manifolds[i]
 			}
 		}
-		c.manifolds[i].prepare(c, &manifolds, &invI, &tangentVelocity,
-			makeW(floors[0], floors[1], floors[2], floors[3]), splatW(context.warmStartScale))
+		c.manifolds[i].prepare(c, &manifolds, &invI, floor, warmStartScale)
 	}
 
 	sampleRestitution := !c.restitution.where(c.restitution.greater(floatW{})).isZero()
@@ -184,6 +191,7 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 	if sampleHits || sampleRestitution {
 		c.sampleVelocities(context.states, &contacts)
 	}
+	clearUpper()
 }
 
 // sampleVelocities keeps the normal velocities before the step. The contacts
@@ -191,6 +199,7 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 func (c *contactConstraintW) sampleVelocities(states []bodyState, contacts *[laneCount]*contact) {
 	var bodyA, bodyB bodyStateW
 	var vrA, vrB vec3W
+	var velocities [laneCount]float32
 	gatherVelocities(states, &c.indexA, &bodyA)
 	gatherVelocities(states, &c.indexB, &bodyB)
 	for i := range c.manifolds {
@@ -204,7 +213,7 @@ func (c *contactConstraintW) sampleVelocities(states []bodyState, contacts *[lan
 			vrB.subFrom(&vrA)
 			p.relativeVelocity = dotP(&m.normal, &vrB)
 
-			velocities := p.relativeVelocity.lanes()
+			p.relativeVelocity.store(&velocities)
 			for lane, contact := range contacts {
 				if contact.flags&simEnableHitEvent != 0 && i < len(contact.manifolds) {
 					contact.manifolds[i].Points[j].NormalVelocity = velocities[lane]
@@ -215,56 +224,50 @@ func (c *contactConstraintW) sampleVelocities(states []bodyState, contacts *[lan
 }
 
 func (m *manifoldConstraintW) prepare(
-	c *contactConstraintW, manifolds *[laneCount]*Manifold, invI *symMat3W,
-	tangentVelocity *vec3W, floor, warmStartScale floatW,
+	c *contactConstraintW, manifolds *[laneCount]*Manifold, invI *symMat3W, floor, warmStartScale floatW,
 ) {
-	m0, m1, m2, m3 := manifolds[0], manifolds[1], manifolds[2], manifolds[3]
-	one := splatW(1)
-
-	m.normal.gather(&m0.Normal, &m1.Normal, &m2.Normal, &m3.Normal)
+	var in manifoldW
+	in.gather(manifolds)
+	m.normal = in.normal
 	m.tangent1 = perpW(m.normal)
 	m.tangent2.setCross(&m.tangent1, &m.normal)
-	m.tangentVelocity = vec2W{dotP(tangentVelocity, &m.tangent1), dotP(tangentVelocity, &m.tangent2)}
-
-	var friction vec3W
-	friction.gather(&m0.FrictionImpulse, &m1.FrictionImpulse, &m2.FrictionImpulse, &m3.FrictionImpulse)
-	var rolling vec3W
-	rolling.gather(&m0.RollingImpulse, &m1.RollingImpulse, &m2.RollingImpulse, &m3.RollingImpulse)
+	m.tangentVelocity = vec2W{dotP(&c.tangentVelocity, &m.tangent1), dotP(&c.tangentVelocity, &m.tangent2)}
 	m.frictionImpulse = vec2W{
-		warmStartScale.mul(dotP(&friction, &m.tangent1)),
-		warmStartScale.mul(dotP(&friction, &m.tangent2)),
+		warmStartScale.mul(dotP(&in.friction, &m.tangent1)),
+		warmStartScale.mul(dotP(&in.friction, &m.tangent2)),
 	}
-	m.twistImpulse = warmStartScale.mul(makeW(m0.TwistImpulse, m1.TwistImpulse, m2.TwistImpulse, m3.TwistImpulse))
+	m.twistImpulse = warmStartScale.mul(in.twist)
 
-	m.pointCount = max(m0.PointCount, m1.PointCount, m2.PointCount, m3.PointCount)
-	pointCounts := makeW(float32(m0.PointCount), float32(m1.PointCount), float32(m2.PointCount), float32(m3.PointCount))
+	m.pointCount = 0
+	for _, manifold := range manifolds {
+		m.pointCount = max(m.pointCount, manifold.PointCount)
+	}
+	pointCounts := in.pointCounts
 	m.rollingMask = c.rollingResistance.greater(floatW{}).and(pointCounts.greater(floatW{}))
-	m.rollingImpulse.setScaled(&rolling, warmStartScale)
+	m.rollingImpulse.setScaled(&in.rolling, warmStartScale)
 	m.rollingImpulse.keep(m.rollingMask)
 
 	var centerA, centerB, arm, rnA, rnB, mass vec3W
 	var totalWeight floatW
+	var point manifoldPointW
 	for i := range m.pointCount {
 		p := &m.points[i]
-		p0, p1, p2, p3 := &m0.Points[i], &m1.Points[i], &m2.Points[i], &m3.Points[i]
-		mask := pointCounts.greater(splatW(float32(i)))
-
-		p.anchorA.gather(&p0.AnchorA, &p1.AnchorA, &p2.AnchorA, &p3.AnchorA)
+		mask := pointCounts.greater(indexW(i))
+		point.gather(manifolds, i)
+		p.anchorA, p.anchorB = point.anchorA, point.anchorB
 		p.anchorA.keep(mask)
-		p.anchorB.gather(&p0.AnchorB, &p1.AnchorB, &p2.AnchorB, &p3.AnchorB)
 		p.anchorB.keep(mask)
-		separation := makeW(p0.Separation, p1.Separation, p2.Separation, p3.Separation).where(mask)
-		impulse := makeW(p0.NormalImpulse, p1.NormalImpulse, p2.NormalImpulse, p3.NormalImpulse).where(mask)
+		separation, impulse := point.separation.where(mask), point.normalImpulse.where(mask)
 
-		weight := splatW(2).sub(separation.mul(splatW(1 / SpeculativeDistance)))
-		weight = weight.max(splatW(minFrictionWeight)).min(one).where(mask)
+		weight := twoW().sub(separation.mul(speculativeW()))
+		weight = weight.max(minFrictionW()).min(oneW()).where(mask)
 		centerA.addScaled(&p.anchorA, weight)
 		centerB.addScaled(&p.anchorB, weight)
 		totalWeight = totalWeight.add(weight)
 
 		arm = p.anchorB
 		arm.subFrom(&p.anchorA)
-		lifted := separation.blend(separation.max(floor), separation.greater(splatW(toiRigidSeparationLimit)))
+		lifted := separation.blend(separation.max(floor), separation.greater(toiW()))
 		p.baseSeparation = lifted.sub(dotP(&arm, &m.normal))
 		p.normalImpulse = warmStartScale.mul(impulse)
 		p.totalNormalImpulse, p.relativeVelocity, p.restitutionImpulse = floatW{}, floatW{}, floatW{}
@@ -275,18 +278,18 @@ func (m *manifoldConstraintW) prepare(
 		k := c.invMassA.add(c.invMassB).add(dotP(&rnA, &mass))
 		mass.setMul(&c.invIB, &rnB)
 		k = k.add(dotP(&rnB, &mass))
-		p.normalMass = one.div(k).where(k.greater(floatW{}).and(mask))
+		p.normalMass = oneW().div(k).where(k.greater(floatW{}).and(mask))
 	}
 
 	// An empty lane has no weight.
 	hasPoints := totalWeight.greater(floatW{})
-	invWeight := one.div(totalWeight).where(hasPoints)
+	invWeight := oneW().div(totalWeight).where(hasPoints)
 	m.centerA.setScaled(&centerA, invWeight)
 	m.centerB.setScaled(&centerB, invWeight)
 	for i := range m.pointCount {
 		arm = m.points[i].anchorA
 		arm.subFrom(&m.centerA)
-		m.points[i].leverArm = dotP(&arm, &arm).sqrt().where(pointCounts.greater(splatW(float32(i))))
+		m.points[i].leverArm = dotP(&arm, &arm).sqrt().where(pointCounts.greater(indexW(i)))
 	}
 
 	var rtA1, rtA2, rtB1, rtB2, iArtA2, iBrtB2 vec3W
@@ -304,12 +307,12 @@ func (m *manifoldConstraintW) prepare(
 	kyy := invMass.add(dotP(&rtA2, &iArtA2)).add(dotP(&rtB2, &iBrtB2))
 	kxy := dotP(&rtA1, &iArtA2).add(dotP(&rtB1, &iBrtB2))
 	det := kxx.mul(kyy).sub(kxy.mul(kxy))
-	invDet := one.div(det).where(det.abs().greater(splatW(scalarTiny)).and(hasPoints))
+	invDet := oneW().div(det).where(det.abs().greater(tinyW()).and(hasPoints))
 	m.tangentMass = symMat2W{xx: invDet.mul(kyy), xy: invDet.mul(kxy).neg(), yy: invDet.mul(kxx)}
 
 	mass.setMul(invI, &m.normal)
 	kTwist := dotP(&m.normal, &mass)
-	m.twistMass = one.div(kTwist).where(kTwist.greater(floatW{}))
+	m.twistMass = oneW().div(kTwist).where(kTwist.greater(floatW{}))
 }
 
 // normalMoments returns the sum of the normal impulses, and sets the sums of the
@@ -378,6 +381,7 @@ func warmStartContactsW(constraints []contactConstraintW, context *stepContext) 
 		scatterBodies(context.states, &c.indexA, &bodyA)
 		scatterBodies(context.states, &c.indexB, &bodyB)
 	}
+	clearUpper()
 }
 
 // normalMotion holds what the points of one manifold share in a sub-step. The
@@ -402,7 +406,10 @@ func (p *pointConstraintW) separation(motion *normalMotion) floatW {
 
 // pushContactsW keeps the shapes apart. See pushOverflow.
 func pushContactsW(constraints []contactConstraintW, context *stepContext) {
-	soft := softnessW{invH: splatW(context.invH), contactSpeed: splatW(-context.world.contactSpeed)}
+	soft := softnessW{
+		invH: splatW(context.invH), contactSpeed: splatW(-context.world.contactSpeed),
+		normal: spreadSoftness(&context.contactSoftness), stiff: spreadSoftness(&context.staticSoftness),
+	}
 	var bodyA, bodyB bodyStateW
 	var motion normalMotion
 	var relative, push vec3W
@@ -410,7 +417,7 @@ func pushContactsW(constraints []contactConstraintW, context *stepContext) {
 		c := &constraints[i]
 		gatherBodies(context.states, &c.indexA, &bodyA)
 		gatherBodies(context.states, &c.indexB, &bodyB)
-		soft.set(context, c)
+		soft.set(c.static)
 
 		for j := range c.manifolds {
 			m := &c.manifolds[j]
@@ -427,26 +434,33 @@ func pushContactsW(constraints []contactConstraintW, context *stepContext) {
 		scatterBodies(context.states, &c.indexA, &bodyA)
 		scatterBodies(context.states, &c.indexB, &bodyB)
 	}
+	clearUpper()
 }
 
 // softnessW holds what the push needs beside the constraint.
 type softnessW struct {
+	springW
+	normal, stiff      springW
+	contactSpeed, invH floatW
+}
+
+type springW struct {
 	biasRate, massScale, impulseScale floatW
-	contactSpeed, invH                floatW
+}
+
+func spreadSoftness(s *softness) springW {
+	return springW{
+		biasRate:  splatW(float32(s.massScale * s.biasRate)),
+		massScale: splatW(s.massScale), impulseScale: splatW(s.impulseScale),
+	}
 }
 
 // set sets the softness of each lane. A contact with a static body is stiffer,
 // so that the bodies do not get pushed through the ground.
-func (s *softnessW) set(context *stepContext, c *contactConstraintW) {
-	var static [laneCount]float32
-	for lane := range static {
-		static[lane] = maskLane(c.indexA[lane] == nullIndex || c.indexB[lane] == nullIndex)
-	}
-	mask := makeW(static[0], static[1], static[2], static[3]).greater(floatW{})
-	soft, stiff := &context.contactSoftness, &context.staticSoftness
-	s.biasRate = splatW(float32(soft.massScale*soft.biasRate)).blend(splatW(float32(stiff.massScale*stiff.biasRate)), mask)
-	s.massScale = splatW(soft.massScale).blend(splatW(stiff.massScale), mask)
-	s.impulseScale = splatW(soft.impulseScale).blend(splatW(stiff.impulseScale), mask)
+func (s *softnessW) set(static maskW) {
+	s.biasRate = s.normal.biasRate.blend(s.stiff.biasRate, static)
+	s.massScale = s.normal.massScale.blend(s.stiff.massScale, static)
+	s.impulseScale = s.normal.impulseScale.blend(s.stiff.impulseScale, static)
 }
 
 // solveContactsW solves the contacts again without the push, and then the friction.
@@ -485,10 +499,10 @@ func solveContactsW(constraints []contactConstraintW, context *stepContext) {
 		scatterBodies(context.states, &c.indexA, &bodyA)
 		scatterBodies(context.states, &c.indexB, &bodyB)
 	}
+	clearUpper()
 }
 
 func (m *manifoldConstraintW) solveRolling(c *contactConstraintW, totalImpulse floatW, bodyA, bodyB *bodyStateW) {
-	epsilon := splatW(scalarEpsilon)
 	oldImpulse := m.rollingImpulse
 	spin := bodyA.w
 	spin.subFrom(&bodyB.w)
@@ -497,8 +511,8 @@ func (m *manifoldConstraintW) solveRolling(c *contactConstraintW, totalImpulse f
 
 	maxImpulse := c.rollingResistance.mul(totalImpulse)
 	lengthSq := dotP(&newImpulse, &newImpulse)
-	tooLong := lengthSq.greater(epsilon.add(maxImpulse.mul(maxImpulse)))
-	scale := splatW(1).blend(maxImpulse.div(lengthSq.sqrt().add(epsilon)), tooLong)
+	tooLong := lengthSq.greater(epsilonW().add(maxImpulse.mul(maxImpulse)))
+	scale := oneW().blend(maxImpulse.div(lengthSq.sqrt().add(epsilonW())), tooLong)
 
 	// The mask keeps a negative zero out of the lanes without resistance.
 	m.rollingImpulse.setScaled(&newImpulse, scale)
@@ -570,34 +584,50 @@ func restituteContactsW(constraints []contactConstraintW, context *stepContext) 
 		scatterBodies(context.states, &c.indexA, &bodyA)
 		scatterBodies(context.states, &c.indexB, &bodyB)
 	}
+	clearUpper()
+}
+
+// impulsesW holds the impulses of one manifold, one array for each number.
+type impulsesW struct {
+	friction, rolling [3][laneCount]float32
+	twist             [laneCount]float32
+	normal, total     [MaxManifoldPoints][laneCount]float32
+}
+
+func (r *impulsesW) load(m *manifoldConstraintW) {
+	var friction vec3W
+	friction.setScaled(&m.tangent1, m.frictionImpulse.x)
+	friction.addScaled(&m.tangent2, m.frictionImpulse.y)
+	friction.store(&r.friction)
+	m.rollingImpulse.store(&r.rolling)
+	m.twistImpulse.store(&r.twist)
+	for i := range m.pointCount {
+		m.points[i].normalImpulse.store(&r.normal[i])
+		m.points[i].totalNormalImpulse.store(&r.total[i])
+	}
 }
 
 // storeContactsW keeps the impulses for the next step and for the
 // application. It adds the contacts that hit to hits.
 func storeContactsW(constraints []contactConstraintW, context *stepContext, hits *bitSet) {
 	w := context.world
+	var out impulsesW
 	for i := range constraints {
 		constraint := &constraints[i]
 		for j := range constraint.manifolds {
-			m := &constraint.manifolds[j]
-			friction := m.tangent1.mul(m.frictionImpulse.x).add(m.tangent2.mul(m.frictionImpulse.y)).lanes()
-			twist, rolling := m.twistImpulse.lanes(), m.rollingImpulse.lanes()
-			var impulses, totals [MaxManifoldPoints][laneCount]float32
-			for k := range m.pointCount {
-				impulses[k], totals[k] = m.points[k].normalImpulse.lanes(), m.points[k].totalNormalImpulse.lanes()
-			}
-
+			out.load(&constraint.manifolds[j])
+			clearUpper()
 			for lane, contactId := range constraint.contactIds {
 				if contactId == nullIndex || j >= len(w.contacts[contactId].manifolds) {
 					continue
 				}
 				manifold := &w.contacts[contactId].manifolds[j]
-				manifold.FrictionImpulse = friction[lane]
-				manifold.TwistImpulse = twist[lane]
-				manifold.RollingImpulse = rolling[lane]
+				manifold.FrictionImpulse = Vec3{out.friction[0][lane], out.friction[1][lane], out.friction[2][lane]}
+				manifold.TwistImpulse = out.twist[lane]
+				manifold.RollingImpulse = Vec3{out.rolling[0][lane], out.rolling[1][lane], out.rolling[2][lane]}
 				for k := range manifold.PointCount {
-					manifold.Points[k].NormalImpulse = impulses[k][lane]
-					manifold.Points[k].TotalNormalImpulse = totals[k][lane]
+					manifold.Points[k].NormalImpulse = out.normal[k][lane]
+					manifold.Points[k].TotalNormalImpulse = out.total[k][lane]
 				}
 			}
 		}

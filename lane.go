@@ -1,7 +1,7 @@
 package b3
 
-// laneCount is the number of contacts that the wide solver handles together.
-const laneCount = 4
+// laneCount, in lane_scalar.go and lane_simd.go, is the number of contacts that
+// the wide solver handles together. It does not change the bits of a world.
 
 // maskLane returns the mask of one lane.
 func maskLane(a bool) float32 {
@@ -33,16 +33,6 @@ type symMat3W struct {
 	xx, xy, xz, yy, yz, zz floatW
 }
 
-// gather puts one vector in each lane. It stores one axis at a time, because a
-// literal of a vec3W goes through the stack.
-func (r *vec3W) gather(a, b, c, d *Vec3) {
-	r.x = makeW(a.X, b.X, c.X, d.X)
-	r.y = makeW(a.Y, b.Y, c.Y, d.Y)
-	r.z = makeW(a.Z, b.Z, c.Z, d.Z)
-}
-
-func (a vec3W) add(b vec3W) vec3W { return vec3W{a.x.add(b.x), a.y.add(b.y), a.z.add(b.z)} }
-
 func (a vec3W) mul(s floatW) vec3W { return vec3W{s.mul(a.x), s.mul(a.y), s.mul(a.z)} }
 
 func dotW(a, b vec3W) floatW { return a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul(b.z)) }
@@ -50,26 +40,14 @@ func dotW(a, b vec3W) floatW { return a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul
 // perpW returns a unit vector perpendicular to the unit vector of each lane,
 // and zero for a zero vector. See Perp.
 func perpW(a vec3W) vec3W {
-	half := splatW(0.5)
-	mask := half.less(a.x.abs())
+	mask := halfW().less(a.x.abs())
 	p := vec3W{
 		x: a.y.where(mask),
 		y: a.z.blend(a.x.neg(), mask),
 		z: a.y.neg().blend(floatW{}, mask),
 	}
 	lengthSquared := dotW(p, p)
-	return p.mul(splatW(1).div(lengthSquared.sqrt()).where(lengthSquared.greater(splatW(scalarTiny))))
-}
-
-func gatherSymMat3(a, b, c, d *Mat3) symMat3W {
-	return symMat3W{
-		xx: makeW(a.Cx.X, b.Cx.X, c.Cx.X, d.Cx.X),
-		xy: makeW(a.Cx.Y, b.Cx.Y, c.Cx.Y, d.Cx.Y),
-		xz: makeW(a.Cx.Z, b.Cx.Z, c.Cx.Z, d.Cx.Z),
-		yy: makeW(a.Cy.Y, b.Cy.Y, c.Cy.Y, d.Cy.Y),
-		yz: makeW(a.Cy.Z, b.Cy.Z, c.Cy.Z, d.Cy.Z),
-		zz: makeW(a.Cz.Z, b.Cz.Z, c.Cz.Z, d.Cz.Z),
-	}
+	return p.mul(oneW().div(lengthSquared.sqrt()).where(lengthSquared.greater(tinyW())))
 }
 
 func (m *symMat3W) add(b *symMat3W) symMat3W {
@@ -89,7 +67,7 @@ func (m *symMat3W) invert() symMat3W {
 	zz := m.xx.mul(m.yy).sub(m.xy.mul(m.xy))
 
 	det := m.xx.mul(xx).add(m.xy.mul(xy).add(m.xz.mul(xz)))
-	inv := splatW(1).div(det).where(det.abs().greater(splatW(scalarTiny)))
+	inv := oneW().div(det).where(det.abs().greater(tinyW()))
 	return symMat3W{
 		xx: inv.mul(xx), xy: inv.mul(xy), xz: inv.mul(xz),
 		yy: inv.mul(yy), yz: inv.mul(yz), zz: inv.mul(zz),
@@ -120,6 +98,12 @@ func (r *vec3W) addScaled(a *vec3W, s floatW) {
 // subScaled subtracts s * a from r.
 func (r *vec3W) subScaled(a *vec3W, s floatW) {
 	r.x, r.y, r.z = r.x.sub(s.mul(a.x)), r.y.sub(s.mul(a.y)), r.z.sub(s.mul(a.z))
+}
+
+func (r *vec3W) store(out *[3][laneCount]float32) {
+	r.x.store(&out[0])
+	r.y.store(&out[1])
+	r.z.store(&out[2])
 }
 
 // keep sets the lanes outside the mask to zero.
