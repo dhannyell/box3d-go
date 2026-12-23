@@ -1,6 +1,9 @@
 package b3
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // separatingAxis is a direction with the distance between two shapes along it.
 type separatingAxis struct {
@@ -31,30 +34,35 @@ type axisQuery struct {
 	separatedFeature SeparatingFeature
 }
 
+// featureSet is a set of faces or of full edges of a hull, with one bit for each.
+type featureSet [2]uint64
+
+// firstFeatures returns the set of the first features.
+func firstFeatures(count int) featureSet {
+	if count <= 64 {
+		return featureSet{1<<count - 1}
+	}
+	return featureSet{math.MaxUint64, 1<<(count-64) - 1}
+}
+
+func (s *featureSet) count() int { return bits.OnesCount64(s[0]) + bits.OnesCount64(s[1]) }
+
+// next returns the first feature of the set from i on, or nullIndex.
+func (s *featureSet) next(i int) int {
+	for ; i < 128; i = (i | 63) + 1 {
+		if word := s[i>>6&1] >> (i & 63); word != 0 {
+			return i + bits.TrailingZeros64(word)
+		}
+	}
+	return nullIndex
+}
+
 // parallelEdgeTolerance is the sine below which two edges are parallel.
 const parallelEdgeTolerance float32 = 0.005
 
-// hullSupport returns the distance of a face to another hull, and the vertex
-// of that hull that is the closest. The direction points out of the other hull.
-//
-// The search replaces the low bits of each projection with the index of its
-// vertex, so near ties go to the smallest index. The bias keeps the values
-// positive, because the bits of a negative number sort the other way.
-func hullSupport(hull *HullData, direction Vec3, planeSeparation float32) (float32, int) {
-	const indexMask = MaxHullVertices - 1
-
-	bias := direction.Dot(AABBCenter(hull.aabb)) + float32(1.0625*Abs(direction).Dot(AABBExtents(hull.aabb)))
-	minValue := float32(math.Inf(1))
-	for i, p := range hull.points {
-		bits := math.Float32bits(bias-direction.Dot(p))&^indexMask | uint32(i)
-		if value := math.Float32frombits(bits); value < minValue {
-			minValue = value
-		}
-	}
-
-	vertex := int(math.Float32bits(minValue) & indexMask)
-	return planeSeparation - direction.Dot(hull.points[vertex]), vertex
-}
+// parallelArcTolerance is the squared sine below which the two faces of an edge
+// are parallel.
+const parallelArcTolerance float32 = 1e-4
 
 // faceAxes tests the face normals of one hull against the other hull.
 type faceAxes struct {
@@ -95,19 +103,14 @@ func (f *faceAxes) best(centerDelta Vec3, radiusBound, floor float32, earlyRetur
 	var seed separatingAxis
 	seedFace := 0
 	if earlyReturn {
-		maxDot := f.hull.planes[0].Normal.Dot(centerDelta)
-		for i := 1; i < len(f.hull.planes); i++ {
-			if dot := f.hull.planes[i].Normal.Dot(centerDelta); dot > maxDot {
-				maxDot = dot
-				seedFace = i
-			}
-		}
+		seedFace = max(findHullSupportFace(f.hull, centerDelta), 0)
 		seed = f.axis(seedFace)
 		floor = MinFloat(MaxFloat(seed.separation, floor), SpeculativeDistance)
 	}
 
-	for i := range f.hull.planes {
-		if f.hull.planes[i].Normal.Dot(centerDelta)-radiusBound < MaxFloat(floor, best.separation) {
+	faces := f.hull.facesAbove(centerDelta, radiusBound, floor)
+	for i := faces.next(0); i != nullIndex; i = faces.next(i + 1) {
+		if f.hull.planes[i].Normal.Dot(centerDelta)-radiusBound < best.separation {
 			continue
 		}
 
@@ -123,51 +126,6 @@ func (f *faceAxes) best(centerDelta Vec3, radiusBound, floor float32, earlyRetur
 		}
 	}
 	return best, seed.indexB
-}
-
-// edgeCanSeparate tells whether an axis between the two face normals of an
-// edge can reach a bound. The values a1 and a2 are the distances of a point to
-// the two faces, and c is the cosine between the normals.
-//
-// The largest distance over the arc is at one end, or where its derivative is
-// zero. See https://box2d.org/posts/2026/09/inscribed-spheres/.
-func edgeCanSeparate(a1, a2, c, bound float32) bool {
-	const parallelTolerance float32 = 1e-4
-
-	hi := MaxFloat(a1, a2)
-	if hi >= bound {
-		return true
-	}
-
-	// The maximum is inside the arc only when u is not negative.
-	u := MinFloat(a1, a2) - float32(c*hi)
-	if !(u >= 0) {
-		return false
-	}
-
-	// An arc that is almost a point gives a bad quotient, so keep the edge.
-	s := 1 - float32(c*c)
-	boundTerm := float32((bound - hi) * (bound + hi))
-	return u*u >= boundTerm*s || s < parallelTolerance
-}
-
-// cullEdges keeps the edges that can separate a point of the other hull by the
-// bound. It reuses the memory of the list.
-func (h *HullData) cullEdges(edges []uint8, point Vec3, bound float32) []uint8 {
-	var distances [MaxHullFaces]float32
-	for i, plane := range h.planes {
-		distances[i] = planeSeparation(plane, point)
-	}
-
-	kept := edges[:0]
-	for _, i := range edges {
-		a1 := distances[h.edges[i].Face]
-		a2 := distances[h.edges[i+1].Face]
-		if edgeCanSeparate(a1, a2, h.edgeCosines[i>>1], bound) {
-			kept = append(kept, i)
-		}
-	}
-	return kept
 }
 
 // computeSeparatingAxis finds the axis along which two hulls are the farthest
@@ -214,16 +172,7 @@ func computeSeparatingAxis(hullA, hullB *HullData, transformBtoA Transform, earl
 		return res
 	}
 
-	var bufferA, bufferB [MaxHullEdges]uint8
-	edgesA := bufferA[:len(hullA.edges)/2]
-	for i := range edgesA {
-		edgesA[i] = uint8(2 * i)
-	}
-	edgesB := bufferB[:len(hullB.edges)/2]
-	for i := range edgesB {
-		edgesB[i] = uint8(2 * i)
-	}
-
+	edgesA, edgesB := firstFeatures(len(hullA.edges)/2), firstFeatures(len(hullB.edges)/2)
 	if earlyReturn {
 		maxFaceSeparation := MaxFloat(faceA.separation, faceB.separation)
 		slack := radius - radiusBound
@@ -234,7 +183,7 @@ func computeSeparatingAxis(hullA, hullB *HullData, transformBtoA Transform, earl
 		// The support vertices of the best faces are points of the other hull,
 		// so they cull more edges. Few edges are faster to test than to cull.
 		const minTests = 10
-		if len(edgesB)*((len(edgesA)+3)>>2) >= minTests {
+		if edgesB.count()*((edgesA.count()+3)>>2) >= minTests {
 			bound := maxFaceSeparation - (0.1*LinearSlop + float32(0.001*AbsFloat(centerDistance+radius)))
 
 			vertexB := seedVertexB
@@ -256,59 +205,4 @@ func computeSeparatingAxis(hullA, hullB *HullData, transformBtoA Transform, earl
 		res.separatedFeature = EdgePairAxis
 	}
 	return res
-}
-
-// bestEdgeAxis returns the axis with the largest separation among the cross
-// products of the edges. An edge pair makes a face of the Minkowski difference
-// only when the arcs between their face normals cross on the Gauss map.
-func bestEdgeAxis(
-	hullA, hullB *HullData, edgesA, edgesB []uint8, rotation Mat3, position Vec3, earlyReturn bool,
-) separatingAxis {
-	const (
-		crossTolerance   = -LinearSlop * LinearSlop
-		squaredTolerance = parallelEdgeTolerance * parallelEdgeTolerance
-	)
-
-	best := separatingAxis{separation: float32(math.Inf(-1)), indexA: nullIndex, indexB: nullIndex}
-	for _, j := range edgesB {
-		// The normals and the points of hull B are negated, in the frame of A.
-		edgeB, twinB := hullB.edges[j], hullB.edges[j+1]
-		normalC := Neg(MulMV(rotation, hullB.planes[edgeB.Face].Normal))
-		normalD := Neg(MulMV(rotation, hullB.planes[twinB.Face].Normal))
-		originB := Neg(MulMV(rotation, hullB.points[edgeB.Origin]).Add(position))
-		directionB := Neg(MulMV(rotation, hullB.points[twinB.Origin]).Add(position)).Sub(originB)
-
-		for _, i := range edgesA {
-			edgeA, twinA := hullA.edges[i], hullA.edges[i+1]
-			originA := hullA.points[edgeA.Origin]
-			directionA := hullA.points[twinA.Origin].Sub(originA)
-
-			cba := normalC.Dot(directionA)
-			dba := normalD.Dot(directionA)
-			if cba*dba >= crossTolerance {
-				continue
-			}
-
-			adc := hullA.planes[edgeA.Face].Normal.Dot(directionB)
-			bdc := hullA.planes[twinA.Face].Normal.Dot(directionB)
-			if adc*bdc >= crossTolerance || cba*bdc >= crossTolerance {
-				continue
-			}
-
-			if MaxFloat(float32(cba*cba), float32(dba*dba)) <= squaredTolerance*directionA.LenSq() {
-				continue
-			}
-
-			normal := MulAdd(normalC, -cba/(dba-cba), normalD.Sub(normalC))
-			normal = normal.Mul(1 / normal.Len())
-			separation := -originA.Add(originB).Dot(normal)
-			if separation > best.separation {
-				best = separatingAxis{normal: normal, separation: separation, indexA: int(i), indexB: int(j)}
-				if earlyReturn && separation > SpeculativeDistance {
-					return best
-				}
-			}
-		}
-	}
-	return best
 }

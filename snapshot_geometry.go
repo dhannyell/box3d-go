@@ -124,6 +124,13 @@ func (c *codec) geometryData(data *any) {
 	switch data := (*data).(type) {
 	case *HullData:
 		c.hullData(data)
+		if c.decoding {
+			if !data.hasValidEdges() {
+				c.fail()
+				return
+			}
+			data.updateColumns()
+		}
 	case *MeshData:
 		c.meshData(data)
 	case *HeightFieldData:
@@ -176,6 +183,16 @@ func (c *codec) geometry(g *geometry) {
 	default:
 		c.fail()
 	}
+}
+
+// hasValidEdges reports whether the edges only name features that exist.
+func (h *HullData) hasValidEdges() bool {
+	for _, e := range h.edges {
+		if int(e.Face) >= len(h.planes) || int(e.Origin) >= len(h.points) {
+			return false
+		}
+	}
+	return len(h.edgeCosines) == len(h.edges)/2
 }
 
 func (c *codec) hullData(h *HullData) {
