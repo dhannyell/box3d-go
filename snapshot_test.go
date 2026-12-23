@@ -204,6 +204,20 @@ func TestDamagedSnapshot(t *testing.T) {
 		_, _ = decodeGeometryTable(damaged)
 	}
 
+	// An edge that names a missing face or point is an error.
+	for _, damage := range []func(*HullData){
+		func(h *HullData) { h.edges[1].Face = uint8(len(h.planes)) },
+		func(h *HullData) { h.edges[1].Origin = uint8(len(h.points)) },
+	} {
+		hull := MakeCubeHull(1)
+		damage(hull)
+		var table geometryTable
+		table.add(hull)
+		if _, err := decodeGeometryTable(table.encode()); err == nil {
+			t.Error("a hull with a wrong edge gives no error")
+		}
+	}
+
 	// The world is good again after a restore that works.
 	if err := w.restore(image, &table); err != nil {
 		t.Fatal(err)
@@ -217,6 +231,8 @@ func TestDamagedSnapshot(t *testing.T) {
 // test below fails for a new field that is neither here nor in the codec.
 var notInSnapshot = map[string]bool{
 	"world.recording": true,
+	// The columns are a copy that the snapshot builds again.
+	"HullData.columns": true,
 	// These belong to the application.
 	"world.userData": true, "body.userData": true, "shape.userData": true, "joint.userData": true,
 	"world.frictionCallback": true, "world.restitutionCallback": true, "world.customFilterCallback": true,

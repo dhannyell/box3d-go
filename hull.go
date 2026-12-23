@@ -41,6 +41,9 @@ type HullData struct {
 	// edgeCosines holds the cosine between the two faces of each full edge.
 	edgeCosines []float32
 
+	// columns holds a copy of the data for the vector code.
+	columns hullColumns
+
 	aabb           AABB
 	surfaceArea    float32
 	volume         float32
@@ -1138,6 +1141,7 @@ func (b *hullBuilder) hullData() *HullData {
 		h.vertices[edge.origin.finalIndex].Edge = uint8(i)
 	}
 	h.updateEdgeCosines()
+	h.updateColumns()
 	return h
 }
 
@@ -1366,6 +1370,7 @@ func CloneAndTransformHull(original *HullData, transform Transform, scale Vec3) 
 	}
 
 	h.updateEdgeCosines()
+	h.updateColumns()
 	h.updateBounds()
 	if !h.updateBulkProperties() {
 		return nil, ErrDegenerateHull
@@ -1455,33 +1460,6 @@ func RayCastHull(shape *HullData, input *RayCastInput) CastOutput {
 		Fraction: lower,
 		Hit:      true,
 	}
-}
-
-// findHullSupportVertex returns the vertex farthest along a direction.
-func findHullSupportVertex(h *HullData, direction Vec3) int {
-	bestIndex := nullIndex
-	bestDot := float32(-math.MaxFloat32)
-	for i, point := range h.points {
-		if dot := direction.Dot(point); dot > bestDot {
-			bestDot = dot
-			bestIndex = i
-		}
-	}
-	return bestIndex
-}
-
-// findHullSupportFace returns the face whose normal is the closest to a
-// direction.
-func findHullSupportFace(h *HullData, direction Vec3) int {
-	bestIndex := nullIndex
-	bestDot := float32(-math.MaxFloat32)
-	for i := range h.planes {
-		if dot := h.planes[i].Normal.Dot(direction); dot > bestDot {
-			bestDot = dot
-			bestIndex = i
-		}
-	}
-	return bestIndex
 }
 
 // shapeExtent bounds how far the surface of a shape is from a point.
@@ -1594,6 +1572,7 @@ func MakeTransformedBoxHull(hx, hy, hz float32, transform Transform) *HullData {
 		center:         transform.P,
 		centralInertia: rotateInertia(transform.Q, boxInertia(volume, lower, h)),
 	}
+	box.hull.updateColumns()
 	return &box.hull
 }
 
