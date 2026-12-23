@@ -99,7 +99,7 @@ and function.
 | Events | Contacts, hits, sensors, joints and body moves |
 | Characters | A mover without a body |
 | Effects | Explosions, wind and buoyancy |
-| Tools | Debug draw, a profile of each step, a checksum of the world, record and replay |
+| Tools | Debug draw, a profile of each step, a checksum and a snapshot of the world, record and replay |
 
 ## Samples
 
@@ -134,7 +134,7 @@ machine gets the same world:
 
 - The tests run on amd64, arm64, 386 and WebAssembly, and compare every bit.
 - The number of workers and the SIMD build do not change the result.
-- `b3.Checksum(worldId)` returns one number for the state of all bodies, to
+- `worldId.Checksum()` returns one number for the state of all bodies, to
   compare two machines.
 
 The steps must have the same length and the calls must have the same order.
@@ -217,6 +217,26 @@ player.SeekFrame(120) // Draw player.WorldId() here.
 For a viewer, the player also goes back in time, lists the bodies and draws the
 queries of each frame. The recording does not hold the callbacks of the
 application.
+
+## Save and restore a world
+
+A snapshot holds the whole state of a world. Use it to save a game, or to go
+back in time for a rollback:
+
+```go
+image, err := worldId.GetSnapshot()
+if err != nil {
+	return err
+}
+// Step the world, then go back.
+if err := worldId.RestoreFromSnapshot(image); err != nil {
+	return err
+}
+```
+
+`b3.CreateWorldFromSnapshot` makes a new world from the same bytes. A snapshot
+does not hold the callbacks and the user data, so set the user data again after a
+restore. This part is experimental: a new version can change the format.
 
 ## Differences from Box3D
 

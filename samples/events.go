@@ -300,7 +300,7 @@ func newJointEvents(ctx *Context) Sample {
 
 func (s *jointEvents) Step() {
 	s.Base.Step()
-	for _, event := range s.World.GetJointEvents().JointEvents {
+	for _, event := range s.World.GetJointEvents().Events {
 		if event.JointId.IsValid() {
 			b3.DestroyJoint(event.JointId, true)
 			s.broken++

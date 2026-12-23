@@ -142,6 +142,7 @@ func (context *stepContext) encodedSim(index int) *bodySim {
 
 // GetBodyEvents returns the bodies that the last step moved. It is the fast
 // way to update the objects of an application.
+// The slice is valid until the next step or [WorldId.RestoreFromSnapshot].
 func (id WorldId) GetBodyEvents() BodyEvents {
 	return BodyEvents{MoveEvents: getWorldFromId(id).mustBeUnlocked().bodyMoveEvents}
 }

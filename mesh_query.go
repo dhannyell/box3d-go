@@ -30,7 +30,7 @@ func (m *MeshData) corners(triangleIndex int) (a, b, c *Vec3) {
 
 // scaled applies the scale to the corners of a triangle.
 func (m *Mesh) scaled(t [3]Vec3) [3]Vec3 {
-	return [3]Vec3{Mul(m.Scale, t[0]), Mul(m.Scale, t[1]), Mul(m.Scale, t[2])}
+	return [3]Vec3{MulComponents(m.Scale, t[0]), MulComponents(m.Scale, t[1]), MulComponents(m.Scale, t[2])}
 }
 
 // triangle returns the corners of a triangle with the scale, in
@@ -42,7 +42,7 @@ func (m *Mesh) triangle(triangleIndex int) [3]Vec3 {
 
 func (m *Mesh) triangleCorners(triangleIndex int) (a, b, c Vec3) {
 	t, vertices := &m.Data.triangles[triangleIndex], m.Data.vertices
-	a, b, c = Mul(m.Scale, vertices[t[0]]), Mul(m.Scale, vertices[t[1]]), Mul(m.Scale, vertices[t[2]])
+	a, b, c = MulComponents(m.Scale, vertices[t[0]]), MulComponents(m.Scale, vertices[t[1]]), MulComponents(m.Scale, vertices[t[2]])
 	if m.isReflected() {
 		b, c = c, b
 	}
@@ -82,7 +82,7 @@ type meshBox struct {
 func (m *Mesh) unscale(bounds AABB) meshBox {
 	// A negative scale swaps the two bounds.
 	invScale := m.inverseScale()
-	a, b := Mul(invScale, bounds.LowerBound), Mul(invScale, bounds.UpperBound)
+	a, b := MulComponents(invScale, bounds.LowerBound), MulComponents(invScale, bounds.UpperBound)
 	box := meshBox{bounds: AABB{LowerBound: Min(a, b), UpperBound: Max(a, b)}}
 	box.center = box.bounds.LowerBound.Add(box.bounds.UpperBound).Mul(0.5)
 	box.extent = box.bounds.UpperBound.Sub(box.center)
@@ -153,7 +153,7 @@ func QueryMesh(mesh *Mesh, bounds AABB, callback func(triangleIndex int, triangl
 
 // ComputeMeshAABB returns a box around a mesh that is moved by a transform.
 func ComputeMeshAABB(mesh *Mesh, transform Transform) AABB {
-	lower, upper := Mul(mesh.Scale, mesh.Data.bounds.LowerBound), Mul(mesh.Scale, mesh.Data.bounds.UpperBound)
+	lower, upper := MulComponents(mesh.Scale, mesh.Data.bounds.LowerBound), MulComponents(mesh.Scale, mesh.Data.bounds.UpperBound)
 	return AABBTransform(transform, AABB{LowerBound: Min(lower, upper), UpperBound: Max(lower, upper)})
 }
 
@@ -201,9 +201,9 @@ func collideMoverAndMesh(mesh *Mesh, mover *Capsule, callback func(PlaneResult) 
 func (m *Mesh) cast(center, extent, translation Vec3, maxFraction float32, callback func(triangleIndex int, maxFraction float32) float32) {
 	invScale := m.inverseScale()
 	sweep := treeSweep{
-		center:      Mul(invScale, center),
-		extent:      Mul(Abs(invScale), extent),
-		translation: Mul(invScale, translation),
+		center:      MulComponents(invScale, center),
+		extent:      MulComponents(Abs(invScale), extent),
+		translation: MulComponents(invScale, translation),
 	}
 
 	var buffer [meshStackSize]int

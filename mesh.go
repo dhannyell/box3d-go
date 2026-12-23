@@ -209,7 +209,7 @@ func splitSAH(primitives []meshPrimitive) (meshSplit, bool) {
 
 	for i := range primitives {
 		p := &primitives[i]
-		place := Mul(factors, p.center.Sub(bounds.LowerBound))
+		place := MulComponents(factors, p.center.Sub(bounds.LowerBound))
 		p.bins = [3]int8{int8(place.X), int8(place.Y), int8(place.Z)}
 		for axis, bin := range p.bins {
 			b := &buckets[axis][bin]

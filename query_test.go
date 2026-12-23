@@ -232,7 +232,7 @@ func traceWorldQueries(a *traceArgs) []float32 {
 				def.Position = target.GetPosition().Add(origin.Mul(0.5))
 			}
 			worldId.Explode(&def)
-			put(worldId.GetAwakeBodyCount(), Checksum(worldId))
+			put(worldId.GetAwakeBodyCount(), worldId.Checksum())
 		case 16:
 			target.SetAwake(pick%5 == 0)
 		default:
@@ -240,7 +240,7 @@ func traceWorldQueries(a *traceArgs) []float32 {
 		}
 		put(log.count, log.digest.Sum64())
 	}
-	put(worldId.GetAwakeBodyCount(), Checksum(worldId))
+	put(worldId.GetAwakeBodyCount(), worldId.Checksum())
 	return out
 }
 

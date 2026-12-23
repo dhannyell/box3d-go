@@ -120,7 +120,7 @@ func (id BodyId) SetTargetTransform(target WorldTransform, timeStep float32, wak
 	}
 
 	if b.setIndex != awakeSet {
-		if linearVelocity.Len()+Mul(angularVelocity, sim.maxExtent).Len() < b.sleepThreshold {
+		if linearVelocity.Len()+MulComponents(angularVelocity, sim.maxExtent).Len() < b.sleepThreshold {
 			return
 		}
 		w.wakeBody(b)

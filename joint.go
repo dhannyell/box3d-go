@@ -576,8 +576,9 @@ func (id JointId) GetAngularSeparation() float32 {
 }
 
 // GetJointEvents returns the joints that passed a threshold in the last step.
+// The slice is valid until the next step or [WorldId.RestoreFromSnapshot].
 func (id WorldId) GetJointEvents() JointEvents {
-	return JointEvents{JointEvents: getWorldFromId(id).mustBeUnlocked().jointEvents}
+	return JointEvents{Events: getWorldFromId(id).mustBeUnlocked().jointEvents}
 }
 
 // CreateFilterJoint keeps the shapes of two bodies from a contact, and does

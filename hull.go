@@ -1197,7 +1197,7 @@ func (h *HullData) updateBulkProperties() bool {
 
 			var s, p Vec3
 			for i, v := range [4]Vec3{v1, v2, v3, v4} {
-				vv, vw := Mul(v, v), Mul(v, Vec3{X: v.Y, Y: v.Z, Z: v.X})
+				vv, vw := MulComponents(v, v), MulComponents(v, Vec3{X: v.Y, Y: v.Z, Z: v.X})
 				if i == 0 {
 					s, p = vv, vw
 				} else {
@@ -1341,7 +1341,7 @@ func CloneAndTransformHull(original *HullData, transform Transform, scale Vec3) 
 
 	matrix := MakeMatrixFromQuat(transform.Q)
 	for i, p := range original.points {
-		h.points[i] = MulMV(matrix, Mul(safeScale, p)).Add(transform.P)
+		h.points[i] = MulMV(matrix, MulComponents(safeScale, p)).Add(transform.P)
 	}
 
 	for i, face := range h.faces {
@@ -1603,9 +1603,9 @@ func ScaleBox(halfWidths Vec3, transform Transform, postScale Vec3, minHalfWidth
 	q := transform.Q
 	if postScale.X < 0 || postScale.Y < 0 || postScale.Z < 0 {
 		m := MakeMatrixFromQuat(q)
-		m.Cx = Mul(m.Cx, postScale).Normalize()
-		m.Cy = Mul(m.Cy, postScale).Normalize()
-		m.Cz = Mul(m.Cz, postScale).Normalize()
+		m.Cx = MulComponents(m.Cx, postScale).Normalize()
+		m.Cy = MulComponents(m.Cy, postScale).Normalize()
+		m.Cz = MulComponents(m.Cz, postScale).Normalize()
 		if postScale.X < 0 {
 			m.Cx = Neg(m.Cx)
 		}
@@ -1619,12 +1619,12 @@ func ScaleBox(halfWidths Vec3, transform Transform, postScale Vec3, minHalfWidth
 	}
 
 	absScale := Abs(postScale)
-	p1 := InvRotateVector(q, Mul(absScale, RotateVector(q, Neg(halfWidths))))
-	p2 := InvRotateVector(q, Mul(absScale, RotateVector(q, halfWidths)))
+	p1 := InvRotateVector(q, MulComponents(absScale, RotateVector(q, Neg(halfWidths))))
+	p2 := InvRotateVector(q, MulComponents(absScale, RotateVector(q, halfWidths)))
 	scaled := Max(p1, p2).Sub(Min(p1, p2)).Mul(0.5)
 
 	limit := Vec3{X: minHalfWidth, Y: minHalfWidth, Z: minHalfWidth}
-	return Max(scaled, limit), Transform{P: Mul(postScale, transform.P), Q: q}
+	return Max(scaled, limit), Transform{P: MulComponents(postScale, transform.P), Q: q}
 }
 
 // MakeScaledBoxHull returns a box with a scale applied after its transform,

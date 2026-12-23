@@ -27,7 +27,7 @@ func flatSensors(worldId WorldId) []float32 {
 			hashInts(overlaps, int(v.index1), int(v.generation))
 		}
 	}
-	return flat(len(events.BeginEvents), len(events.EndEvents), digest.Sum64(), overlaps.Sum64(), Checksum(worldId))
+	return flat(len(events.BeginEvents), len(events.EndEvents), digest.Sum64(), overlaps.Sum64(), worldId.Checksum())
 }
 
 // createSensorShape picks a shape. A thin one lets a fast body pass it in one

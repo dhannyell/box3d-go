@@ -505,3 +505,20 @@ divergence keeps its number and gains a `Resolved` line.
 - Test: TestSeekUsesTheKeyframes, TestKeyframesStayInTheBudget,
   TestSubStepShowsTheNewBodies, TestPlayerShowsTheQueries and TestDrawQueries in
   replay_test.go
+
+### D-032 The snapshot is public
+
+- File: snapshot_api.go (upstream `world_snapshot.c`), checksum.go, math.go and
+  types.go
+- Tier: T2
+- Reason: the reference keeps the snapshot internal, for its recording. An
+  application needs it to save a game or to go back in time. The other changes
+  make the names clear before the API is stable.
+- Behaviour: `GetSnapshot`, `RestoreFromSnapshot` and `CreateWorldFromSnapshot`
+  are an extension, and they are experimental. The bytes hold the geometry, a
+  version and a checksum, so damaged data gives an error before the world
+  changes. `Checksum` is a method of `WorldId`. The component-wise product is
+  `MulComponents`, because `Vec3.Mul` scales. The arrays of `Counters` are
+  slices, and `JointEvents.Events` holds the joint events.
+- Test: TestSnapshotAPI and TestDamagedSnapshotDoesNotChangeTheWorld in
+  snapshot_test.go

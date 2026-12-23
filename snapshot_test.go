@@ -2,6 +2,7 @@ package b3
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"testing"
 	"unsafe"
@@ -55,7 +56,7 @@ func stepAndHash(worldId WorldId, count int) []uint64 {
 	var hashes []uint64
 	for range count {
 		worldId.Step(1.0/60, 4)
-		hashes = append(hashes, Checksum(worldId))
+		hashes = append(hashes, worldId.Checksum())
 	}
 	return hashes
 }
@@ -370,5 +371,63 @@ func TestSnapshotHoldsEveryField(t *testing.T) {
 		if reader.failed || len(reader.data) != 0 || !reflect.DeepEqual(got, solver) {
 			t.Errorf("%T loses a field:\n got %+v\nwant %+v", solver, got, solver)
 		}
+	}
+}
+
+func TestSnapshotAPI(t *testing.T) {
+	worldId := createSnapshotScene(t, 1)
+	stepAndHash(worldId, 30)
+	image, err := worldId.GetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := stepAndHash(worldId, 30)
+
+	created, err := CreateWorldFromSnapshot(image, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer DestroyWorld(created)
+	if got := stepAndHash(created, 30); !reflect.DeepEqual(want, got) {
+		t.Error("the created world takes other steps")
+	}
+	if err := worldId.RestoreFromSnapshot(image); err != nil {
+		t.Fatal(err)
+	}
+	if got := stepAndHash(worldId, 30); !reflect.DeepEqual(want, got) {
+		t.Error("the restored world takes other steps")
+	}
+}
+
+func TestDamagedSnapshotDoesNotChangeTheWorld(t *testing.T) {
+	worldId := createSnapshotScene(t, 1)
+	stepAndHash(worldId, 5)
+	image, err := worldId.GetSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepAndHash(worldId, 5)
+	before := getWorldFromId(worldId).snapshot(&geometryTable{})
+	worldCount := GetWorldCount()
+
+	damaged := map[string][]byte{"empty": nil, "cut": image[:len(image)-1], "header only": image[:snapshotHeaderSize]}
+	for _, offset := range []int{0, snapshotChecksumOffset, snapshotVersionOffset, snapshotSizeOffset, snapshotHeaderSize, len(image) - 1} {
+		data := bytes.Clone(image)
+		data[offset] ^= 1
+		damaged[fmt.Sprintf("byte %d", offset)] = data
+	}
+	for name, data := range damaged {
+		if worldId.RestoreFromSnapshot(data) == nil {
+			t.Errorf("%s: no error from RestoreFromSnapshot", name)
+		}
+		if id, err := CreateWorldFromSnapshot(data, 1); err == nil || id.IsValid() {
+			t.Errorf("%s: CreateWorldFromSnapshot made a world", name)
+		}
+	}
+	if GetWorldCount() != worldCount {
+		t.Error("a world is left over")
+	}
+	if !bytes.Equal(getWorldFromId(worldId).snapshot(&geometryTable{}), before) {
+		t.Error("the damaged data changed the world")
 	}
 }

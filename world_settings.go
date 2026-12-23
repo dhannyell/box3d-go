@@ -1,5 +1,7 @@
 package b3
 
+import "slices"
+
 // SetUserData replaces the user data of the world.
 func (id WorldId) SetUserData(userData any) { getWorldFromId(id).userData = userData }
 
@@ -189,6 +191,7 @@ func (id WorldId) GetCounters() Counters {
 	w := getWorldFromId(id).mustBeUnlocked()
 	trees := &w.broadPhase.trees
 	counters := Counters{
+		ColorCounts:          make([]int, len(w.constraintGraph)),
 		BodyCount:            w.bodyIdPool.count(),
 		ShapeCount:           w.shapeIdPool.count(),
 		ContactCount:         w.contactIdPool.count(),
@@ -200,7 +203,7 @@ func (id WorldId) GetCounters() Counters {
 		TreeHeight:           max(trees[DynamicBody].GetHeight(), trees[KinematicBody].GetHeight()),
 		SATCallCount:         w.satCallCount,
 		SATCacheHitCount:     w.satCacheHitCount,
-		ManifoldCounts:       w.manifoldCounts,
+		ManifoldCounts:       slices.Clone(w.manifoldCounts[:]),
 		DistanceIterations:   w.toiIterations.distance,
 		PushBackIterations:   w.toiIterations.pushBack,
 		RootIterations:       w.toiIterations.root,

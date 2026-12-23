@@ -136,7 +136,7 @@ func runPort(scene samples.CompareScene, workers int) result {
 	elapsed := time.Since(start)
 	return result{
 		milliseconds: float64(elapsed) / float64(time.Millisecond),
-		checksum:     b3.Checksum(world),
+		checksum:     world.Checksum(),
 		bodies:       world.GetCounters().BodyCount,
 	}
 }

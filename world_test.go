@@ -194,7 +194,7 @@ func traceBodySteps(a *traceArgs) []float32 {
 		}
 		bodyId.ApplyTorque(torque, false)
 	}
-	return append(out, flat(Checksum(worldId))...)
+	return append(out, flat(worldId.Checksum())...)
 }
 
 func traceWorldSteps(a *traceArgs) []float32 {
@@ -222,7 +222,7 @@ func traceWorldSteps(a *traceArgs) []float32 {
 	var out []float32
 	for i, body := range bodies {
 		worldId.Step(1.0/60, 4)
-		out = append(out, flat(Checksum(worldId))...)
+		out = append(out, flat(worldId.Checksum())...)
 		switch i % 4 {
 		case 0:
 			body.SetLinearVelocity(defs[i].AngularVelocity)
@@ -696,7 +696,7 @@ func flatImpulses(worldId WorldId) []float32 {
 			int32(e.UserMaterialIdA), int32(e.UserMaterialIdB), e.Point, e.Normal, e.ApproachSpeed,
 			e.LinearVelocityA, e.AngularVelocityA, e.LinearVelocityB, e.AngularVelocityB)
 	}
-	return flat(Checksum(worldId), impulses.Sum64(), hits.Sum64())
+	return flat(worldId.Checksum(), impulses.Sum64(), hits.Sum64())
 }
 
 func createSolverShape(body BodyId, pick int, size float32, continuous bool) {
@@ -1293,7 +1293,7 @@ func stepWorkerScene(firstCount, secondCount int) ([]uint64, int) {
 		if i%20 == 0 {
 			// The counters are sums and maxima, so the workers cannot change them.
 			c := worldId.GetCounters()
-			checksums = append(checksums, Checksum(worldId), events, uint64(c.SATCallCount), uint64(c.SATCacheHitCount),
+			checksums = append(checksums, worldId.Checksum(), events, uint64(c.SATCallCount), uint64(c.SATCacheHitCount),
 				uint64(c.DistanceIterations), uint64(c.PushBackIterations), uint64(c.RootIterations))
 			for _, count := range c.ManifoldCounts {
 				checksums = append(checksums, uint64(count))
