@@ -208,6 +208,7 @@ type human struct {
 	bodies  [boneCount]b3.BodyId
 	hinges  [boneCount]b3.RevoluteJointId
 	balls   [boneCount]b3.SphericalJointId
+	filters [3]b3.JointId
 	anchors []b3.BodyId
 }
 
@@ -239,10 +240,10 @@ func newHuman(world b3.WorldId, def humanDef) *human {
 	for i := boneSpine01; i < boneCount; i++ {
 		h.connect(world, i, def)
 	}
-	for _, pair := range [][2]boneId{{boneThighL, boneThighR}, {boneNeck, boneUpperArmL}, {boneNeck, boneUpperArmR}} {
+	for i, pair := range [len(h.filters)][2]boneId{{boneThighL, boneThighR}, {boneNeck, boneUpperArmL}, {boneNeck, boneUpperArmR}} {
 		filterDef := b3.DefaultFilterJointDef()
 		filterDef.BodyIdA, filterDef.BodyIdB = h.bodies[pair[0]], h.bodies[pair[1]]
-		b3.CreateFilterJoint(world, &filterDef)
+		h.filters[i] = b3.CreateFilterJoint(world, &filterDef)
 	}
 	return h
 }
@@ -275,8 +276,19 @@ func (h *human) connect(world b3.WorldId, i boneId, def humanDef) {
 	h.balls[i] = b3.CreateSphericalJoint(world, &jointDef)
 }
 
-// destroy removes the bodies. Their joints go with them.
+// destroy removes the joints and then the bodies. The order decides which ids
+// the next human gets, and with them the results of the simulation.
 func (h *human) destroy() {
+	for _, joint := range h.filters {
+		b3.DestroyJoint(joint, false)
+	}
+	for i := boneSpine01; i < boneCount; i++ {
+		if humanBones[i].hinge {
+			b3.DestroyJoint(h.hinges[i].JointId, false)
+		} else {
+			b3.DestroyJoint(h.balls[i].JointId, false)
+		}
+	}
 	for _, body := range h.bodies {
 		b3.DestroyBody(body)
 	}
