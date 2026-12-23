@@ -162,3 +162,42 @@ func (m *manifoldConstraintW) solveFriction(
 	bodyA.w.x, bodyA.w.y, bodyA.w.z = ax, ay, az
 	bodyB.w.x, bodyB.w.y, bodyB.w.z = bx, by, bz
 }
+
+// addImpulses adds the impulses of the last sub-step to the sums of the contact.
+func (m *manifoldConstraintW) addImpulses(anyRolling bool, linearImpulse, angularImpulseA, angularImpulseB *vec3W) {
+	var total, ax, ay, az, bx, by, bz floatW
+	points := m.points[:m.pointCount]
+	for i := range points {
+		p := &points[i]
+		impulse := p.normalImpulse
+		total = total.add(impulse)
+		ax, ay, az = ax.add(impulse.mul(p.anchorA.x)), ay.add(impulse.mul(p.anchorA.y)), az.add(impulse.mul(p.anchorA.z))
+		bx, by, bz = bx.add(impulse.mul(p.anchorB.x)), by.add(impulse.mul(p.anchorB.y)), bz.add(impulse.mul(p.anchorB.z))
+	}
+
+	n, t1, t2 := &m.normal, &m.tangent1, &m.tangent2
+	fx := m.frictionImpulse.x.mul(t1.x).add(m.frictionImpulse.y.mul(t2.x))
+	fy := m.frictionImpulse.x.mul(t1.y).add(m.frictionImpulse.y.mul(t2.y))
+	fz := m.frictionImpulse.x.mul(t1.z).add(m.frictionImpulse.y.mul(t2.z))
+	linearImpulse.x = linearImpulse.x.add(fx.add(total.mul(n.x)))
+	linearImpulse.y = linearImpulse.y.add(fy.add(total.mul(n.y)))
+	linearImpulse.z = linearImpulse.z.add(fz.add(total.mul(n.z)))
+
+	m.addAngularImpulse(anyRolling, angularImpulseA, &m.centerA, ax, ay, az, fx, fy, fz)
+	m.addAngularImpulse(anyRolling, angularImpulseB, &m.centerB, bx, by, bz, fx, fy, fz)
+}
+
+// addAngularImpulse adds the angular impulse of one body. The moment is the sum
+// of the anchors scaled by the normal impulses, and f is the friction.
+func (m *manifoldConstraintW) addAngularImpulse(
+	anyRolling bool, sum, center *vec3W, momentX, momentY, momentZ, fx, fy, fz floatW,
+) {
+	n, twist := &m.normal, m.twistImpulse
+	x := crossW(momentY, n.z, momentZ, n.y).add(crossW(center.y, fz, center.z, fy)).add(twist.mul(n.x))
+	y := crossW(momentZ, n.x, momentX, n.z).add(crossW(center.z, fx, center.x, fz)).add(twist.mul(n.y))
+	z := crossW(momentX, n.y, momentY, n.x).add(crossW(center.x, fy, center.y, fx)).add(twist.mul(n.z))
+	if anyRolling {
+		x, y, z = x.add(m.rollingImpulse.x), y.add(m.rollingImpulse.y), z.add(m.rollingImpulse.z)
+	}
+	sum.x, sum.y, sum.z = sum.x.add(x), sum.y.add(y), sum.z.add(z)
+}

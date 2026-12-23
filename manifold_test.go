@@ -307,15 +307,15 @@ func traceUpdateContact(a *traceArgs) []float32 {
 		}
 		moved := sims[1].transform
 		move(sims[1], Transform{P: moved.P.Add(smallMove.P), Q: MulQuat(smallMove.Q, moved.Q)})
-		awakeSims, staticSims := w.fixedSets[awakeSet].bodySims, w.fixedSets[staticSet].bodySims
+		context := &stepContext{sims: w.fixedSets[awakeSet].bodySims, staticSims: w.fixedSets[staticSet].bodySims}
 
 		// The first call does nothing, because the flag is not set.
-		c.prepareRecycledContact(awakeSims, staticSims)
+		c.prepareRecycledContact(context)
 		if len(c.manifolds) > 0 {
 			out = append(out, c.manifolds[0].Points[0].Separation)
 		}
 		c.flags |= simRecycled
-		c.prepareRecycledContact(awakeSims, staticSims)
+		c.prepareRecycledContact(context)
 		out = append(out, flatContact(c)...)
 		for j := range c.manifolds {
 			for k := range c.manifolds[j].Points {

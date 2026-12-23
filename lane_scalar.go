@@ -15,6 +15,9 @@ type maskW = floatW
 
 func splatW(a float32) floatW { return floatW{a, a, a, a} }
 
+// splatAt returns the number in every lane.
+func splatAt(a *float32) floatW { return splatW(*a) }
+
 func fromLanes(a *[laneCount]float32) floatW { return floatW{a[0], a[1], a[2], a[3]} }
 
 func (a floatW) store(out *[laneCount]float32) { out[0], out[1], out[2], out[3] = a.x, a.y, a.z, a.w }

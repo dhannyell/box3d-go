@@ -49,6 +49,21 @@ func (r *vec3W) gather(s *lanePointers, offset uintptr) {
 	r.z.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
 }
 
+// gather loads the Quat at the offset in each struct.
+func (r *quatW) gather(s *lanePointers, offset uintptr) {
+	var zero archsimd.Uint32x8
+	ae := zero.SetLo(load4(s[0], offset)).SetHi(load4(s[4], offset))
+	bf := zero.SetLo(load4(s[1], offset)).SetHi(load4(s[5], offset))
+	cg := zero.SetLo(load4(s[2], offset)).SetHi(load4(s[6], offset))
+	dh := zero.SetLo(load4(s[3], offset)).SetHi(load4(s[7], offset))
+	lo, hi := ae.InterleaveLoGrouped(bf).ReshapeToUint64s(), cg.InterleaveLoGrouped(dh).ReshapeToUint64s()
+	r.v.x.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r.v.y.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	lo, hi = ae.InterleaveHiGrouped(bf).ReshapeToUint64s(), cg.InterleaveHiGrouped(dh).ReshapeToUint64s()
+	r.v.z.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r.s.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+}
+
 // lowHalves joins the low halves of a and b, and highHalves the high ones.
 func lowHalves(a, b archsimd.Uint64x4) floatW {
 	return floatW{a.ConcatPermute128Scalars(0, 2, b).ReshapeToUint32s().BitsToFloat32()}
@@ -58,32 +73,34 @@ func highHalves(a, b archsimd.Uint64x4) floatW {
 	return floatW{a.ConcatPermute128Scalars(1, 3, b).ReshapeToUint32s().BitsToFloat32()}
 }
 
-// gatherPair loads the eight floats at the offset in each struct: a Vec3, a
-// field that it skips, another Vec3 and a float.
-func gatherPair(s *lanePointers, offset uintptr, first, second *vec3W, last *floatW) {
+// gatherEight loads the eight floats at the offset in each struct.
+func gatherEight(s *lanePointers, offset uintptr, r0, r1, r2, r3, r4, r5, r6, r7 *floatW) {
 	a, b, c, d := load8(s[0], offset), load8(s[1], offset), load8(s[2], offset), load8(s[3], offset)
 	e, f, g, h := load8(s[4], offset), load8(s[5], offset), load8(s[6], offset), load8(s[7], offset)
 	ab, cd := a.InterleaveLoGrouped(b).ReshapeToUint64s(), c.InterleaveLoGrouped(d).ReshapeToUint64s()
 	ef, gh := e.InterleaveLoGrouped(f).ReshapeToUint64s(), g.InterleaveLoGrouped(h).ReshapeToUint64s()
-	x0, x1 := ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
-	y0, y1 := ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
+	lo, hi := ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
+	*r0, *r4 = lowHalves(lo, hi), highHalves(lo, hi)
+	lo, hi = ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
+	*r1, *r5 = lowHalves(lo, hi), highHalves(lo, hi)
 	ab, cd = a.InterleaveHiGrouped(b).ReshapeToUint64s(), c.InterleaveHiGrouped(d).ReshapeToUint64s()
 	ef, gh = e.InterleaveHiGrouped(f).ReshapeToUint64s(), g.InterleaveHiGrouped(h).ReshapeToUint64s()
-	z0, z1 := ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
-	w0, w1 := ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
-	first.x, second.x = lowHalves(x0, x1), highHalves(x0, x1)
-	first.y, second.y = lowHalves(y0, y1), highHalves(y0, y1)
-	first.z, second.z = lowHalves(z0, z1), highHalves(z0, z1)
-	*last = highHalves(w0, w1)
+	lo, hi = ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
+	*r2, *r6 = lowHalves(lo, hi), highHalves(lo, hi)
+	lo, hi = ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
+	*r3, *r7 = lowHalves(lo, hi), highHalves(lo, hi)
 }
 
 func (r *bodyStateW) gatherVelocities(s *[laneCount]*bodyState) {
 	var padding floatW
-	gatherPair(pointers(s), unsafe.Offsetof(bodyState{}.linearVelocity), &r.v, &r.w, &padding)
+	gatherEight(pointers(s), unsafe.Offsetof(bodyState{}.linearVelocity),
+		&r.v.x, &r.v.y, &r.v.z, &padding, &r.w.x, &r.w.y, &r.w.z, &padding)
 }
 
 func (r *bodyStateW) gatherMotion(s *[laneCount]*bodyState) {
-	gatherPair(pointers(s), unsafe.Offsetof(bodyState{}.deltaPosition), &r.dp, &r.dq.v, &r.dq.s)
+	var flags floatW
+	gatherEight(pointers(s), unsafe.Offsetof(bodyState{}.deltaPosition),
+		&r.dp.x, &r.dp.y, &r.dp.z, &flags, &r.dq.v.x, &r.dq.v.y, &r.dq.v.z, &r.dq.s)
 }
 
 // rows turns the lanes of a vector into rows of x, y, z and zero. Row i holds
@@ -97,22 +114,26 @@ func rows(a *vec3W) (r0, r1, r2, r3 archsimd.Uint64x4) {
 	return r0, r1, xy.InterleaveLoGrouped(zw), xy.InterleaveHiGrouped(zw)
 }
 
-// scatter writes the velocities of each lane, and a zero in the padding.
-func (r *bodyStateW) scatter(s *[laneCount]*bodyState) {
-	v0, v1, v2, v3 := rows(&r.v)
-	w0, w1, w2, w3 := rows(&r.w)
-	lowHalves(v0, w0).store(velocities(s[0]))
-	lowHalves(v1, w1).store(velocities(s[1]))
-	lowHalves(v2, w2).store(velocities(s[2]))
-	lowHalves(v3, w3).store(velocities(s[3]))
-	highHalves(v0, w0).store(velocities(s[4]))
-	highHalves(v1, w1).store(velocities(s[5]))
-	highHalves(v2, w2).store(velocities(s[6]))
-	highHalves(v3, w3).store(velocities(s[7]))
+// scatterBodies writes the velocities, and a zero in the padding. It skips a
+// body that is not dynamic, because workers can share it.
+func scatterBodies(states []bodyState, indices *[laneCount]int, body *bodyStateW) {
+	v0, v1, v2, v3 := rows(&body.v)
+	w0, w1, w2, w3 := rows(&body.w)
+	storeVelocities(states, indices[0], lowHalves(v0, w0))
+	storeVelocities(states, indices[1], lowHalves(v1, w1))
+	storeVelocities(states, indices[2], lowHalves(v2, w2))
+	storeVelocities(states, indices[3], lowHalves(v3, w3))
+	storeVelocities(states, indices[4], highHalves(v0, w0))
+	storeVelocities(states, indices[5], highHalves(v1, w1))
+	storeVelocities(states, indices[6], highHalves(v2, w2))
+	storeVelocities(states, indices[7], highHalves(v3, w3))
 }
 
-// velocities returns the two velocities of a body, with their padding.
-func velocities(s *bodyState) *[8]float32 { return (*[8]float32)(unsafe.Pointer(&s.linearVelocity)) }
+func storeVelocities(states []bodyState, index int, row floatW) {
+	if uint(index) < uint(len(states)) && states[index].flags&dynamicFlag != 0 {
+		row.store((*[laneCount]float32)(unsafe.Pointer(&states[index].linearVelocity)))
+	}
+}
 
 // gatherMass loads the inverse mass and the inverse inertia.
 func gatherMass(s *[laneCount]*bodySim, invMass *floatW, invI *symMat3W) {
@@ -149,10 +170,11 @@ func init() {
 
 func (r *manifoldW) gather(s *[laneCount]*Manifold) {
 	p := pointers(s)
-	r.normal.gather(p, unsafe.Offsetof(Manifold{}.Normal))
-	r.friction.gather(p, unsafe.Offsetof(Manifold{}.FrictionImpulse))
-	r.rolling.gather(p, unsafe.Offsetof(Manifold{}.RollingImpulse))
-	r.twist = gatherFloat(p, unsafe.Offsetof(Manifold{}.TwistImpulse))
+	const rolling = unsafe.Offsetof(Manifold{}.RollingImpulse)
+	gatherEight(p, unsafe.Offsetof(Manifold{}.Normal),
+		&r.normal.x, &r.normal.y, &r.normal.z, &r.twist, &r.friction.x, &r.friction.y, &r.friction.z, &r.rolling.x)
+	r.rolling.y = gatherFloat(p, rolling+unsafe.Offsetof(Vec3{}.Y))
+	r.rolling.z = gatherFloat(p, rolling+unsafe.Offsetof(Vec3{}.Z))
 	r.pointCounts = makeW(
 		countBits[s[0].PointCount], countBits[s[1].PointCount], countBits[s[2].PointCount], countBits[s[3].PointCount],
 		countBits[s[4].PointCount], countBits[s[5].PointCount], countBits[s[6].PointCount], countBits[s[7].PointCount],
@@ -163,8 +185,6 @@ func (r *manifoldW) gather(s *[laneCount]*Manifold) {
 func (r *manifoldPointW) gather(s *[laneCount]*Manifold, i int) {
 	p := pointers(s)
 	point := unsafe.Offsetof(Manifold{}.Points) + uintptr(i)*unsafe.Sizeof(ManifoldPoint{})
-	r.anchorA.gather(p, point+unsafe.Offsetof(ManifoldPoint{}.AnchorA))
-	r.anchorB.gather(p, point+unsafe.Offsetof(ManifoldPoint{}.AnchorB))
-	r.separation = gatherFloat(p, point+unsafe.Offsetof(ManifoldPoint{}.Separation))
-	r.normalImpulse = gatherFloat(p, point+unsafe.Offsetof(ManifoldPoint{}.NormalImpulse))
+	gatherEight(p, point+unsafe.Offsetof(ManifoldPoint{}.AnchorA),
+		&r.anchorA.x, &r.anchorA.y, &r.anchorA.z, &r.anchorB.x, &r.anchorB.y, &r.anchorB.z, &r.separation, &r.normalImpulse)
 }

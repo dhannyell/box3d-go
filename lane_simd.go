@@ -5,6 +5,7 @@ package b3
 import (
 	"math"
 	"simd/archsimd"
+	"unsafe"
 )
 
 const laneCount = 8
@@ -19,6 +20,7 @@ func init() {
 	constants.speculative = splatW(1 / SpeculativeDistance)
 	constants.minFriction = splatW(minFrictionWeight)
 	constants.toi = splatW(toiRigidSeparationLimit)
+	constants.sign = floatW{archsimd.BroadcastUint32x8(1 << 31).BitsToFloat32()}
 	for i := range constants.index {
 		constants.index[i] = splatW(float32(i))
 	}
@@ -55,11 +57,15 @@ func splatW(a float32) floatW {
 	return floatW{archsimd.BroadcastUint32x8(math.Float32bits(a)).BitsToFloat32()}
 }
 
+// splatAt returns the number in every lane. It takes a pointer, because a scalar
+// float load is a legacy instruction.
+func splatAt(a *float32) floatW {
+	return floatW{archsimd.BroadcastUint32x8(*(*uint32)(unsafe.Pointer(a))).BitsToFloat32()}
+}
+
 func fromLanes(a *[laneCount]float32) floatW {
-	return makeW(
-		math.Float32bits(a[0]), math.Float32bits(a[1]), math.Float32bits(a[2]), math.Float32bits(a[3]),
-		math.Float32bits(a[4]), math.Float32bits(a[5]), math.Float32bits(a[6]), math.Float32bits(a[7]),
-	)
+	b := (*[laneCount]uint32)(unsafe.Pointer(a))
+	return makeW(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7])
 }
 
 func (a floatW) store(out *[laneCount]float32) { a.v.StoreArray(out) }
@@ -71,7 +77,7 @@ func clearUpper() { archsimd.ClearAVXUpperBits() }
 
 // neg flips the sign bit, so that a zero changes its sign too.
 func (a floatW) neg() floatW {
-	return floatW{a.v.ToBits().Xor(archsimd.BroadcastUint32x8(1 << 31)).BitsToFloat32()}
+	return floatW{a.v.ToBits().Xor(constants.sign.v.ToBits()).BitsToFloat32()}
 }
 
 func (a floatW) add(b floatW) floatW { return floatW{a.v.Add(b.v)} }
@@ -113,6 +119,7 @@ func (a floatW) isZero() bool { return a.v.Equal(archsimd.Float32x8{}).ToBits() 
 var constants struct {
 	one, two, half, tiny, epsilon floatW
 	speculative, minFriction, toi floatW
+	sign                          floatW
 	index                         [MaxManifoldPoints]floatW
 }
 

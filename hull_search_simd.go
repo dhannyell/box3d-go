@@ -283,7 +283,7 @@ func (b *vec3LaneBits) lane(i int) vec3Bits {
 	return vec3Bits{b.x[i], b.y[i], b.z[i]}
 }
 
-// matrixW holds a rotation with each number in all the lanes.
+// matrixW holds a rotation in each lane, by columns.
 type matrixW struct {
 	xx, xy, xz, yx, yy, yz, zx, zy, zz floatW
 }

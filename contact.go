@@ -164,17 +164,11 @@ func (c *contact) updateRecycledManifolds(bodySimA, bodySimB *bodySim) {
 
 // prepareRecycledContact does the update that the narrow phase left to the
 // solver. The solver loads the manifolds anyway.
-func (c *contact) prepareRecycledContact(awakeSims, staticSims []bodySim) {
+func (c *contact) prepareRecycledContact(context *stepContext) {
 	if c.flags&simRecycled == 0 {
 		return
 	}
-	decode := func(index int) *bodySim {
-		if index >= 0 {
-			return &awakeSims[index]
-		}
-		return &staticSims[-index-2]
-	}
-	c.updateRecycledManifolds(decode(c.encodedBodySimA), decode(c.encodedBodySimB))
+	c.updateRecycledManifolds(context.encodedSim(c.encodedBodySimA), context.encodedSim(c.encodedBodySimB))
 	c.flags &^= simRecycled
 }
 

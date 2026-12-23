@@ -131,6 +131,15 @@ func (context *stepContext) solverSim(index int) *bodySim {
 	return &context.sims[index]
 }
 
+// encodedSim returns the body of an index from encodeBodySimIndex. A contact in
+// the constraint graph only has awake and static bodies.
+func (context *stepContext) encodedSim(index int) *bodySim {
+	if index >= 0 {
+		return &context.sims[index]
+	}
+	return &context.staticSims[-index-2]
+}
+
 // GetBodyEvents returns the bodies that the last step moved. It is the fast
 // way to update the objects of an application.
 func (id WorldId) GetBodyEvents() BodyEvents {

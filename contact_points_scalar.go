@@ -124,3 +124,59 @@ func (m symMat2W) mul(a vec2W) vec2W {
 		y: m.xy.mul(a.x).add(m.yy.mul(a.y)),
 	}
 }
+
+// normalMoments returns the sum of the normal impulses, and sets the sums of the
+// anchors scaled by them. One loop for each axis keeps the sums in registers.
+func (m *manifoldConstraintW) normalMoments(momentA, momentB *vec3W) floatW {
+	points := m.points[:m.pointCount]
+	var total, a, b floatW
+	for i := range points {
+		total = total.add(points[i].normalImpulse)
+	}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.x)), b.add(p.normalImpulse.mul(p.anchorB.x))
+	}
+	momentA.x, momentB.x = a, b
+	a, b = floatW{}, floatW{}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.y)), b.add(p.normalImpulse.mul(p.anchorB.y))
+	}
+	momentA.y, momentB.y = a, b
+	a, b = floatW{}, floatW{}
+	for i := range points {
+		p := &points[i]
+		a, b = a.add(p.normalImpulse.mul(p.anchorA.z)), b.add(p.normalImpulse.mul(p.anchorB.z))
+	}
+	momentA.z, momentB.z = a, b
+	return total
+}
+
+// addImpulses adds the impulses of the last sub-step to the sums of the contact.
+func (m *manifoldConstraintW) addImpulses(anyRolling bool, linearImpulse, angularImpulseA, angularImpulseB *vec3W) {
+	var momentA, momentB vec3W
+	normalImpulse := m.normalMoments(&momentA, &momentB)
+
+	var friction, twist, angularA, angularB vec3W
+	friction.setScaled(&m.tangent1, m.frictionImpulse.x)
+	friction.addScaled(&m.tangent2, m.frictionImpulse.y)
+	twist.setScaled(&m.normal, m.twistImpulse)
+	angularA.setCrossSum(&momentA, &m.normal, &m.centerA, &friction, &twist)
+	angularB.setCrossSum(&momentB, &m.normal, &m.centerB, &friction, &twist)
+	if anyRolling {
+		angularA.addTo(&m.rollingImpulse)
+		angularB.addTo(&m.rollingImpulse)
+	}
+	friction.addScaled(&m.normal, normalImpulse)
+	linearImpulse.addTo(&friction)
+	angularImpulseA.addTo(&angularA)
+	angularImpulseB.addTo(&angularB)
+}
+
+// setCrossSum sets r to a x b + c x d + e. r must not be an argument.
+func (r *vec3W) setCrossSum(a, b, c, d, e *vec3W) {
+	r.x = a.y.mul(b.z).sub(a.z.mul(b.y)).add(c.y.mul(d.z).sub(c.z.mul(d.y))).add(e.x)
+	r.y = a.z.mul(b.x).sub(a.x.mul(b.z)).add(c.z.mul(d.x).sub(c.x.mul(d.z))).add(e.y)
+	r.z = a.x.mul(b.y).sub(a.y.mul(b.x)).add(c.x.mul(d.y).sub(c.y.mul(d.x))).add(e.z)
+}
