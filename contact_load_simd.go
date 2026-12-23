@@ -73,34 +73,40 @@ func highHalves(a, b archsimd.Uint64x4) floatW {
 	return floatW{a.ConcatPermute128Scalars(1, 3, b).ReshapeToUint32s().BitsToFloat32()}
 }
 
-// gatherEight loads the eight floats at the offset in each struct.
-func gatherEight(s *lanePointers, offset uintptr, r0, r1, r2, r3, r4, r5, r6, r7 *floatW) {
-	a, b, c, d := load8(s[0], offset), load8(s[1], offset), load8(s[2], offset), load8(s[3], offset)
-	e, f, g, h := load8(s[4], offset), load8(s[5], offset), load8(s[6], offset), load8(s[7], offset)
+// transpose turns eight rows into eight columns. The rows and the columns go in
+// registers.
+func transpose(a, b, c, d, e, f, g, h archsimd.Uint32x8) (r0, r1, r2, r3, r4, r5, r6, r7 floatW) {
 	ab, cd := a.InterleaveLoGrouped(b).ReshapeToUint64s(), c.InterleaveLoGrouped(d).ReshapeToUint64s()
 	ef, gh := e.InterleaveLoGrouped(f).ReshapeToUint64s(), g.InterleaveLoGrouped(h).ReshapeToUint64s()
 	lo, hi := ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
-	*r0, *r4 = lowHalves(lo, hi), highHalves(lo, hi)
+	r0, r4 = lowHalves(lo, hi), highHalves(lo, hi)
 	lo, hi = ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
-	*r1, *r5 = lowHalves(lo, hi), highHalves(lo, hi)
+	r1, r5 = lowHalves(lo, hi), highHalves(lo, hi)
 	ab, cd = a.InterleaveHiGrouped(b).ReshapeToUint64s(), c.InterleaveHiGrouped(d).ReshapeToUint64s()
 	ef, gh = e.InterleaveHiGrouped(f).ReshapeToUint64s(), g.InterleaveHiGrouped(h).ReshapeToUint64s()
 	lo, hi = ab.InterleaveLoGrouped(cd), ef.InterleaveLoGrouped(gh)
-	*r2, *r6 = lowHalves(lo, hi), highHalves(lo, hi)
+	r2, r6 = lowHalves(lo, hi), highHalves(lo, hi)
 	lo, hi = ab.InterleaveHiGrouped(cd), ef.InterleaveHiGrouped(gh)
-	*r3, *r7 = lowHalves(lo, hi), highHalves(lo, hi)
+	r3, r7 = lowHalves(lo, hi), highHalves(lo, hi)
+	return r0, r1, r2, r3, r4, r5, r6, r7
+}
+
+// gatherEight loads the eight floats at the offset in each struct.
+func gatherEight(s *lanePointers, offset uintptr) (r0, r1, r2, r3, r4, r5, r6, r7 floatW) {
+	return transpose(
+		load8(s[0], offset), load8(s[1], offset), load8(s[2], offset), load8(s[3], offset),
+		load8(s[4], offset), load8(s[5], offset), load8(s[6], offset), load8(s[7], offset),
+	)
 }
 
 func (r *bodyStateW) gatherVelocities(s *[laneCount]*bodyState) {
-	var padding floatW
-	gatherEight(pointers(s), unsafe.Offsetof(bodyState{}.linearVelocity),
-		&r.v.x, &r.v.y, &r.v.z, &padding, &r.w.x, &r.w.y, &r.w.z, &padding)
+	r.v.x, r.v.y, r.v.z, _, r.w.x, r.w.y, r.w.z, _ = gatherEight(
+		pointers(s), unsafe.Offsetof(bodyState{}.linearVelocity))
 }
 
 func (r *bodyStateW) gatherMotion(s *[laneCount]*bodyState) {
-	var flags floatW
-	gatherEight(pointers(s), unsafe.Offsetof(bodyState{}.deltaPosition),
-		&r.dp.x, &r.dp.y, &r.dp.z, &flags, &r.dq.v.x, &r.dq.v.y, &r.dq.v.z, &r.dq.s)
+	r.dp.x, r.dp.y, r.dp.z, _, r.dq.v.x, r.dq.v.y, r.dq.v.z, r.dq.s = gatherEight(
+		pointers(s), unsafe.Offsetof(bodyState{}.deltaPosition))
 }
 
 // rows turns the lanes of a vector into rows of x, y, z and zero. Row i holds
@@ -171,8 +177,8 @@ func init() {
 func (r *manifoldW) gather(s *[laneCount]*Manifold) {
 	p := pointers(s)
 	const rolling = unsafe.Offsetof(Manifold{}.RollingImpulse)
-	gatherEight(p, unsafe.Offsetof(Manifold{}.Normal),
-		&r.normal.x, &r.normal.y, &r.normal.z, &r.twist, &r.friction.x, &r.friction.y, &r.friction.z, &r.rolling.x)
+	r.normal.x, r.normal.y, r.normal.z, r.twist, r.friction.x, r.friction.y, r.friction.z, r.rolling.x = gatherEight(
+		p, unsafe.Offsetof(Manifold{}.Normal))
 	r.rolling.y = gatherFloat(p, rolling+unsafe.Offsetof(Vec3{}.Y))
 	r.rolling.z = gatherFloat(p, rolling+unsafe.Offsetof(Vec3{}.Z))
 	r.pointCounts = makeW(
@@ -185,6 +191,6 @@ func (r *manifoldW) gather(s *[laneCount]*Manifold) {
 func (r *manifoldPointW) gather(s *[laneCount]*Manifold, i int) {
 	p := pointers(s)
 	point := unsafe.Offsetof(Manifold{}.Points) + uintptr(i)*unsafe.Sizeof(ManifoldPoint{})
-	gatherEight(p, point+unsafe.Offsetof(ManifoldPoint{}.AnchorA),
-		&r.anchorA.x, &r.anchorA.y, &r.anchorA.z, &r.anchorB.x, &r.anchorB.y, &r.anchorB.z, &r.separation, &r.normalImpulse)
+	r.anchorA.x, r.anchorA.y, r.anchorA.z, r.anchorB.x, r.anchorB.y, r.anchorB.z, r.separation, r.normalImpulse = gatherEight(
+		p, point+unsafe.Offsetof(ManifoldPoint{}.AnchorA))
 }

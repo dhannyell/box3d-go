@@ -5,6 +5,28 @@ package b3
 // The point loops, the twist and the friction have two forms, with the same
 // bits. This one uses pointers: without vectors, there are too few registers.
 
+func (m *manifoldConstraintW) normalMotion(out *normalMotion, bodyA, bodyB *bodyStateW) {
+	var delta vec3W
+	delta.setSub(&bodyB.dp, &bodyA.dp)
+	out.separation = dotP(&m.normal, &delta)
+	out.normalA.setInvRotate(&bodyA.dq, &m.normal)
+	out.normalB.setInvRotate(&bodyB.dq, &m.normal)
+}
+
+func (r *vec3W) addTo(a *vec3W) {
+	r.x, r.y, r.z = r.x.add(a.x), r.y.add(a.y), r.z.add(a.z)
+}
+
+// setInvRotate sets r to a rotated by the inverse of q.
+func (r *vec3W) setInvRotate(q *quatW, a *vec3W) {
+	var t vec3W
+	t.setCross(&q.v, a)
+	t.addTo(&t)
+	r.x = a.x.sub(q.s.mul(t.x)).add(q.v.y.mul(t.z).sub(q.v.z.mul(t.y)))
+	r.y = a.y.sub(q.s.mul(t.y)).add(q.v.z.mul(t.x).sub(q.v.x.mul(t.z)))
+	r.z = a.z.sub(q.s.mul(t.z)).add(q.v.x.mul(t.y).sub(q.v.y.mul(t.x)))
+}
+
 // pushPoints pushes the points of a manifold apart, and returns the sum of the
 // impulses.
 func (m *manifoldConstraintW) pushPoints(
