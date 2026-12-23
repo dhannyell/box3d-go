@@ -29,6 +29,8 @@ var keys = map[string]app.Key{
 	"o":          app.KeyStep,
 	"r":          app.KeyRestart,
 	"c":          app.KeyRecord,
+	"i":          app.KeyProfile,
+	"m":          app.KeyCounters,
 	"ArrowLeft":  app.KeyPrevious,
 	"ArrowRight": app.KeyNext,
 	"Home":       app.KeyResetView,
@@ -78,7 +80,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	a := app.New(atlas)
+	a := app.New(atlas, app.Host{})
 
 	resize := func() error {
 		width, height := window.Get("innerWidth").Int(), window.Get("innerHeight").Int()
@@ -173,9 +175,11 @@ func connect(canvas js.Value, a *app.App) {
 		canvas.Call("setPointerCapture", event.Get("pointerId"))
 		x, y := at(event)
 		if event.Get("button").Int() == 0 {
-			a.MouseDown(x, y, app.ButtonLeft, event.Get("shiftKey").Bool())
+			a.MouseDown(x, y, app.ButtonLeft, app.Modifiers{
+				Shift: event.Get("shiftKey").Bool(), Control: event.Get("ctrlKey").Bool(), Alt: event.Get("altKey").Bool(),
+			})
 		} else {
-			a.MouseDown(x, y, app.ButtonRight, false)
+			a.MouseDown(x, y, app.ButtonRight, app.Modifiers{})
 		}
 	})
 	on(canvas, "pointerup", func(js.Value) { a.MouseUp() })

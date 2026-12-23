@@ -57,13 +57,14 @@ func newHeightField(ctx *Context) Sample {
 		Base:   NewBase(ctx, View{Yaw: 45, Pitch: 30, Radius: 40}),
 		random: rand.New(rand.NewPCG(1, 2)),
 	}
-	const pointCount, cell = 80, 2
+	const cell = 2
+	pointCount := pick(ctx, 80, 400)
 	field, err := b3.CreateWaveHeightField(pointCount, pointCount, b3.Vec3{X: cell, Y: 1.5, Z: cell}, 0.1, 0.0333, true)
 	if err != nil {
 		panic(err)
 	}
 	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
-	corner := float32(-0.5 * cell * (pointCount - 1))
+	corner := -0.5 * cell * float32(pointCount-1)
 	bodyDef.Position = b3.Vec3{X: corner, Z: corner}
 	b3.CreateHeightFieldShape(b3.CreateBody(s.World, &bodyDef), &shapeDef, field)
 	s.drop()

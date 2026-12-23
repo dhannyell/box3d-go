@@ -32,7 +32,10 @@ Then open <http://localhost:8080>.
 | Drag an empty place | Turn the camera |
 | Drag with the right button | Move the camera |
 | Wheel | Zoom |
+| Click a body | Select it. A click on an empty place selects nothing |
 | Shift and click | Throw a ball |
+| Ctrl, Shift and click | Throw a cylinder |
+| Alt, Shift and click | Throw a ragdoll |
 | Left and right arrows | Previous and next sample |
 | P, O | Pause, one step |
 | R, Home | Restart, go to the first view |
@@ -45,6 +48,7 @@ Then open <http://localhost:8080>.
 | B | Launch the ball in "Sensor Hits" |
 | L | Push the boxes in the two samples about motion locks, launch the bullet in "Bullet vs Stack" |
 | C | Record, stop and replay, go back to the sample |
+| I, M | Show the time of each stage, show the counters |
 | Tab | Hide the panel |
 
 ## Record and replay

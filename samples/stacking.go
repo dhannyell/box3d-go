@@ -124,14 +124,14 @@ type dominoes struct{ Base }
 
 // newDominoes starts a chain that goes from ring to ring.
 func newDominoes(ctx *Context) Sample {
-	s := &dominoes{NewBase(ctx, View{Pitch: 25, Radius: 32})}
-	s.AddGround(40)
+	s := &dominoes{NewBase(ctx, View{Pitch: 25, Radius: pick[float32](ctx, 32, 75)})}
+	s.AddGround(80)
 
-	const ringCount, degreesApart = 5, 2
+	const degreesApart = 2
 	domino := b3.MakeBoxHull(0.2, 0.8, 0.05)
 	shapeDef, bodyDef := b3.DefaultShapeDef(), b3.DefaultBodyDef()
 	bodyDef.Type = b3.DynamicBody
-	for ring := range ringCount {
+	for ring := range pick(ctx, 5, 30) {
 		for degrees := 0; degrees <= 360; degrees += degreesApart {
 			angle := float32(degrees) * degToRad
 			// The ring gets smaller, so that its end passes its start.

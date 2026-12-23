@@ -16,7 +16,7 @@ func newApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(atlas)
+	a := New(atlas, Host{})
 	a.Resize(1280, 800)
 	return a
 }
@@ -24,7 +24,7 @@ func newApp(t *testing.T) *App {
 // Every sample shows something, and its models go away with it.
 func TestEverySampleDraws(t *testing.T) {
 	a := newApp(t)
-	models := map[*draw.Model]bool{}
+	models, checked := map[*draw.Model]bool{}, map[*draw.Model]bool{}
 	dead := 0
 	for range a.entries {
 		a.KeyDown(KeyNext)
@@ -37,10 +37,16 @@ func TestEverySampleDraws(t *testing.T) {
 				if len(batch.Instances) > 0 && len(batch.Model.Indices) == 0 {
 					t.Errorf("%s has a model without triangles", a.entries[a.index].Name)
 				}
+				if !checked[batch.Model] && !looksOutside(batch.Model) {
+					t.Errorf("%s has a triangle that looks away from its normal", a.entries[a.index].Name)
+				}
+				checked[batch.Model] = true
 			}
-			// Shape Distance has no body: it draws the shapes of its query as lines.
-			if a.entries[a.index].Name == "Shape Distance" {
+			switch a.entries[a.index].Name {
+			case "Shape Distance": // it has no body, only lines for its query
 				visible = len(frame.Lines)
+			case "Query Spawn": // its first body comes after some frames
+				continue
 			}
 			if visible == 0 {
 				t.Errorf("%s shows no shape", a.entries[a.index].Name)
@@ -55,6 +61,19 @@ func TestEverySampleDraws(t *testing.T) {
 	if len(models) != 0 || dead == 0 {
 		t.Errorf("%d models stay alive without a sample", len(models))
 	}
+}
+
+// looksOutside tells if the front of each triangle is on the side of its
+// normals. The renderer hides the other side.
+func looksOutside(model *draw.Model) bool {
+	for i := 0; i < len(model.Indices); i += 3 {
+		a, b, c := model.Vertices[model.Indices[i]], model.Vertices[model.Indices[i+1]], model.Vertices[model.Indices[i+2]]
+		front := b3.Cross(b.Position.Sub(a.Position), c.Position.Sub(a.Position))
+		if front.Dot(a.Normal.Add(b.Normal).Add(c.Normal)) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // oneButton is a panel where the user clicks one button.
@@ -193,20 +212,110 @@ func TestTimeDoesNotDependOnTheScreen(t *testing.T) {
 	}
 }
 
+// click presses and releases the left button on the controls at a height.
+func click(a *App, y float32) {
+	a.Frame(frameSeconds)
+	a.MouseDown(a.panel.left()+4*margin, y, ButtonLeft, Modifiers{})
+	a.Frame(frameSeconds)
+	a.MouseUp()
+}
+
+// A click selects a body and draws its outline. A drag turns the camera and
+// keeps the selection.
+func TestClickSelects(t *testing.T) {
+	a := newApp(t)
+	a.Open("stacking/box-stack")
+	a.Frame(frameSeconds)
+	linesBefore := len(a.frame.Lines)
+	x, y := float32(a.ctx.Camera.Width)/2, float32(a.ctx.Camera.Height)/2
+	a.MouseDown(x, y, ButtonLeft, Modifiers{})
+	a.MouseUp()
+	selected := a.ctx.Selected
+	if !selected.IsValid() {
+		t.Fatal("the click selected no body")
+	}
+	a.Frame(frameSeconds)
+	if len(a.frame.Lines) <= linesBefore {
+		t.Error("the selected body has no outline")
+	}
+	a.MouseDown(1, 1, ButtonLeft, Modifiers{})
+	a.MouseMove(50, 1)
+	a.MouseUp()
+	if a.ctx.Selected != selected {
+		t.Error("the turn of the camera changed the selection")
+	}
+	a.MouseDown(1, 1, ButtonLeft, Modifiers{})
+	a.MouseUp()
+	if a.ctx.Selected.IsValid() {
+		t.Error("a click on the sky kept the selection")
+	}
+}
+
 // The panel changes the settings, and a click on it does not reach the world.
 func TestPanelClick(t *testing.T) {
 	a := newApp(t)
-	a.Frame(frameSeconds)
-	x := a.panel.left() + 2*margin
-	firstButton := float32(margin + rowHeight + rowHeight/2)
-	a.MouseDown(x, firstButton, ButtonLeft, false)
-	a.Frame(frameSeconds)
-	a.MouseUp()
+	const infoLines = 6
+	click(a, margin+infoLines*lineHeight+margin+rowHeight/2)
 	if !a.ctx.Settings.Paused {
 		t.Error("the pause button did not pause")
 	}
 	a.Frame(frameSeconds)
 	if !a.ctx.Settings.Paused {
 		t.Error("one click paused and then continued")
+	}
+}
+
+// lastRow returns the height of the last row of the controls.
+func lastRow(a *App) float32 {
+	a.Frame(frameSeconds)
+	c := &a.panel.controls
+	return c.offset + c.height - margin - rowGap - rowHeight/2
+}
+
+// A click opens a category, and a click on a sample in it shows the sample.
+func TestCategoryOpens(t *testing.T) {
+	a := newApp(t)
+	last := a.entries[len(a.entries)-1]
+	if a.panel.open[last.Category] {
+		t.Fatalf("%s is open at the start", last.Category)
+	}
+	click(a, lastRow(a))
+	if !a.panel.open[last.Category] {
+		t.Fatalf("the click did not open %s", last.Category)
+	}
+	click(a, lastRow(a))
+	if a.Slug() != last.Slug() {
+		t.Errorf("got the sample %s, want %s", a.Slug(), last.Slug())
+	}
+	a.KeyDown(KeyNext) // the first sample comes after the last one
+	if category := a.entries[a.index].Category; !a.panel.open[category] {
+		t.Errorf("%s is closed, but its sample is on the screen", category)
+	}
+}
+
+// The numbers appear beside the text of the sample, and a click on them does
+// not reach the world.
+func TestStats(t *testing.T) {
+	a := newApp(t)
+	a.KeyDown(KeyProfile)
+	a.KeyDown(KeyCounters)
+	for range historyLength + 10 {
+		a.step()
+	}
+	if got := len(a.history.profiles); got != historyLength {
+		t.Errorf("the history has %d steps, want %d", got, historyLength)
+	}
+	a.Frame(frameSeconds)
+	if a.panel.textLeft() < statsWidth {
+		t.Error("the numbers hide the text of the sample")
+	}
+	a.MouseDown(statsWidth/2, 100, ButtonLeft, Modifiers{})
+	if a.drag != dragPanel {
+		t.Error("a click on the numbers reached the world")
+	}
+	a.MouseUp()
+	a.KeyDown(KeyRestart)
+	if len(a.history.profiles) != 0 {
+		t.Error("the history of the old world stayed")
 	}
 }

@@ -34,7 +34,7 @@ func TestSamplesRun(t *testing.T) {
 				case 20:
 					s.Panel(panelClicker{})
 				case 30:
-					s.Throw(400, 300)
+					s.Throw(400, 300, Ball)
 				}
 				s.Step()
 			}
@@ -67,7 +67,7 @@ func TestReplayOfEverySample(t *testing.T) {
 						s.Panel(panelClicker{})
 					}
 				case 20:
-					s.Throw(400, 300)
+					s.Throw(400, 300, Ball)
 				case 30:
 					s.Grab(400, 300)
 				case 40:
@@ -79,8 +79,12 @@ func TestReplayOfEverySample(t *testing.T) {
 			}
 			// A sample can take more than one world step at a time.
 			frames, _ := s.RecordedSteps()
-			if frames < steps {
-				t.Errorf("recorded %d steps, want at least %d", frames, steps)
+			want := steps
+			if entry.Name == "Query Spawn" {
+				want = steps / 10 // it waits between two steps, to show the queries
+			}
+			if frames < want {
+				t.Errorf("recorded %d steps, want at least %d", frames, want)
 			}
 			data := s.StopRecording()
 			s.Destroy()
@@ -112,6 +116,29 @@ func TestReplayOfEverySample(t *testing.T) {
 	}
 }
 
+// Each projectile flies away from the camera with all its bodies.
+func TestThrow(t *testing.T) {
+	for what, wantBodies := range map[Projectile]int{Ball: 1, Cylinder: 1, Ragdoll: int(boneCount)} {
+		ctx := &Context{Settings: DefaultSettings(), Draw: b3.DefaultDebugDraw()}
+		ctx.Camera.Width, ctx.Camera.Height = 800, 600
+		base := NewBase(ctx, View{Radius: 10})
+		base.Throw(400, 300, what)
+		for range 30 {
+			base.Step()
+		}
+		moved := base.World.GetBodyEvents().MoveEvents
+		if len(moved) != wantBodies {
+			t.Errorf("projectile %d: %d bodies moved, want %d", what, len(moved), wantBodies)
+		}
+		for _, event := range moved {
+			if event.Transform.P.Z > 5 {
+				t.Errorf("projectile %d: a body is still near the camera, at %v", what, event.Transform.P)
+			}
+		}
+		base.Destroy()
+	}
+}
+
 // A grab lifts a body to the pixel of the mouse.
 func TestGrabMovesABody(t *testing.T) {
 	ctx := &Context{Settings: DefaultSettings(), Draw: b3.DefaultDebugDraw()}
@@ -130,6 +157,12 @@ func TestGrabMovesABody(t *testing.T) {
 	x, y, visible := ctx.Camera.Project(body.GetPosition())
 	if !visible || !base.Grab(x, y) {
 		t.Fatalf("got no body at the pixel (%v, %v)", x, y)
+	}
+	if ctx.Selected != body {
+		t.Error("the grab did not select the body")
+	}
+	if base.Select(10, 10); ctx.Selected != (b3.BodyId{}) {
+		t.Error("a click on the sky kept the selection")
 	}
 	base.Drag(x, y-100)
 	for range 120 {
@@ -433,6 +466,68 @@ func TestCastModes(t *testing.T) {
 				if x := hit.ShapeId.GetBody().GetPosition().X; x != float32(10*(i+1)) {
 					t.Errorf("%s, mode %d: hit %d is at %v", castKindNames[kind], mode, i, x)
 				}
+			}
+		}
+	}
+}
+
+// The scenes come to rest with the same bits as in the tests of the C engine.
+func TestDeterminismMatchesC(t *testing.T) {
+	const maxSteps, wantHits, wantQueryHash = 1000, 59, sceneHash(0xE3271F3D)
+	check := func(name string, scene *restScene) {
+		if !scene.isDone || scene.result != scene.want {
+			t.Errorf("%s: got %+v, want %+v", name, scene.result, scene.want)
+		}
+	}
+	for _, entry := range Entries() {
+		if entry.Category != "Determinism" {
+			continue
+		}
+		s := entry.Create(&Context{Settings: DefaultSettings(), Draw: b3.DefaultDebugDraw()})
+		for range maxSteps {
+			s.Step()
+		}
+		switch s := s.(type) {
+		case *restScene:
+			check(entry.Name, s)
+		case *fallingRagdolls:
+			check(entry.Name, &s.restScene)
+		case *querySpawn:
+			check(entry.Name, &s.restScene)
+			if s.hits != wantHits || s.queryHash != wantQueryHash {
+				t.Errorf("%s: got %d hits and hash %#x", entry.Name, s.hits, s.queryHash)
+			}
+		default:
+			t.Errorf("%s: the test does not know %T", entry.Name, s)
+		}
+		s.Destroy()
+	}
+}
+
+// At full size, the large scenes have as many bodies as the C samples. Each
+// count includes the static bodies.
+func TestFullSizeMatchesC(t *testing.T) {
+	for slug, want := range map[string]int{
+		"benchmark/large-pyramid": 100*101/2 + 1,
+		"benchmark/many-pyramids": 14*14*55 + 1,
+		"benchmark/joint-grid":    100 * 100,
+		"benchmark/candy-cups":    16*16*16 + 1,
+		"benchmark/convex-pile":   80*8*8 + 1,
+		"benchmark/chains":        25*25*4 + 1, // each chain has an anchor
+		"stacking/dominoes":       30*181 + 1,
+	} {
+		for _, entry := range Entries() {
+			if entry.Slug() != slug {
+				continue
+			}
+			ctx := &Context{Settings: DefaultSettings(), FullSize: true}
+			s := entry.Create(ctx)
+			s.Step()
+			world, _ := s.State()
+			got := world.GetCounters().BodyCount
+			s.Destroy()
+			if got != want {
+				t.Errorf("%s: got %d bodies, want %d", slug, got, want)
 			}
 		}
 	}

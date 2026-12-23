@@ -21,15 +21,30 @@ import (
 type Settings struct {
 	Hertz        float32
 	SubStepCount int
+	WorkerCount  int // goroutines that step the world
 	Paused       bool
 
 	Sleep, WarmStarting, Continuous bool
 
+	// BounceIterations and BouncePropagation belong to the restitution solver.
+	BounceIterations  int
+	BouncePropagation bool
+
+	// RecycleDistance is how far a body moves before a step computes its
+	// contacts again, in meters.
+	RecycleDistance float32
+
 	Shapes, Joints, JointExtras, Bounds, Mass, Islands bool
 
-	Contacts, ContactNormals, ContactForces bool
+	SleepSpeeds, BodyNames, GraphColors bool
 
-	Counters bool
+	Contacts, ContactNormals, ContactForces, ContactFeatures bool
+
+	// ContactsOnA puts the contact points on the first body of each pair.
+	ContactsOnA bool
+
+	// Profile and Counters show the numbers of the last step.
+	Profile, Counters bool
 }
 
 // DefaultSettings returns the settings at the start of the program.
@@ -37,10 +52,14 @@ func DefaultSettings() Settings {
 	return Settings{
 		Hertz:        60,
 		SubStepCount: 4,
+		WorkerCount:  1,
 		Sleep:        true,
 		WarmStarting: true,
 		Continuous:   true,
 		Shapes:       true,
+
+		BounceIterations: 2,
+		RecycleDistance:  b3.ContactRecycleDistance,
 	}
 }
 
@@ -63,13 +82,29 @@ type Context struct {
 	// Ground is the shape to draw with a grid.
 	Ground b3.ShapeId
 
+	// Selected is the body to draw with an outline. It can be a body that the
+	// scene destroyed.
+	Selected b3.BodyId
+
 	// Home is the first view of the sample.
 	Home View
 
 	// KeepCamera is true while a sample starts again.
 	KeepCamera bool
 
+	// FullSize starts the large scenes with the sizes of the C samples. Without
+	// it they start smaller, for a browser.
+	FullSize bool
+
 	keys [keyCount]keyState
+}
+
+// pick returns the first value for a browser and the second for a full size.
+func pick[T any](ctx *Context, browser, full T) T {
+	if ctx.FullSize {
+		return full
+	}
+	return browser
 }
 
 // Controls is the part of the panel that belongs to the sample. Each function
@@ -98,8 +133,11 @@ type Sample interface {
 	Drag(x, y float32)
 	Release()
 
-	// Throw shoots a ball from the camera to a pixel.
-	Throw(x, y float32)
+	// Select marks the body at a pixel. Without a body there, it marks nothing.
+	Select(x, y float32)
+
+	// Throw shoots something from the camera to a pixel.
+	Throw(x, y float32, what Projectile)
 
 	// StartRecording records the world from now on. StopRecording returns the
 	// recording, for [NewReplay].
@@ -108,6 +146,9 @@ type Sample interface {
 
 	// RecordedSteps returns the length of the active recording.
 	RecordedSteps() (steps int, isRecording bool)
+
+	// State returns the world, for its numbers, and how many steps it made.
+	State() (world b3.WorldId, steps int)
 
 	Destroy()
 }
@@ -153,6 +194,9 @@ type Base struct {
 
 	lockGround b3.BodyId
 
+	// recycleDistance is the last value that came from the panel.
+	recycleDistance float32
+
 	recording     *b3.Recording
 	recordingFrom int
 }
@@ -163,13 +207,28 @@ func NewBase(ctx *Context, view View) Base {
 	if !ctx.KeepCamera {
 		ctx.Camera.SetView(view)
 	}
-	ctx.Ground = b3.ShapeId{}
+	ctx.Ground, ctx.Selected = b3.ShapeId{}, b3.BodyId{}
 	ctx.endKeyPresses()
 	def := b3.DefaultWorldDef()
+	def.WorkerCount = ctx.Settings.WorkerCount
 	def.CreateDebugShape = ctx.CreateDebugShape
 	def.DestroyDebugShape = ctx.DestroyDebugShape
-	return Base{Context: ctx, World: b3.CreateWorld(&def)}
+	b := Base{Context: ctx, World: b3.CreateWorld(&def)}
+	b.applyRecycleDistance()
+	return b
 }
+
+// applyRecycleDistance passes a change of the panel to the world. A sample can
+// set its own distance, so it does nothing without a change.
+func (b *Base) applyRecycleDistance() {
+	if distance := b.Context.Settings.RecycleDistance; distance != b.recycleDistance {
+		b.World.SetContactRecycleDistance(distance)
+		b.recycleDistance = distance
+	}
+}
+
+// State returns the world and how many steps it made.
+func (b *Base) State() (world b3.WorldId, steps int) { return b.World, b.StepCount }
 
 // Destroy destroys the world with everything in it.
 func (b *Base) Destroy() { b3.DestroyWorld(b.World) }
@@ -183,6 +242,15 @@ func (b *Base) Step() {
 	b.World.EnableSleeping(s.Sleep)
 	b.World.EnableWarmStarting(s.WarmStarting)
 	b.World.EnableContinuous(s.Continuous)
+	b.World.SetWorkerCount(s.WorkerCount)
+	// A recording keeps each of these calls, so make them only for a change.
+	if s.BounceIterations != b.World.GetRestitutionIterations() {
+		b.World.SetRestitutionIterations(s.BounceIterations)
+	}
+	if s.BouncePropagation != b.World.IsRestitutionPropagationEnabled() {
+		b.World.EnableRestitutionPropagation(s.BouncePropagation)
+	}
+	b.applyRecycleDistance()
 
 	timeStep := 1 / s.Hertz
 	if b.mouseBody.IsValid() {
@@ -199,15 +267,11 @@ func (b *Base) Render() {
 	s, draw := &b.Context.Settings, b.Context.Draw
 	draw.DrawShapes, draw.DrawBounds, draw.DrawMass = s.Shapes, s.Bounds, s.Mass
 	draw.DrawJoints, draw.DrawJointExtras, draw.DrawIslands = s.Joints, s.JointExtras, s.Islands
-	draw.DrawContacts = s.Contacts || s.ContactNormals || s.ContactForces
+	draw.DrawSleep, draw.DrawBodyNames, draw.DrawGraphColors = s.SleepSpeeds, s.BodyNames, s.GraphColors
+	draw.DrawContacts = s.Contacts || s.ContactNormals || s.ContactForces || s.ContactFeatures
 	draw.DrawContactNormals, draw.DrawContactForces = s.ContactNormals, s.ContactForces
+	draw.DrawContactFeatures, draw.DrawAnchorA = s.ContactFeatures, s.ContactsOnA
 	b.World.Draw(&draw)
-
-	if s.Counters {
-		c := b.World.GetCounters()
-		b.Print("bodies %d, shapes %d, contacts %d, joints %d, islands %d",
-			c.BodyCount, c.ShapeCount, c.ContactCount, c.JointCount, c.IslandCount)
-	}
 }
 
 // StartRecording records the world from now on, with the calls of the sample.
@@ -265,6 +329,13 @@ func (b *Base) DrawPoint(p b3.Pos, color b3.HexColor) {
 	}
 }
 
+// DrawSphere draws the outline of a sphere over the world. Call it from Render.
+func (b *Base) DrawSphere(center b3.Pos, radius float32, color b3.HexColor) {
+	if b.Context.Draw.DrawSphere != nil {
+		b.Context.Draw.DrawSphere(center, radius, color, 1)
+	}
+}
+
 // DrawText writes a text at a place in the world. Call it from Render.
 func (b *Base) DrawText(p b3.Pos, text string, color b3.HexColor) {
 	if b.Context.Draw.DrawString != nil {
@@ -297,6 +368,15 @@ func (b *Base) LockToPlane(body b3.BodyId) {
 	b3.CreateMotionLockJoint(b.World, &def)
 }
 
+// Select marks the body at a pixel, of any type.
+func (b *Base) Select(x, y float32) {
+	origin, translation := b.Context.Camera.PickRay(x, y)
+	b.Context.Selected = b3.BodyId{}
+	if hit := b.World.CastRayClosest(origin, translation, b3.DefaultQueryFilter()); hit.Hit {
+		b.Context.Selected = hit.ShapeId.GetBody()
+	}
+}
+
 // Grab joins the dynamic body at a pixel to the mouse.
 func (b *Base) Grab(x, y float32) bool {
 	origin, translation := b.Context.Camera.PickRay(x, y)
@@ -306,6 +386,7 @@ func (b *Base) Grab(x, y float32) bool {
 	}
 	b.Release()
 	body := hit.ShapeId.GetBody()
+	b.Context.Selected = body
 	b.mousePoint, b.grabFraction = hit.Point, hit.Fraction
 
 	bodyDef := b3.DefaultBodyDef()
@@ -342,16 +423,4 @@ func (b *Base) Release() {
 		b3.DestroyBody(b.mouseBody)
 	}
 	b.mouseBody, b.grabJoint = b3.BodyId{}, b3.MotorJointId{}
-}
-
-// Throw shoots a heavy ball from the camera.
-func (b *Base) Throw(x, y float32) {
-	origin, translation := b.Context.Camera.PickRay(x, y)
-	direction := translation.Normalize()
-	bodyDef, shapeDef := b3.DefaultBodyDef(), b3.DefaultShapeDef()
-	bodyDef.Type, bodyDef.IsBullet = b3.DynamicBody, true
-	bodyDef.Position = origin.Add(direction.Mul(2))
-	bodyDef.LinearVelocity = direction.Mul(40)
-	shapeDef.Density *= 4
-	b3.CreateSphereShape(b3.CreateBody(b.World, &bodyDef), &shapeDef, &b3.Sphere{Radius: 0.25})
 }
