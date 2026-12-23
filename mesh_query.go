@@ -30,7 +30,12 @@ func (m *Mesh) scaled(t [3]Vec3) [3]Vec3 {
 // triangle returns the corners of a triangle with the scale, in
 // counter-clockwise order.
 func (m *Mesh) triangle(triangleIndex int) [3]Vec3 {
-	t := m.scaled(m.vertices(triangleIndex))
+	return m.oriented(m.vertices(triangleIndex))
+}
+
+// oriented applies the scale and keeps the counter-clockwise order.
+func (m *Mesh) oriented(t [3]Vec3) [3]Vec3 {
+	t = m.scaled(t)
 	if m.isReflected() {
 		t[1], t[2] = t[2], t[1]
 	}
@@ -49,8 +54,9 @@ func isEdgeSeparating(edge, sum, other, extent Vec3) bool {
 // boxOverlapsTriangle uses the separating axis test.
 func boxOverlapsTriangle(center, extent Vec3, t *[3]Vec3) bool {
 	v1, v2, v3 := t[0].Sub(center), t[1].Sub(center), t[2].Sub(center)
-	lower, upper := Min(v1, Min(v2, v3)), Max(v1, Max(v2, v3))
-	if anyPositive(lower.Sub(extent)) || anyPositive(Neg(upper.Add(extent))) {
+	if min(v1.X, v2.X, v3.X)-extent.X > 0 || max(v1.X, v2.X, v3.X)+extent.X < 0 ||
+		min(v1.Y, v2.Y, v3.Y)-extent.Y > 0 || max(v1.Y, v2.Y, v3.Y)+extent.Y < 0 ||
+		min(v1.Z, v2.Z, v3.Z)-extent.Z > 0 || max(v1.Z, v2.Z, v3.Z)+extent.Z < 0 {
 		return false
 	}
 
@@ -114,8 +120,7 @@ func (m *MeshData) visit(box *meshBox, callback func(triangleIndex int) bool) bo
 		index := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		node := &m.nodes[index]
-		bounds := node.aabb()
-		if !boxesOverlap(&bounds, &box.bounds) {
+		if !node.overlaps(&box.bounds) {
 			continue
 		}
 		if !node.isLeaf() {
@@ -138,7 +143,7 @@ func QueryMesh(mesh *Mesh, bounds AABB, callback func(triangleIndex int, triangl
 	box := mesh.unscale(bounds)
 	mesh.Data.visit(&box, func(index int) bool {
 		vertices := mesh.vertices(index)
-		return !boxOverlapsTriangle(box.center, box.extent, &vertices) || callback(index, mesh.triangle(index))
+		return !boxOverlapsTriangle(box.center, box.extent, &vertices) || callback(index, mesh.oriented(vertices))
 	})
 }
 

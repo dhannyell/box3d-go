@@ -1,5 +1,7 @@
 package b3
 
+import "math"
+
 // AABB is an axis-aligned bounding box.
 type AABB struct {
 	LowerBound Vec3
@@ -104,11 +106,20 @@ func AABBInflate(a AABB, extension float32) AABB {
 	return AABB{LowerBound: a.LowerBound.Sub(r), UpperBound: a.UpperBound.Add(r)}
 }
 
+// clearSign is AbsFloat without a branch. It also changes negative zero, which
+// makes no difference in a sum with a positive number.
+func clearSign(a float32) float32 { return math.Float32frombits(math.Float32bits(a) &^ (1 << 31)) }
+
 // AABBTransform returns a box around the box a moved by t. It can be larger
 // than the box of the moved shape.
 func AABBTransform(t Transform, a AABB) AABB {
 	center := TransformPoint(t, AABBCenter(a))
-	extent := MulMV(AbsMat3(MakeMatrixFromQuat(t.Q)), AABBExtents(a))
+	e, r := AABBExtents(a), MakeMatrixFromQuat(t.Q)
+	extent := Vec3{
+		X: float32(clearSign(r.Cx.X)*e.X) + float32(clearSign(r.Cy.X)*e.Y) + float32(clearSign(r.Cz.X)*e.Z),
+		Y: float32(clearSign(r.Cx.Y)*e.X) + float32(clearSign(r.Cy.Y)*e.Y) + float32(clearSign(r.Cz.Y)*e.Z),
+		Z: float32(clearSign(r.Cx.Z)*e.X) + float32(clearSign(r.Cy.Z)*e.Y) + float32(clearSign(r.Cz.Z)*e.Z),
+	}
 	return AABB{LowerBound: center.Sub(extent), UpperBound: center.Add(extent)}
 }
 

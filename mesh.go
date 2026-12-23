@@ -131,6 +131,13 @@ func (n *meshNode) isLeaf() bool { return n.axis() == leafAxis }
 // child.
 func (n *meshNode) count() int { return int(n.packed >> 2) }
 
+// overlaps is boxesOverlap without a copy of the box.
+func (n *meshNode) overlaps(box *AABB) bool {
+	return n.lowerBound.X <= box.UpperBound.X && box.LowerBound.X <= n.upperBound.X &&
+		n.lowerBound.Y <= box.UpperBound.Y && box.LowerBound.Y <= n.upperBound.Y &&
+		n.lowerBound.Z <= box.UpperBound.Z && box.LowerBound.Z <= n.upperBound.Z
+}
+
 func (n *meshNode) aabb() AABB { return AABB{LowerBound: n.lowerBound, UpperBound: n.upperBound} }
 
 // meshPrimitive is a triangle while the tree is under construction.
