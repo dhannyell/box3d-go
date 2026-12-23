@@ -82,34 +82,16 @@ type manifoldPointW struct {
 	separation, normalImpulse floatW
 }
 
+// anchorSums holds the weighted sums that give the centers of the friction.
+type anchorSums struct {
+	anchorA, anchorB vec3W
+	weight           floatW
+}
+
 type bodyStateW struct {
 	v, w vec3W
 	dp   vec3W
 	dq   quatW
-}
-
-func gatherBodies(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
-	var lanes [laneCount]*bodyState
-	selectStates(states, indices, &lanes)
-	out.gatherVelocities(&lanes)
-	out.gatherMotion(&lanes)
-}
-
-// gatherVelocities loads only the velocities, for the stages that do not need
-// the motion of the sub-step.
-func gatherVelocities(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
-	var lanes [laneCount]*bodyState
-	selectStates(states, indices, &lanes)
-	out.gatherVelocities(&lanes)
-}
-
-func selectStates(states []bodyState, indices *[laneCount]int, lanes *[laneCount]*bodyState) {
-	for i, index := range indices {
-		lanes[i] = &identityState
-		if index != nullIndex {
-			lanes[i] = &states[index]
-		}
-	}
 }
 
 // An empty lane reads these. Nothing writes to them.
@@ -150,7 +132,8 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 	}
 	floor := fromLanes(&floors)
 
-	context.prepareRecycledContacts(&contacts)
+	var recycle recycleW
+	recycle.load(context, &contacts)
 	c.static = fromLanes(&static).greater(floatW{})
 	gatherMass(&simsA, &c.invMassA, &c.invIA)
 	gatherMass(&simsB, &c.invMassB, &c.invIB)
@@ -170,7 +153,7 @@ func (context *stepContext) prepareContactsW(c *contactConstraintW, contactIds [
 				manifolds[lane] = &contact.manifolds[i]
 			}
 		}
-		c.manifolds[i].prepare(c, &manifolds, &invI, floor, splatAt(&context.warmStartScale))
+		c.manifolds[i].prepare(c, &manifolds, &recycle, &invI, floor, splatAt(&context.warmStartScale))
 	}
 
 	sampleRestitution := !c.restitution.where(c.restitution.greater(floatW{})).isZero()
@@ -212,7 +195,8 @@ func (c *contactConstraintW) sampleVelocities(states []bodyState, contacts *[lan
 }
 
 func (m *manifoldConstraintW) prepare(
-	c *contactConstraintW, manifolds *[laneCount]*Manifold, invI *symMat3W, floor, warmStartScale floatW,
+	c *contactConstraintW, manifolds *[laneCount]*Manifold, recycle *recycleW, invI *symMat3W,
+	floor, warmStartScale floatW,
 ) {
 	var in manifoldW
 	in.gather(manifolds)
@@ -235,45 +219,24 @@ func (m *manifoldConstraintW) prepare(
 	m.rollingImpulse.setScaled(&in.rolling, warmStartScale)
 	m.rollingImpulse.keep(m.rollingMask)
 
-	var centerA, centerB, arm, rnA, rnB, mass vec3W
-	var totalWeight floatW
+	var arm, mass vec3W
 	var point manifoldPointW
+	var sums anchorSums
 	for i := range m.pointCount {
 		p := &m.points[i]
 		mask := pointCounts.greater(indexW(i))
 		point.gather(manifolds, i)
-		p.anchorA, p.anchorB = point.anchorA, point.anchorB
-		p.anchorA.keep(mask)
-		p.anchorB.keep(mask)
-		separation, impulse := point.separation.where(mask), point.normalImpulse.where(mask)
-
-		weight := twoW().sub(separation.mul(speculativeW()))
-		weight = weight.max(minFrictionW()).min(oneW()).where(mask)
-		centerA.addScaled(&p.anchorA, weight)
-		centerB.addScaled(&p.anchorB, weight)
-		totalWeight = totalWeight.add(weight)
-
-		arm = p.anchorB
-		arm.subFrom(&p.anchorA)
-		lifted := separation.blend(separation.max(floor), separation.greater(toiW()))
-		p.baseSeparation = lifted.sub(dotP(&arm, &m.normal))
-		p.normalImpulse = warmStartScale.mul(impulse)
-		p.totalNormalImpulse, p.relativeVelocity, p.restitutionImpulse = floatW{}, floatW{}, floatW{}
-
-		rnA.setCross(&p.anchorA, &m.normal)
-		rnB.setCross(&p.anchorB, &m.normal)
-		mass.setMul(&c.invIA, &rnA)
-		k := c.invMassA.add(c.invMassB).add(dotP(&rnA, &mass))
-		mass.setMul(&c.invIB, &rnB)
-		k = k.add(dotP(&rnB, &mass))
-		p.normalMass = oneW().div(k).where(k.greater(floatW{}).and(mask))
+		if recycle.any {
+			recycle.update(&point, &m.normal, manifolds, i)
+		}
+		p.prepare(c, &m.normal, &point, &sums, mask, floor, warmStartScale)
 	}
 
 	// An empty lane has no weight.
-	hasPoints := totalWeight.greater(floatW{})
-	invWeight := oneW().div(totalWeight).where(hasPoints)
-	m.centerA.setScaled(&centerA, invWeight)
-	m.centerB.setScaled(&centerB, invWeight)
+	hasPoints := sums.weight.greater(floatW{})
+	invWeight := oneW().div(sums.weight).where(hasPoints)
+	m.centerA.setScaled(&sums.anchorA, invWeight)
+	m.centerB.setScaled(&sums.anchorB, invWeight)
 	for i := range m.pointCount {
 		arm = m.points[i].anchorA
 		arm.subFrom(&m.centerA)

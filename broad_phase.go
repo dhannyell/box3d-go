@@ -1,6 +1,9 @@
 package b3
 
-import "slices"
+import (
+	"math/bits"
+	"slices"
+)
 
 // A proxy key is the proxy id of a shape and, in the low bits, the body type.
 // The type selects the tree.
@@ -33,7 +36,20 @@ type pairScratch struct {
 	keys      []uint64
 	pairStack []nodePair
 	nodeStack []int
+
+	// candidates holds the pairs whose boxes overlap, until flushPairs.
+	candidates     [pairBatch]shapePair
+	candidateCount int
+
+	// withCompounds is set while one of the shapes can be a compound.
+	withCompounds bool
 }
+
+// shapePair holds two shape ids.
+type shapePair struct{ a, b int32 }
+
+// pairBatch is the number of pairs that one search in the pair set handles.
+const pairBatch = 32
 
 // crossSeedCount bounds the serial search that splits two trees into seeds.
 const crossSeedCount = 64
@@ -161,6 +177,7 @@ func crossPairsTask(startIndex, endIndex, workerIndex int, context *stepContext)
 	w := context.world
 	bp := &w.broadPhase
 	scratch := &w.workerContexts[workerIndex].pairs
+	scratch.withCompounds = true
 	dynamic := bp.trees[DynamicBody].nodes
 	for i := startIndex; i < endIndex; i++ {
 		other := bp.trees[StaticBody].nodes
@@ -170,16 +187,19 @@ func crossPairsTask(startIndex, endIndex, workerIndex int, context *stepContext)
 		seed := bp.crossSeeds[i]
 		w.collideTrees(scratch, dynamic, other, seed.a, seed.b)
 	}
+	w.flushPairs(scratch)
 }
 
 // selfPairsTask finds the pairs inside the dynamic tree.
 func selfPairsTask(startIndex, endIndex, workerIndex int, context *stepContext) {
 	w := context.world
 	scratch := &w.workerContexts[workerIndex].pairs
+	scratch.withCompounds = false
 	nodes := w.broadPhase.trees[DynamicBody].nodes
 	for _, pair := range w.broadPhase.movedSiblings[startIndex:endIndex] {
 		w.collideTrees(scratch, nodes, nodes, pair, pair+1)
 	}
+	w.flushPairs(scratch)
 }
 
 // testNodes reports whether one of two nodes moved and they overlap.
@@ -197,46 +217,57 @@ func testNodes(a, b *treeNode) bool {
 // This costs less than a query for each proxy that moved. See Ericson,
 // Real-Time Collision Detection, section 6.3.2.
 func (w *world) collideTrees(scratch *pairScratch, nodesA, nodesB []treeNode, rootA, rootB int) {
-	stack := w.collideNodes(scratch, nodesA, nodesB, rootA, rootB, scratch.pairStack[:0])
+	a, b := &nodesA[rootA], &nodesB[rootB]
+	if !testNodes(a, b) {
+		return
+	}
+	if a.isLeaf() || b.isLeaf() {
+		w.collideLeaves(scratch, nodesA, nodesB, a, b)
+		return
+	}
+	stack := append(scratch.pairStack[:0], nodePair{a: a.index(), b: b.index()})
 	for len(stack) > 0 {
 		pair := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		for i := range 2 {
-			for j := range 2 {
-				stack = w.collideNodes(scratch, nodesA, nodesB, pair.a+i, pair.b+j, stack)
+		childrenA := (*[2]treeNode)(nodesA[pair.a:])
+		childrenB := (*[2]treeNode)(nodesB[pair.b:])
+		for hits := overlapChildren(childrenA, childrenB); hits != 0; hits &= hits - 1 {
+			k := bits.TrailingZeros32(hits)
+			a, b := &childrenA[k>>1&1], &childrenB[k&1]
+			if (a.flagIndex|b.flagIndex)&movedNode == 0 {
+				continue
+			}
+			if (a.flagIndex|b.flagIndex)&leafNode == 0 {
+				stack = append(stack, nodePair{a: a.index(), b: b.index()})
+			} else {
+				w.collideLeaves(scratch, nodesA, nodesB, a, b)
 			}
 		}
 	}
 	scratch.pairStack = stack
 }
 
-func (w *world) collideNodes(scratch *pairScratch, nodesA, nodesB []treeNode, indexA, indexB int, stack []nodePair) []nodePair {
-	a, b := &nodesA[indexA], &nodesB[indexB]
-	if !testNodes(a, b) {
-		return stack
-	}
+// collideLeaves handles two nodes that overlap, when one or both are leaves.
+func (w *world) collideLeaves(scratch *pairScratch, nodesA, nodesB []treeNode, a, b *treeNode) {
 	switch {
-	case a.isLeaf() && b.isLeaf():
-		w.addPair(scratch, a, b)
-	case a.isLeaf():
+	case !b.isLeaf():
 		w.collideLeaf(scratch, a, nodesB, b.index())
-	case b.isLeaf():
+	case !a.isLeaf():
 		w.collideLeaf(scratch, b, nodesA, a.index())
 	default:
-		stack = append(stack, nodePair{a: a.index(), b: b.index()})
+		w.addPair(scratch, a, b)
 	}
-	return stack
 }
 
 // collideLeaf finds the pairs of one leaf and the nodes below a pair.
 func (w *world) collideLeaf(scratch *pairScratch, leaf *treeNode, nodes []treeNode, pair int) {
 	stack := append(scratch.nodeStack[:0], pair)
 	for len(stack) > 0 {
-		pair = stack[len(stack)-1]
+		siblings := (*[2]treeNode)(nodes[stack[len(stack)-1]:])
 		stack = stack[:len(stack)-1]
-		for i := pair; i < pair+2; i++ {
-			node := &nodes[i]
-			if !testNodes(leaf, node) {
+		for hits := overlapSiblings(leaf, siblings); hits != 0; hits &= hits - 1 {
+			node := &siblings[bits.TrailingZeros32(hits)&1]
+			if (leaf.flagIndex|node.flagIndex)&movedNode == 0 {
 				continue
 			}
 			if node.isLeaf() {
@@ -249,29 +280,57 @@ func (w *world) collideLeaf(scratch *pairScratch, leaf *treeNode, nodes []treeNo
 	scratch.nodeStack = stack
 }
 
-// addPair keeps the pair of two leaves, if it needs a new contact.
+// addPair adds the pair of two leaves to the candidates.
 func (w *world) addPair(scratch *pairScratch, a, b *treeNode) {
-	shapeIdA, shapeIdB := int(a.heightOrShape), int(b.heightOrShape)
-	if compound := &w.shapes[shapeIdA]; compound.shapeType == CompoundShape {
-		w.addChildPairs(scratch, compound, shapeIdB, &b.aabb)
-		return
+	scratch.candidates[scratch.candidateCount%pairBatch] = shapePair{a.heightOrShape, b.heightOrShape}
+	scratch.candidateCount++
+	if scratch.candidateCount == pairBatch {
+		w.flushPairs(scratch)
 	}
-	if compound := &w.shapes[shapeIdB]; compound.shapeType == CompoundShape {
-		w.addChildPairs(scratch, compound, shapeIdA, &a.aabb)
-		return
+}
+
+// flushPairs keeps the candidates that need a new contact. The first loop only
+// reads the pair set, so that the processor waits for many slots at once.
+func (w *world) flushPairs(scratch *pairScratch) {
+	var keys, found [pairBatch]uint64
+	count := 0
+	for _, pair := range scratch.candidates[:scratch.candidateCount] {
+		shapeIdA, shapeIdB := int(pair.a), int(pair.b)
+		if scratch.withCompounds {
+			if w.shapes[shapeIdA].shapeType == CompoundShape {
+				w.addChildPairs(scratch, &w.shapes[shapeIdA], shapeIdB)
+				continue
+			}
+			if w.shapes[shapeIdB].shapeType == CompoundShape {
+				w.addChildPairs(scratch, &w.shapes[shapeIdB], shapeIdA)
+				continue
+			}
+		}
+		keys[count%pairBatch] = shapePairKey(shapeIdA, shapeIdB, 0)
+		count++
 	}
-	key := shapePairKey(shapeIdA, shapeIdB, 0)
-	if !w.pairs.contains(key) && w.shouldCreatePair(min(shapeIdA, shapeIdB), max(shapeIdA, shapeIdB)) {
-		scratch.keys = append(scratch.keys, key)
+	scratch.candidateCount = 0
+	items := w.pairs.items
+	mask := len(items) - 1
+	for i, key := range keys[:count] {
+		found[i%pairBatch] = items[int(keyHash(key))&mask].key
+	}
+	for i, key := range keys[:count] {
+		if found[i%pairBatch] == key || w.pairs.contains(key) {
+			continue
+		}
+		if shapeIdA, shapeIdB, _ := splitPairKey(key); w.shouldCreatePair(shapeIdA, shapeIdB) {
+			scratch.keys = append(scratch.keys, key)
+		}
 	}
 }
 
 // addChildPairs keeps one pair for each child that overlaps the box of the
 // other shape. The filters see the two shapes only once.
-func (w *world) addChildPairs(scratch *pairScratch, compound *shape, otherId int, box *AABB) {
+func (w *world) addChildPairs(scratch *pairScratch, compound *shape, otherId int) {
 	count := len(scratch.keys)
 	toCompound := InvertTransform(w.bodySim(&w.bodies[compound.bodyId]).transform)
-	QueryCompound(compound.compound, AABBTransform(toCompound, *box), func(childIndex int) bool {
+	QueryCompound(compound.compound, AABBTransform(toCompound, w.fatAABBs[otherId]), func(childIndex int) bool {
 		if key := shapePairKey(compound.id, otherId, childIndex); !w.pairs.contains(key) {
 			scratch.keys = append(scratch.keys, key)
 		}

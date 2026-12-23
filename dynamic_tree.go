@@ -63,14 +63,12 @@ func makeEmptyNode() treeNode {
 	}
 }
 
-// makeInternalNode returns the node above a pair of siblings.
-func makeInternalNode(nodes []treeNode, pair int) treeNode {
-	c1, c2 := &nodes[pair], &nodes[pair+1]
-	return treeNode{
-		aabb:          AABBUnion(c1.aabb, c2.aabb),
-		flagIndex:     uint32(pair) | (c1.flagIndex|c2.flagIndex)&movedNode,
-		heightOrShape: 1 + max(c1.height(), c2.height()),
-	}
+// setInternalNode puts a node above a pair of siblings.
+func setInternalNode(nodes []treeNode, index, pair int) {
+	node, children := &nodes[index], (*[2]treeNode)(nodes[pair:])
+	node.flagIndex = uint32(pair) | (children[0].flagIndex|children[1].flagIndex)&movedNode
+	node.heightOrShape = 1 + max(children[0].height(), children[1].height())
+	node.enclose(children)
 }
 
 type treeProxy struct {
@@ -111,12 +109,16 @@ type DynamicTree struct {
 	// The leaves of a rebuild. One can stand for a subtree that did not move.
 	leafNodes   []treeNode
 	leafIndices []int32
-	leafCenters [][3]float32
+	leafCenters []treeCenter
 
 	// ordered tells that each parent comes before its children. A rebuild
 	// gives this order, and a new proxy can break it.
 	ordered bool
 }
+
+// treeCenter is the middle of a box. The fourth number has no meaning: it lets
+// a register load the others at once.
+type treeCenter [4]float32
 
 // TreeStats counts the work of one query.
 type TreeStats struct {
@@ -194,7 +196,7 @@ func (t *DynamicTree) refreshAncestors(index int, rotate bool) {
 		if rotate {
 			t.rotateNodes(index)
 		}
-		t.nodes[index] = makeInternalNode(t.nodes, t.nodes[index].index())
+		setInternalNode(t.nodes, index, t.nodes[index].index())
 		index = int(t.parents[index])
 	}
 }
@@ -316,7 +318,7 @@ func (t *DynamicTree) rotateNodes(index int) {
 
 	// The sibling of the child has other nodes below it now.
 	sibling := bestDown ^ 1
-	nodes[sibling] = makeInternalNode(nodes, nodes[sibling].index())
+	setInternalNode(nodes, sibling, nodes[sibling].index())
 }
 
 func (t *DynamicTree) insertLeaf(aabb AABB, proxyId int, moved, rotate bool) {
@@ -347,7 +349,7 @@ func (t *DynamicTree) insertLeaf(aabb AABB, proxyId int, moved, rotate bool) {
 	t.linkChildren(pair)
 	proxy.node = int32(pair + 1)
 
-	t.nodes[sibling] = makeInternalNode(t.nodes, pair)
+	setInternalNode(t.nodes, sibling, pair)
 	t.checkOrder(sibling)
 	t.checkOrder(pair)
 	t.refreshAncestors(sibling, rotate)
@@ -476,8 +478,7 @@ func (t *DynamicTree) refit() {
 	for i := len(t.nodes) - 1; i >= 0; i-- {
 		node := &t.nodes[i]
 		if node.flagIndex&(leafNode|movedNode) == movedNode {
-			pair := node.index()
-			node.aabb = AABBUnion(t.nodes[pair].aabb, t.nodes[pair+1].aabb)
+			node.enclose((*[2]treeNode)(t.nodes[node.index():]))
 		}
 	}
 }
@@ -810,19 +811,13 @@ func (t *DynamicTree) cast(sweep *treeSweep, maskBits uint64, requireAllBits boo
 
 // partitionMid splits the leaves of a subtree at the middle of their longest
 // axis. It returns the number of leaves on the left.
-func partitionMid(indices []int32, centers [][3]float32) int {
+func partitionMid(indices []int32, centers []treeCenter) int {
 	if len(centers) <= 2 {
 		return len(centers) / 2
 	}
 
-	lower, upper := centers[0], centers[0]
-	for _, c := range centers[1:] {
-		for i := range c {
-			lower[i] = MinFloat(lower[i], c[i])
-			upper[i] = MaxFloat(upper[i], c[i])
-		}
-	}
-
+	var lower, upper treeCenter
+	centerBounds(centers, &lower, &upper)
 	dx, dy, dz := upper[0]-lower[0], upper[1]-lower[1], upper[2]-lower[2]
 	axis := 2
 	if dx >= dy && dx >= dz {
@@ -890,7 +885,7 @@ func (t *DynamicTree) buildSubtree(nodeIndex, startIndex, endIndex int) {
 	split := startIndex + partitionMid(t.leafIndices[startIndex:endIndex], t.leafCenters[startIndex:endIndex])
 	t.buildSubtree(pair, startIndex, split)
 	t.buildSubtree(pair+1, split, endIndex)
-	t.swapNodes[nodeIndex] = makeInternalNode(t.swapNodes, pair)
+	setInternalNode(t.swapNodes, nodeIndex, pair)
 }
 
 // gatherLeaves finds the leaves of a rebuild. A node that moved falls apart,
@@ -929,7 +924,7 @@ func (t *DynamicTree) addLeaf(node treeNode, fullBuild bool) {
 	center := AABBCenter(node.aabb)
 	t.leafIndices = append(t.leafIndices, int32(len(t.leafNodes)))
 	t.leafNodes = append(t.leafNodes, node)
-	t.leafCenters = append(t.leafCenters, [3]float32{center.X, center.Y, center.Z})
+	t.leafCenters = append(t.leafCenters, treeCenter{center.X, center.Y, center.Z})
 }
 
 // Rebuild makes the queries fast again after many changes. It keeps the parts

@@ -5,7 +5,6 @@ import (
 	"math"
 	"math/bits"
 	"runtime"
-	"slices"
 	"sync/atomic"
 )
 
@@ -79,30 +78,36 @@ func solveGyroscopicTorque(inertia *Mat3, omega1 Vec3, h float32) Vec3 {
 		iw3 := float32(i02*w1) + float32(i12*w2) + float32(i22*w3)
 
 		dw := omega2.Sub(omega1)
-		b := Vec3{
-			X: float32(i00*dw.X) + float32(i01*dw.Y) + float32(i02*dw.Z) + float32(h*(float32(w2*iw3)-float32(w3*iw2))),
-			Y: float32(i01*dw.X) + float32(i11*dw.Y) + float32(i12*dw.Z) + float32(h*(float32(w3*iw1)-float32(w1*iw3))),
-			Z: float32(i02*dw.X) + float32(i12*dw.Y) + float32(i22*dw.Z) + float32(h*(float32(w1*iw2)-float32(w2*iw1))),
-		}
+		b1 := float32(i00*dw.X) + float32(i01*dw.Y) + float32(i02*dw.Z) + float32(h*(float32(w2*iw3)-float32(w3*iw2)))
+		b2 := float32(i01*dw.X) + float32(i11*dw.Y) + float32(i12*dw.Z) + float32(h*(float32(w3*iw1)-float32(w1*iw3)))
+		b3 := float32(i02*dw.X) + float32(i12*dw.Y) + float32(i22*dw.Z) + float32(h*(float32(w1*iw2)-float32(w2*iw1)))
 
-		jacobian := Mat3{
-			Cx: Vec3{
-				X: i00 + float32(h*(float32(w2*i02)-float32(w3*i01))),
-				Y: i01 + float32(h*(float32(w3*i00)-float32(w1*i02)-iw3)),
-				Z: i02 + float32(h*(float32(w1*i01)-float32(w2*i00)+iw2)),
-			},
-			Cy: Vec3{
-				X: i01 + float32(h*(float32(w2*i12)-float32(w3*i11)+iw3)),
-				Y: i11 + float32(h*(float32(w3*i01)-float32(w1*i12))),
-				Z: i12 + float32(h*(float32(w1*i11)-float32(w2*i01)-iw1)),
-			},
-			Cz: Vec3{
-				X: i02 + float32(h*(float32(w2*i22)-float32(w3*i12)-iw2)),
-				Y: i12 + float32(h*(float32(w3*i02)-float32(w1*i22)+iw1)),
-				Z: i22 + float32(h*(float32(w1*i12)-float32(w2*i02))),
-			},
+		// The columns x, y and z of the Jacobian. A Mat3 would go through the
+		// stack.
+		x1 := i00 + float32(h*(float32(w2*i02)-float32(w3*i01)))
+		x2 := i01 + float32(h*(float32(w3*i00)-float32(w1*i02)-iw3))
+		x3 := i02 + float32(h*(float32(w1*i01)-float32(w2*i00)+iw2))
+		y1 := i01 + float32(h*(float32(w2*i12)-float32(w3*i11)+iw3))
+		y2 := i11 + float32(h*(float32(w3*i01)-float32(w1*i12)))
+		y3 := i12 + float32(h*(float32(w1*i11)-float32(w2*i01)-iw1))
+		z1 := i02 + float32(h*(float32(w2*i22)-float32(w3*i12)-iw2))
+		z2 := i12 + float32(h*(float32(w3*i02)-float32(w1*i22)+iw1))
+		z3 := i22 + float32(h*(float32(w1*i12)-float32(w2*i02)))
+
+		// The same steps as Solve3.
+		yz1, yz2, yz3 := float32(y2*z3)-float32(y3*z2), float32(y3*z1)-float32(y1*z3), float32(y1*z2)-float32(y2*z1)
+		det := float32(x1*yz1) + float32(x2*yz2) + float32(x3*yz3)
+		if !(AbsFloat(det) > scalarTiny) {
+			continue
 		}
-		omega2 = omega2.Sub(Solve3(jacobian, b))
+		inv := 1 / det
+		zx1, zx2, zx3 := float32(z2*x3)-float32(z3*x2), float32(z3*x1)-float32(z1*x3), float32(z1*x2)-float32(z2*x1)
+		xy1, xy2, xy3 := float32(x2*y3)-float32(x3*y2), float32(x3*y1)-float32(x1*y3), float32(x1*y2)-float32(x2*y1)
+		omega2 = Vec3{
+			X: w1 - float32(inv*(float32(yz1*b1)+float32(yz2*b2)+float32(yz3*b3))),
+			Y: w2 - float32(inv*(float32(zx1*b1)+float32(zx2*b2)+float32(zx3*b3))),
+			Z: w3 - float32(inv*(float32(xy1*b1)+float32(xy2*b2)+float32(xy3*b3))),
+		}
 	}
 	return omega2
 }
@@ -290,16 +295,32 @@ func resizeScratch[T any](s []T, count int) []T {
 	return s[:count]
 }
 
+// orderMeshContacts puts the mesh contacts with more manifolds first. The
+// contacts with the same number keep their order.
+func (w *world) orderMeshContacts(color *graphColor) {
+	color.meshOrder = resizeScratch(color.meshOrder, len(color.meshContacts))
+	var starts [maxManifolds + 1]int
+	for _, contactId := range color.meshContacts {
+		starts[len(w.contacts[contactId].manifolds)]++
+	}
+	start := 0
+	for i := maxManifolds; i >= 0; i-- {
+		start, starts[i] = start+starts[i], start
+	}
+	for _, contactId := range color.meshContacts {
+		place := &starts[len(w.contacts[contactId].manifolds)]
+		color.meshOrder[*place] = contactId
+		*place++
+	}
+}
+
 // allocateConstraints gives each contact of the graph its place in the memory
 // of the solver.
 func (w *world) allocateConstraints() {
 	groupCount, manifoldCount := 0, 0
 	for i := range w.constraintGraph[:overflowIndex] {
 		color := &w.constraintGraph[i]
-		color.meshOrder = append(color.meshOrder[:0], color.meshContacts...)
-		slices.SortStableFunc(color.meshOrder, func(a, b int) int {
-			return len(w.contacts[b].manifolds) - len(w.contacts[a].manifolds)
-		})
+		w.orderMeshContacts(color)
 		for j := range color.groupCount() {
 			groupCount++
 			manifoldCount += w.maxManifoldCount(color.group(j))

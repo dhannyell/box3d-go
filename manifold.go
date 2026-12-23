@@ -76,10 +76,11 @@ func findIncidentFace(hull *HullData, refNormal Vec3, vertexIndex int) int {
 //
 // This is the Sutherland-Hodgman algorithm.
 func clipPolygon(out, polygon []clipVertex, clipPlane Plane, edge int, refPlane Plane) []clipVertex {
-	vertex1 := polygon[len(polygon)-1]
+	vertex1 := &polygon[len(polygon)-1]
 	distance1 := planeSeparation(clipPlane, vertex1.position)
 
-	for _, vertex2 := range polygon {
+	for i := range polygon {
+		vertex2 := &polygon[i]
 		distance2 := planeSeparation(clipPlane, vertex2.position)
 
 		leaves := distance1 <= 0 && distance2 > 0
@@ -100,7 +101,7 @@ func clipPolygon(out, polygon []clipVertex, clipPlane Plane, edge int, refPlane 
 			out = append(out, vertex)
 		}
 		if distance2 <= 0 {
-			out = append(out, vertex2)
+			out = append(out, *vertex2)
 		}
 
 		vertex1 = vertex2

@@ -27,6 +27,39 @@ func (r *vec3W) setInvRotate(q *quatW, a *vec3W) {
 	r.z = a.z.sub(q.s.mul(t.z)).add(q.v.x.mul(t.y).sub(q.v.y.mul(t.x)))
 }
 
+// prepare fills the point from the manifolds and adds its anchors to the sums.
+// The mask selects the lanes that have the point.
+func (p *pointConstraintW) prepare(
+	c *contactConstraintW, normal *vec3W, point *manifoldPointW, sums *anchorSums, mask maskW,
+	floor, warmStartScale floatW,
+) {
+	p.anchorA, p.anchorB = point.anchorA, point.anchorB
+	p.anchorA.keep(mask)
+	p.anchorB.keep(mask)
+	separation, impulse := point.separation.where(mask), point.normalImpulse.where(mask)
+
+	weight := twoW().sub(separation.mul(speculativeW()))
+	weight = weight.max(minFrictionW()).min(oneW()).where(mask)
+	sums.anchorA.addScaled(&p.anchorA, weight)
+	sums.anchorB.addScaled(&p.anchorB, weight)
+	sums.weight = sums.weight.add(weight)
+
+	var arm, rnA, rnB, mass vec3W
+	arm.setSub(&p.anchorB, &p.anchorA)
+	lifted := separation.blend(separation.max(floor), separation.greater(toiW()))
+	p.baseSeparation = lifted.sub(dotP(&arm, normal))
+	p.normalImpulse = warmStartScale.mul(impulse)
+	p.totalNormalImpulse, p.relativeVelocity, p.restitutionImpulse = floatW{}, floatW{}, floatW{}
+
+	rnA.setCross(&p.anchorA, normal)
+	rnB.setCross(&p.anchorB, normal)
+	mass.setMul(&c.invIA, &rnA)
+	k := c.invMassA.add(c.invMassB).add(dotP(&rnA, &mass))
+	mass.setMul(&c.invIB, &rnB)
+	k = k.add(dotP(&rnB, &mass))
+	p.normalMass = oneW().div(k).where(k.greater(floatW{}).and(mask))
+}
+
 // pushPoints pushes the points of a manifold apart, and returns the sum of the
 // impulses.
 func (m *manifoldConstraintW) pushPoints(
