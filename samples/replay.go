@@ -24,7 +24,7 @@ type Replay struct {
 // Destroy the recorded sample first. The new world then takes its place, so the
 // ids of its shapes are the same, and the ground keeps its grid.
 func NewReplay(ctx *Context, data []byte) (*Replay, error) {
-	player, err := b3.NewPlayer(data, b3.DefaultWorldDef().WorkerCount)
+	player, err := b3.NewPlayer(data, ctx.Settings.WorkerCount)
 	if err != nil {
 		return nil, err
 	}
@@ -46,6 +46,9 @@ func (r *Replay) Step() {
 	r.player.StepFrame()
 }
 
+// State returns the world and the frame that it shows.
+func (r *Replay) State() (world b3.WorldId, steps int) { return r.World, r.player.Frame() }
+
 // Restart goes back to the first frame.
 func (r *Replay) Restart() { r.player.Restart() }
 
@@ -56,7 +59,7 @@ func (r *Replay) Destroy() { r.player.Close() }
 func (r *Replay) Grab(_, _ float32) bool { return false }
 
 // Throw does nothing, for the same reason.
-func (r *Replay) Throw(_, _ float32) {}
+func (r *Replay) Throw(_, _ float32, _ Projectile) {}
 
 // Panel shows the time line.
 func (r *Replay) Panel(c Controls) {

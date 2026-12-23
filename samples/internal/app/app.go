@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	b3 "github.com/dhannyell/box3d-go"
 	"github.com/dhannyell/box3d-go/samples"
 	"github.com/dhannyell/box3d-go/samples/internal/draw"
 )
@@ -32,7 +33,23 @@ const (
 	KeyPanel
 	KeyResetView
 	KeyRecord
+	KeyProfile
+	KeyCounters
 )
+
+// Modifiers are the keys that change what a click does.
+type Modifiers struct{ Shift, Control, Alt bool }
+
+// projectile returns what a click throws. Shift must be down.
+func (m Modifiers) projectile() samples.Projectile {
+	switch {
+	case m.Control:
+		return samples.Cylinder
+	case m.Alt:
+		return samples.Ragdoll
+	}
+	return samples.Ball
+}
 
 // drag is what a movement of the mouse does.
 type drag int
@@ -45,6 +62,9 @@ const (
 	dragPanel
 )
 
+// clickReach is how far the mouse can move in a click, in pixels.
+const clickReach = 4
+
 // maxLate lets a slow computer run in slow motion, in seconds. Without it, each
 // late frame would make the next one later.
 const maxLate = 1.0 / 30
@@ -55,9 +75,11 @@ const maxRecordedSteps = 60 * 60
 
 // App is the state of the program.
 type App struct {
+	host    Host
 	ctx     *samples.Context
 	frame   *draw.Frame
 	panel   panel
+	history history
 	entries []samples.Entry
 	index   int
 	sample  samples.Sample
@@ -76,17 +98,33 @@ type App struct {
 	drag   drag
 	mouseX float32
 	mouseY float32
-	lines  int
+
+	// A press that does not move far is a click.
+	pressX, pressY float32
+	isClick        bool
+
+	lines int
+}
+
+// Host tells what the program that shows the samples can do.
+type Host struct {
+	// FullSize starts the large scenes with the sizes of the C samples.
+	FullSize bool
+
+	// WorkerCount is the number of workers at the start, and MaxWorkers is the
+	// end of the slider. There is no slider when MaxWorkers is less than 2.
+	WorkerCount, MaxWorkers int
 }
 
 // New starts the first sample to show.
-func New(atlas *draw.Atlas) *App {
-	ctx := &samples.Context{Settings: samples.DefaultSettings()}
-	a := &App{ctx: ctx, frame: draw.NewFrame(&ctx.Camera, atlas), entries: samples.Entries()}
-	a.panel = panel{app: a, visible: true}
+func New(atlas *draw.Atlas, host Host) *App {
+	ctx := &samples.Context{Settings: samples.DefaultSettings(), FullSize: host.FullSize}
+	ctx.Settings.WorkerCount = max(host.WorkerCount, 1)
+	a := &App{ctx: ctx, host: host, frame: draw.NewFrame(&ctx.Camera, atlas), entries: samples.Entries()}
+	a.panel = newPanel(a)
 	a.frame.Connect(ctx)
 	ctx.Print = func(line string) {
-		a.frame.AddText(10, 10+float32(a.lines)*atlas.LineHeight, line, textColor)
+		a.frame.AddText(a.panel.textLeft(), 10+float32(a.lines)*atlas.LineHeight, line, textColor)
 		a.lines++
 	}
 	for i, entry := range a.entries {
@@ -94,6 +132,7 @@ func New(atlas *draw.Atlas) *App {
 			a.index = i
 		}
 	}
+	a.panel.open[a.entries[a.index].Category] = true
 	a.sample = a.entries[a.index].Create(ctx)
 	return a
 }
@@ -106,7 +145,11 @@ func (a *App) Resize(width, height int) {
 // show starts another sample, or the same one again with the same camera.
 func (a *App) show(index int) {
 	a.ctx.KeepCamera = index == a.index
+	if index != a.index {
+		a.panel.open[a.entries[index].Category] = true
+	}
 	a.index = index
+	a.history.reset()
 	a.drag = dragNothing
 	a.sample.Destroy()
 	a.replay, a.problem = nil, ""
@@ -142,6 +185,7 @@ func (a *App) showReplay(data []byte) {
 		return
 	}
 	a.replay, a.sample = replay, replay
+	a.history.reset()
 	a.ctx.Settings.Paused = false
 	a.late = 0
 }
@@ -165,8 +209,12 @@ func (a *App) Frame(seconds float64) *draw.Frame {
 	// The frame time is an average, so that the number is easy to read.
 	a.frameTime += 0.05 * (seconds - a.frameTime)
 
-	entry := a.entries[a.index]
-	a.ctx.Print(fmt.Sprintf("%s: %s", entry.Category, entry.Name))
+	if !a.panel.visible {
+		entry := a.entries[a.index]
+		_, steps := a.sample.State()
+		a.ctx.Print(fmt.Sprintf("%s: %s", entry.Category, entry.Name))
+		a.ctx.Print(fmt.Sprintf("%.1f ms per frame, step %d", 1000*a.frameTime, steps))
+	}
 	if a.problem != "" {
 		a.ctx.Print(a.problem)
 	}
@@ -187,7 +235,7 @@ func (a *App) simulate(seconds float64) {
 	if settings.Paused {
 		a.late = 0
 		if a.singleStep {
-			a.sample.Step()
+			a.step()
 		}
 		a.singleStep = false
 		a.ctx.Print("paused")
@@ -200,14 +248,21 @@ func (a *App) simulate(seconds float64) {
 	a.late = min(a.late+seconds, max(maxLate, step))
 	// The margin hides the noise of the clock of the screen.
 	for a.late > 0.9*step {
-		a.sample.Step()
+		a.step()
 		a.late -= step
 	}
 }
 
+func (a *App) step() {
+	a.sample.Step()
+	world, _ := a.sample.State()
+	a.history.add(world.GetProfile())
+}
+
 // MouseDown starts a drag or uses the panel.
-func (a *App) MouseDown(x, y float32, button Button, shift bool) {
+func (a *App) MouseDown(x, y float32, button Button, held Modifiers) {
 	a.mouseX, a.mouseY = x, y
+	a.pressX, a.pressY, a.isClick = x, y, true
 	switch {
 	case a.panel.contains(x):
 		if button == ButtonLeft {
@@ -216,8 +271,8 @@ func (a *App) MouseDown(x, y float32, button Button, shift bool) {
 		a.drag = dragPanel
 	case button == ButtonRight:
 		a.drag = dragPan
-	case shift:
-		a.sample.Throw(x, y)
+	case held.Shift:
+		a.sample.Throw(x, y, held.projectile())
 	case a.sample.Grab(x, y):
 		a.drag = dragBody
 	default:
@@ -229,6 +284,9 @@ func (a *App) MouseDown(x, y float32, button Button, shift bool) {
 func (a *App) MouseMove(x, y float32) {
 	dx, dy := x-a.mouseX, y-a.mouseY
 	a.mouseX, a.mouseY = x, y
+	if max(b3.AbsFloat(x-a.pressX), b3.AbsFloat(y-a.pressY)) > clickReach {
+		a.isClick = false
+	}
 	switch a.drag {
 	case dragOrbit:
 		a.ctx.Camera.Orbit(dx, dy)
@@ -239,10 +297,13 @@ func (a *App) MouseMove(x, y float32) {
 	}
 }
 
-// MouseUp ends a drag.
+// MouseUp ends a drag. After a click, it selects the body at the mouse.
 func (a *App) MouseUp() {
 	if a.drag == dragBody {
 		a.sample.Release()
+	}
+	if a.isClick && (a.drag == dragBody || a.drag == dragOrbit) {
+		a.sample.Select(a.mouseX, a.mouseY)
 	}
 	a.drag, a.panel.held = dragNothing, false
 }
@@ -250,7 +311,7 @@ func (a *App) MouseUp() {
 // Wheel moves the camera to the pivot for a positive number of notches.
 func (a *App) Wheel(notches float32) {
 	if a.panel.contains(a.mouseX) {
-		a.panel.scroll(notches)
+		a.panel.scroll(a.mouseX, notches)
 		return
 	}
 	a.ctx.Camera.Zoom(1 - min(max(0.1*notches, -0.5), 0.5))
@@ -285,5 +346,9 @@ func (a *App) KeyDown(key Key) {
 		a.ctx.Camera.SetView(a.ctx.Home)
 	case KeyRecord:
 		a.toggleRecording()
+	case KeyProfile:
+		a.ctx.Settings.Profile = !a.ctx.Settings.Profile
+	case KeyCounters:
+		a.ctx.Settings.Counters = !a.ctx.Settings.Counters
 	}
 }

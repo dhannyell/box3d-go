@@ -14,6 +14,9 @@ type Model struct {
 	Vertices []Vertex
 	Indices  []uint32
 
+	// edges is empty until the first outline of the model.
+	edges []edge
+
 	// GPU belongs to the renderer.
 	GPU any
 

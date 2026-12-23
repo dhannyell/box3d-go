@@ -149,6 +149,11 @@ func (r *Renderer) build(atlas *draw.Atlas) error {
 		if p.target == &r.solids || p.target == &r.shadows {
 			writesDepth = wgpu.OptionalBoolTrue
 		}
+		// A solid shows only its outside, so the view goes into a closed room.
+		cull := wgpu.CullModeNone
+		if p.target == &r.solids {
+			cull = wgpu.CullModeBack
+		}
 		keep := wgpu.StencilFaceState{
 			Compare: always, FailOp: wgpu.StencilOperationKeep,
 			DepthFailOp: wgpu.StencilOperationKeep, PassOp: wgpu.StencilOperationKeep,
@@ -157,7 +162,7 @@ func (r *Renderer) build(atlas *draw.Atlas) error {
 			Label:  p.vertex,
 			Vertex: wgpu.VertexState{Module: module, EntryPoint: p.vertex, Buffers: p.buffers},
 			Primitive: wgpu.PrimitiveState{
-				Topology: p.topology, FrontFace: wgpu.FrontFaceCCW, CullMode: wgpu.CullModeNone,
+				Topology: p.topology, FrontFace: wgpu.FrontFaceCCW, CullMode: cull,
 			},
 			DepthStencil: &wgpu.DepthStencilState{
 				Format: depthFormat, DepthWriteEnabled: writesDepth, DepthCompare: p.depth,

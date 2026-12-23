@@ -108,6 +108,9 @@ func (f *Frame) Connect(ctx *samples.Context) {
 	ctx.Draw = b3.DefaultDebugDraw()
 	ctx.Draw.DrawShape = func(shapeId b3.ShapeId, userShape any, transform b3.WorldTransform, color b3.HexColor) {
 		f.addSolid(userShape.(*solid), transform, color, shapeId == ctx.Ground)
+		if shapeId.GetBody() == ctx.Selected {
+			f.addOutline(userShape.(*solid), transform)
+		}
 	}
 	ctx.Draw.DrawSegment = f.AddSegment
 	ctx.Draw.DrawTransform = func(t b3.WorldTransform) {

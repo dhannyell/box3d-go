@@ -13,6 +13,7 @@ import (
 	"github.com/dhannyell/webgpu/wgpuglfw"
 	"github.com/go-gl/glfw/v3.4/glfw"
 
+	b3 "github.com/dhannyell/box3d-go"
 	"github.com/dhannyell/box3d-go/samples"
 	"github.com/dhannyell/box3d-go/samples/internal/app"
 	"github.com/dhannyell/box3d-go/samples/internal/draw"
@@ -36,6 +37,8 @@ var keys = map[glfw.Key]app.Key{
 	glfw.KeyO:     app.KeyStep,
 	glfw.KeyR:     app.KeyRestart,
 	glfw.KeyC:     app.KeyRecord,
+	glfw.KeyI:     app.KeyProfile,
+	glfw.KeyM:     app.KeyCounters,
 	glfw.KeyLeft:  app.KeyPrevious,
 	glfw.KeyRight: app.KeyNext,
 	glfw.KeyHome:  app.KeyResetView,
@@ -111,7 +114,9 @@ func run(width, height int) error {
 	if err != nil {
 		return err
 	}
-	a := app.New(atlas)
+	// Two threads of one core share its math units, so half of them is enough.
+	maxWorkers := min(runtime.NumCPU(), b3.MaxWorkers)
+	a := app.New(atlas, app.Host{FullSize: true, WorkerCount: max(maxWorkers/2, 1), MaxWorkers: maxWorkers})
 
 	resize := func() (isVisible bool, err error) {
 		width, height := window.GetFramebufferSize()
@@ -172,9 +177,11 @@ func connect(window *glfw.Window, a *app.App, scale float32) {
 		}
 		x, y := logical(w.GetCursorPos())
 		if button == glfw.MouseButtonLeft {
-			a.MouseDown(x, y, app.ButtonLeft, mods&glfw.ModShift != 0)
+			a.MouseDown(x, y, app.ButtonLeft, app.Modifiers{
+				Shift: mods&glfw.ModShift != 0, Control: mods&glfw.ModControl != 0, Alt: mods&glfw.ModAlt != 0,
+			})
 		} else {
-			a.MouseDown(x, y, app.ButtonRight, false)
+			a.MouseDown(x, y, app.ButtonRight, app.Modifiers{})
 		}
 	})
 	window.SetScrollCallback(func(_ *glfw.Window, _, y float64) { a.Wheel(float32(y)) })

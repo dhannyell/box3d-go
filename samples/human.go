@@ -63,7 +63,7 @@ var humanBones = [boneCount]boneDef{
 		name: "pelvis", color: pant,
 		pose: b3.Transform{P: b3.Vec3{Y: 0.996219, Z: -0.023868}, Q: b3.Quat{V: b3.Vec3{X: 1}}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: 0.04}, Center2: b3.Vec3{X: -0.04}, Radius: 0.15},
+			{Center1: b3.Vec3{X: 0.04, Y: 0.000001}, Center2: b3.Vec3{X: -0.04, Y: -0.000001}, Radius: 0.15},
 		},
 		friction: 0.6, rolling: 0.1,
 	},
@@ -96,15 +96,15 @@ var humanBones = [boneCount]boneDef{
 			{Center1: b3.Vec3{Y: -0.21234}, Center2: b3.Vec3{Y: -0.08734}, Radius: 0.11},
 		},
 		friction: 0.2, rolling: 0.05,
-		frameA: b3.Transform{P: b3.Vec3{Y: -0.231017, Z: -0.046781}, Q: b3.Quat{V: b3.Vec3{X: -0.516157}, S: -0.856494}},
-		frameB: b3.Quat{V: b3.Vec3{X: -0.707108}, S: -0.707106},
+		frameA: b3.Transform{P: b3.Vec3{Y: -0.231017, Z: -0.046781}, Q: b3.Quat{V: b3.Vec3{X: -0.516157, Y: -0.000002, Z: 0.000003}, S: -0.856494}},
+		frameB: b3.Quat{V: b3.Vec3{X: -0.707108, Y: -0.000002, Z: 0.000002}, S: -0.707106},
 		swing:  30, twist: [2]float32{-17.5, 17.5}, jointFriction: 1,
 	},
 	boneThighL: {
 		name: "thigh_l", parent: bonePelvis, color: pant, sharesGroup: true,
 		pose: b3.Transform{P: b3.Vec3{X: 0.092175, Y: 0.971562, Z: -0.011177}, Q: b3.Quat{V: b3.Vec3{X: 0.471412, Y: 0.52951, Z: -0.499888}, S: -0.497495}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: -0.047269}, Center2: b3.Vec3{X: -0.379769}, Radius: 0.091539},
+			{Center1: b3.Vec3{X: -0.047269, Y: 0.000001}, Center2: b3.Vec3{X: -0.379769, Y: 0.000005}, Radius: 0.091539},
 		},
 		friction: 0.6, rolling: 0.1,
 		frameA: b3.Transform{P: b3.Vec3{X: 0.092175, Y: 0.024656, Z: -0.012691}, Q: b3.Quat{V: b3.Vec3{X: -0.460186, Y: -0.365368, Z: -0.637662}, S: 0.498118}},
@@ -115,19 +115,19 @@ var humanBones = [boneCount]boneDef{
 		name: "calf_l", parent: boneThighL, color: pant,
 		pose: b3.Transform{P: b3.Vec3{X: 0.11872, Y: 0.534541, Z: -0.035362}, Q: b3.Quat{V: b3.Vec3{X: 0.521188, Y: 0.480597, Z: -0.54638}, S: -0.445935}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: -0.445}, Center2: b3.Vec3{X: 0.005}, Radius: 0.08},
-			{Center1: b3.Vec3{X: -0.456371, Y: 0.129321}, Center2: b3.Vec3{X: -0.359977, Y: 0.014394}, Radius: 0.07},
+			{Center1: b3.Vec3{X: -0.445, Y: 0.000001}, Center2: b3.Vec3{X: 0.005, Y: -0.000001}, Radius: 0.08},
+			{Center1: b3.Vec3{X: -0.456371, Y: 0.129321, Z: 0.000013}, Center2: b3.Vec3{X: -0.359977, Y: 0.014394, Z: 0.000013}, Radius: 0.07},
 		},
 		friction: 0.1,
-		frameA:   b3.Transform{P: b3.Vec3{X: -0.438494, Y: -0.000175}, Q: b3.Quat{V: b3.Vec3{X: 0.344866, Y: -0.938652}}},
-		frameB:   b3.Quat{V: b3.Vec3{X: -0.008182, Y: -0.999967}},
+		frameA:   b3.Transform{P: b3.Vec3{X: -0.438494, Y: -0.000175}, Q: b3.Quat{V: b3.Vec3{X: 0.344866, Y: -0.938652, Z: 0.000002}, S: -0.000008}},
+		frameB:   b3.Quat{V: b3.Vec3{X: -0.008182, Y: -0.999967, Z: 0.000001}, S: -0.000007},
 		hinge:    true, twist: [2]float32{-30, 30}, jointFriction: 1,
 	},
 	boneThighR: {
 		name: "thigh_r", parent: bonePelvis, color: pant, sharesGroup: true,
 		pose: b3.Transform{P: b3.Vec3{X: -0.092175, Y: 0.971562, Z: -0.011177}, Q: b3.Quat{V: b3.Vec3{X: -0.497495, Y: 0.499888, Z: 0.52951}, S: -0.471412}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: 0.047269}, Center2: b3.Vec3{X: 0.379769}, Radius: 0.092587},
+			{Center1: b3.Vec3{X: 0.047269, Y: -0.000001}, Center2: b3.Vec3{X: 0.379769, Y: -0.000005}, Radius: 0.092587},
 		},
 		friction: 0.6, rolling: 0.1,
 		frameA: b3.Transform{P: b3.Vec3{X: -0.092175, Y: 0.024656, Z: -0.012691}, Q: b3.Quat{V: b3.Vec3{X: 0.380666, Y: 0.491846, Z: 0.488644}, S: -0.611889}},
@@ -138,12 +138,12 @@ var humanBones = [boneCount]boneDef{
 		name: "calf_r", parent: boneThighR, color: pant,
 		pose: b3.Transform{P: b3.Vec3{X: -0.11872, Y: 0.534541, Z: -0.035362}, Q: b3.Quat{V: b3.Vec3{X: -0.445935, Y: 0.54638, Z: 0.480597}, S: -0.521188}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: 0.445}, Center2: b3.Vec3{X: -0.005}, Radius: 0.08},
-			{Center1: b3.Vec3{X: 0.369113, Y: -0.00683}, Center2: b3.Vec3{X: 0.465507, Y: -0.121757}, Radius: 0.07},
+			{Center1: b3.Vec3{X: 0.445, Y: -0.000002, Z: 0.000003}, Center2: b3.Vec3{X: -0.005, Z: 0.000003}, Radius: 0.08},
+			{Center1: b3.Vec3{X: 0.369113, Y: -0.00683, Z: 0.000017}, Center2: b3.Vec3{X: 0.465507, Y: -0.121757, Z: 0.000017}, Radius: 0.07},
 		},
 		friction: 0.1,
-		frameA:   b3.Transform{P: b3.Vec3{X: 0.438494, Y: 0.000175}, Q: b3.Quat{V: b3.Vec3{Z: -0.34486}, S: -0.938654}},
-		frameB:   b3.Quat{V: b3.Vec3{Z: 0.008188}, S: -0.999966},
+		frameA:   b3.Transform{P: b3.Vec3{X: 0.438494, Y: 0.000175}, Q: b3.Quat{V: b3.Vec3{X: 0.000007, Y: 0.000005, Z: -0.34486}, S: -0.938654}},
+		frameB:   b3.Quat{V: b3.Vec3{X: 0.000006, Y: 0.000005, Z: 0.008188}, S: -0.999966},
 		hinge:    true, twist: [2]float32{-30, 30}, jointFriction: 1,
 	},
 	boneUpperArmL: {
@@ -172,7 +172,7 @@ var humanBones = [boneCount]boneDef{
 		name: "upperarm_r", parent: boneSpine03, color: shirt,
 		pose: b3.Transform{P: b3.Vec3{X: -0.185817, Y: 1.44363, Z: 0.031306}, Q: b3.Quat{V: b3.Vec3{X: 0.676512, Y: 0.366233, Z: 0.307179}, S: 0.56022}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: -0.300237, Z: -0.000319}, Center2: b3.Vec3{X: 0.011887, Z: 0.015013}, Radius: 0.065},
+			{Center1: b3.Vec3{X: -0.300237, Y: -0.000001, Z: -0.000319}, Center2: b3.Vec3{X: 0.011887, Y: 0.000001, Z: 0.015013}, Radius: 0.065},
 		},
 		friction: 0.6, rolling: 0.1,
 		frameA: b3.Transform{P: b3.Vec3{X: -0.185817, Y: -0.175865, Z: -0.053625}, Q: b3.Quat{V: b3.Vec3{X: 0.213793, Y: 0.559449, Z: 0.438334}, S: -0.670204}},
@@ -183,7 +183,7 @@ var humanBones = [boneCount]boneDef{
 		name: "lowerarm_r", parent: boneUpperArmR, color: skin,
 		pose: b3.Transform{P: b3.Vec3{X: -0.347683, Y: 1.193455, Z: 0.029378}, Q: b3.Quat{V: b3.Vec3{X: 0.763911, Y: 0.089135, Z: 0.493012}, S: 0.406736}},
 		capsules: []b3.Capsule{
-			{Center1: b3.Vec3{X: -0.312649, Z: 0.016471}, Center2: b3.Vec3{X: -0.032986, Z: 0.002732}, Radius: 0.06},
+			{Center1: b3.Vec3{X: -0.312649, Y: -0.000003, Z: 0.016471}, Center2: b3.Vec3{X: -0.032986, Z: 0.002732}, Radius: 0.06},
 		},
 		friction: 0.3, rolling: 0.1,
 		frameA: b3.Transform{P: b3.Vec3{X: -0.297979, Y: -0.000361}, Q: b3.Quat{V: b3.Vec3{X: -0.405444, Y: 0.914059, Z: 0.010541}, S: 0.000852}},
@@ -198,7 +198,8 @@ type humanDef struct {
 	// frictionTorque makes the joints stiff. The springs pull them to the
 	// standing pose.
 	frictionTorque, hertz, dampingRatio float32
-	// group is a number above zero, different for each human.
+	// group is a different number for each human. With zero, its bones can touch
+	// each other.
 	group int
 }
 
@@ -220,7 +221,7 @@ func newHuman(world b3.WorldId, def humanDef) *human {
 		bodyDef.Type = b3.DynamicBody
 		bodyDef.Name = bone.name
 		bodyDef.Position = def.position.Add(bone.pose.P)
-		bodyDef.Rotation = b3.NormalizeQuat(bone.pose.Q)
+		bodyDef.Rotation = bone.pose.Q
 		h.bodies[i] = b3.CreateBody(world, &bodyDef)
 
 		if bone.sharesGroup {

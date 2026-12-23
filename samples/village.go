@@ -10,15 +10,7 @@ import (
 
 func init() { register("Compound", "Village", newVillage) }
 
-const (
-	villageTiles  = 40
-	villageHouses = villageTiles / 4 // on a side
-	villageWidth  = 2 * villageTiles * tileExtent
-
-	// The queries stay away from the edge of the village.
-	villageEdge = 0.45 * villageWidth
-	probeHeight = 20
-)
+const probeHeight = 20
 
 // The ids tell a query what it hits. The materials of the houses come last.
 const (
@@ -33,6 +25,7 @@ const (
 // it, and three queries look at it.
 type village struct {
 	Base
+	edge     float32 // the queries stay inside this distance
 	compound *b3.CompoundData
 	mover    mover
 	follow   bool
@@ -55,16 +48,21 @@ type stressResult struct {
 
 func newVillage(ctx *Context) Sample {
 	start := b3.Vec3{Y: 10}
+	tileCount := pick(ctx, 40, 200) // on a side
+	width := 2 * tileExtent * float32(tileCount)
+	edge := 0.45 * width
+	yaw := pick[float32](ctx, 45, 135) // looks along the street, not at a wall
 	s := &village{
-		Base:     NewBase(ctx, View{Yaw: 45, Pitch: 10, Radius: 5, Pivot: start}),
-		probe:    b3.Vec3{X: -villageEdge, Y: probeHeight, Z: -villageEdge},
+		Base:     NewBase(ctx, View{Yaw: yaw, Pitch: 10, Radius: 5, Pivot: start}),
+		edge:     edge,
+		probe:    b3.Vec3{X: -edge, Y: probeHeight, Z: -edge},
 		follow:   true,
 		rayCount: 1000, boxCount: 1000,
 	}
 	random := rand.New(rand.NewPCG(7, 8))
 	var def b3.CompoundDef
-	addVillageFloor(&def, random)
-	addHouses(&def, random)
+	addVillageFloor(&def, tileCount, random)
+	addHouses(&def, tileCount/4, random)
 	s.compound = s.addCompound(b3.Transform{
 		P: b3.Vec3{X: -1, Y: -0.5, Z: 2},
 		Q: b3.MakeQuatFromAxisAngle(b3.Vec3AxisY(), -1.15*math.Pi),
@@ -80,12 +78,12 @@ func materialWithId(id uint64) b3.SurfaceMaterial {
 }
 
 // addVillageFloor adds the tiles, and a capsule or a sphere on every fourth one.
-func addVillageFloor(def *b3.CompoundDef, random *rand.Rand) {
+func addVillageFloor(def *b3.CompoundDef, tileCount int, random *rand.Rand) {
 	const a = tileExtent
 	tile := b3.MakeBoxHull(a, a/2, a)
-	for i := range villageTiles {
-		for j := range villageTiles {
-			position := tilePosition(i, j, villageTiles)
+	for i := range tileCount {
+		for j := range tileCount {
+			position := tilePosition(i, j, tileCount)
 			position.Y = between(random, -0.25*a, 0.125*a)
 			def.Hulls = append(def.Hulls, b3.CompoundHullDef{
 				Hull: tile, Transform: b3.Transform{P: position, Q: b3.QuatIdentity()}, Material: materialWithId(tileMaterialId),
@@ -113,14 +111,14 @@ func addVillageFloor(def *b3.CompoundDef, random *rand.Rand) {
 
 // addHouses adds one mesh many times, each with its own size. A negative scale
 // makes the mirror image.
-func addHouses(def *b3.CompoundDef, random *rand.Rand) {
+func addHouses(def *b3.CompoundDef, houseCount int, random *rand.Rand) {
 	mesh := newHouseMesh()
 	walls, roof := materialWithId(wallMaterialId), materialWithId(roofMaterialId)
 	walls.Friction, roof.Restitution = 0, 0.5
 
 	const plot = 4 * tileExtent // half the distance between two houses
-	for i := range villageHouses {
-		for j := range villageHouses {
+	for i := range houseCount {
+		for j := range houseCount {
 			scale := randomVec3(random, b3.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, b3.Vec3{X: 2, Y: 2, Z: 2})
 			if j%2 == 1 {
 				scale.X = -scale.X
@@ -132,9 +130,9 @@ func addHouses(def *b3.CompoundDef, random *rand.Rand) {
 				Mesh: mesh,
 				Transform: b3.Transform{
 					P: b3.Vec3{
-						X: (float32(2*i-villageHouses) + 0.5) * plot,
+						X: (float32(2*i-houseCount) + 0.5) * plot,
 						Y: tileExtent / 2,
-						Z: (float32(2*j-villageHouses) + 0.5) * plot,
+						Z: (float32(2*j-houseCount) + 0.5) * plot,
 					},
 					Q: b3.MakeQuatFromAxisAngle(b3.Vec3AxisY(), between(random, -math.Pi, math.Pi)),
 				},
@@ -211,12 +209,12 @@ func (s *village) overlapProbe() b3.Pos {
 func (s *village) moveProbe() {
 	const speed, lineDistance = 2, 8
 	s.probe.X += speed / s.Context.Settings.Hertz
-	if s.probe.X > villageEdge {
-		s.probe.X = -villageEdge
+	if s.probe.X > s.edge {
+		s.probe.X = -s.edge
 		s.probe.Z += lineDistance
 	}
-	if s.probe.Z > villageEdge {
-		s.probe.Z = -villageEdge
+	if s.probe.Z > s.edge {
+		s.probe.Z = -s.edge
 	}
 }
 
@@ -243,7 +241,7 @@ func (s *village) runProbe() {
 func (s *village) createStress() {
 	random := rand.New(rand.NewPCG(9, 10))
 	place := func(low, high float32) b3.Vec3 {
-		return randomVec3(random, b3.Vec3{X: -villageEdge, Y: low, Z: -villageEdge}, b3.Vec3{X: villageEdge, Y: high, Z: villageEdge})
+		return randomVec3(random, b3.Vec3{X: -s.edge, Y: low, Z: -s.edge}, b3.Vec3{X: s.edge, Y: high, Z: s.edge})
 	}
 	s.rays, s.boxes = nil, nil
 	for range s.rayCount {
