@@ -401,16 +401,43 @@ func (w *world) updateIsotropicInertia(b *body, sim *bodySim) {
 	w.syncBodyFlags(b)
 }
 
-// worldInverseInertia computes R * I * R^T.
-func worldInverseInertia(q Quat, invInertiaLocal Mat3) Mat3 {
-	rotation := MakeMatrixFromQuat(q)
-	return MulMM(MulMM(rotation, invInertiaLocal), Transpose(rotation))
+// turnInertia computes (R * I) * R^T. The other order of rotateInertia rounds
+// differently. It writes the products out, because the matrix functions copy
+// each matrix through the stack.
+func turnInertia(result *Mat3, q Quat, inertia *Mat3) {
+	r := MakeMatrixFromQuat(q)
+
+	x, y, z := inertia.Cx.X, inertia.Cx.Y, inertia.Cx.Z
+	xx := float32(r.Cx.X*x) + float32(r.Cy.X*y) + float32(r.Cz.X*z)
+	xy := float32(r.Cx.Y*x) + float32(r.Cy.Y*y) + float32(r.Cz.Y*z)
+	xz := float32(r.Cx.Z*x) + float32(r.Cy.Z*y) + float32(r.Cz.Z*z)
+	x, y, z = inertia.Cy.X, inertia.Cy.Y, inertia.Cy.Z
+	yx := float32(r.Cx.X*x) + float32(r.Cy.X*y) + float32(r.Cz.X*z)
+	yy := float32(r.Cx.Y*x) + float32(r.Cy.Y*y) + float32(r.Cz.Y*z)
+	yz := float32(r.Cx.Z*x) + float32(r.Cy.Z*y) + float32(r.Cz.Z*z)
+	x, y, z = inertia.Cz.X, inertia.Cz.Y, inertia.Cz.Z
+	zx := float32(r.Cx.X*x) + float32(r.Cy.X*y) + float32(r.Cz.X*z)
+	zy := float32(r.Cx.Y*x) + float32(r.Cy.Y*y) + float32(r.Cz.Y*z)
+	zz := float32(r.Cx.Z*x) + float32(r.Cy.Z*y) + float32(r.Cz.Z*z)
+
+	x, y, z = r.Cx.X, r.Cy.X, r.Cz.X
+	result.Cx.X = float32(xx*x) + float32(yx*y) + float32(zx*z)
+	result.Cx.Y = float32(xy*x) + float32(yy*y) + float32(zy*z)
+	result.Cx.Z = float32(xz*x) + float32(yz*y) + float32(zz*z)
+	x, y, z = r.Cx.Y, r.Cy.Y, r.Cz.Y
+	result.Cy.X = float32(xx*x) + float32(yx*y) + float32(zx*z)
+	result.Cy.Y = float32(xy*x) + float32(yy*y) + float32(zy*z)
+	result.Cy.Z = float32(xz*x) + float32(yz*y) + float32(zz*z)
+	x, y, z = r.Cx.Z, r.Cy.Z, r.Cz.Z
+	result.Cz.X = float32(xx*x) + float32(yx*y) + float32(zx*z)
+	result.Cz.Y = float32(xy*x) + float32(yy*y) + float32(zy*z)
+	result.Cz.Z = float32(xz*x) + float32(yz*y) + float32(zz*z)
 }
 
 func (sim *bodySim) updateInverseInertia() {
 	if Det(sim.inertia) > 0 && sim.flags&fixedRotation == 0 {
 		sim.invInertiaLocal = InvertT(sim.inertia)
-		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
+		turnInertia(&sim.invInertiaWorld, sim.transform.Q, &sim.invInertiaLocal)
 	} else {
 		sim.invInertiaLocal = Mat3{}
 		sim.invInertiaWorld = Mat3{}
@@ -566,7 +593,7 @@ func (id BodyId) SetTransform(position Pos, rotation Quat) {
 
 	sim.transform = WorldTransform{P: position, Q: rotation}
 	sim.center = TransformPoint(sim.transform, sim.localCenter)
-	sim.invInertiaWorld = worldInverseInertia(rotation, sim.invInertiaLocal)
+	turnInertia(&sim.invInertiaWorld, rotation, &sim.invInertiaLocal)
 	sim.rotation0 = rotation
 	sim.center0 = sim.center
 

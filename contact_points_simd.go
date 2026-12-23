@@ -4,12 +4,31 @@ package b3
 
 // The point loops, the twist and the friction have two forms, with the same
 // bits. This one keeps the numbers in locals, so that they stay in registers.
+// The loops step a slice, because an index costs two instructions for each load.
 
 // crossW returns a*b - c*d, and dot3W returns ax*bx + ay*by + az*bz. They take
 // plain numbers, so that the numbers of a hot loop can stay in registers.
 func crossW(a, b, c, d floatW) floatW { return a.mul(b).sub(c.mul(d)) }
 
 func dot3W(ax, bx, ay, by, az, bz floatW) floatW { return ax.mul(bx).add(ay.mul(by)).add(az.mul(bz)) }
+
+func (m *manifoldConstraintW) normalMotion(out *normalMotion, bodyA, bodyB *bodyStateW) {
+	nx, ny, nz := m.normal.x, m.normal.y, m.normal.z
+	dpA, dpB := &bodyA.dp, &bodyB.dp
+	out.separation = dot3W(nx, dpB.x.sub(dpA.x), ny, dpB.y.sub(dpA.y), nz, dpB.z.sub(dpA.z))
+	invRotateTo(&out.normalA, &bodyA.dq, nx, ny, nz)
+	invRotateTo(&out.normalB, &bodyB.dq, nx, ny, nz)
+}
+
+// invRotateTo sets r to the vector rotated by the inverse of q.
+func invRotateTo(r *vec3W, q *quatW, x, y, z floatW) {
+	qx, qy, qz, qs := q.v.x, q.v.y, q.v.z, q.s
+	tx, ty, tz := crossW(qy, z, qz, y), crossW(qz, x, qx, z), crossW(qx, y, qy, x)
+	tx, ty, tz = tx.add(tx), ty.add(ty), tz.add(tz)
+	r.x = x.sub(qs.mul(tx)).add(crossW(qy, tz, qz, ty))
+	r.y = y.sub(qs.mul(ty)).add(crossW(qz, tx, qx, tz))
+	r.z = z.sub(qs.mul(tz)).add(crossW(qx, ty, qy, tx))
+}
 
 // pushPoints pushes the points of a manifold apart, and returns the sum of the
 // impulses.
@@ -21,8 +40,8 @@ func (m *manifoldConstraintW) pushPoints(
 	n, nA, nB := &m.normal, &motion.normalA, &motion.normalB
 	ax, ay, az := bodyA.w.x, bodyA.w.y, bodyA.w.z
 	bx, by, bz := bodyB.w.x, bodyB.w.y, bodyB.w.z
-	for k := range m.pointCount {
-		p := &m.points[k]
+	for points := m.points[:m.pointCount]; len(points) > 0; points = points[1:] {
+		p := &points[0]
 		rA, rB := &p.anchorA, &p.anchorB
 		rotated := dot3W(nB.x, rB.x, nB.y, rB.y, nB.z, rB.z).sub(dot3W(nA.x, rA.x, nA.y, rA.y, nA.z, rA.z))
 		s := motion.separation.add(rotated).add(p.baseSeparation)
@@ -65,8 +84,8 @@ func (m *manifoldConstraintW) solvePoints(
 	n, nA, nB := &m.normal, &motion.normalA, &motion.normalB
 	ax, ay, az := bodyA.w.x, bodyA.w.y, bodyA.w.z
 	bx, by, bz := bodyB.w.x, bodyB.w.y, bodyB.w.z
-	for k := range m.pointCount {
-		p := &m.points[k]
+	for points := m.points[:m.pointCount]; len(points) > 0; points = points[1:] {
+		p := &points[0]
 		rA, rB := &p.anchorA, &p.anchorB
 		rotated := dot3W(nB.x, rB.x, nB.y, rB.y, nB.z, rB.z).sub(dot3W(nA.x, rA.x, nA.y, rA.y, nA.z, rA.z))
 		s := motion.separation.add(rotated).add(p.baseSeparation)

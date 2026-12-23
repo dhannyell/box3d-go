@@ -10,6 +10,7 @@ package b3
 type contactConstraintW struct {
 	// manifolds is as long as the longest list of the lanes.
 	manifolds []manifoldConstraintW
+	_         [8]byte // aligns the vectors to 32 bytes
 
 	// contactIds is nullIndex in an empty lane.
 	contactIds [laneCount]int
@@ -55,6 +56,7 @@ type manifoldConstraintW struct {
 	// pointCount is the largest count of the lanes. An extra point has no mass,
 	// so it does nothing.
 	pointCount int
+	_          [24]byte // aligns the points to 32 bytes
 	points     [MaxManifoldPoints]pointConstraintW
 }
 
@@ -332,14 +334,6 @@ type normalMotion struct {
 	normalA, normalB vec3W
 }
 
-func (m *manifoldConstraintW) normalMotion(out *normalMotion, bodyA, bodyB *bodyStateW) {
-	delta := bodyB.dp
-	delta.subFrom(&bodyA.dp)
-	out.separation = dotP(&m.normal, &delta)
-	out.normalA.setInvRotate(&bodyA.dq, &m.normal)
-	out.normalB.setInvRotate(&bodyB.dq, &m.normal)
-}
-
 func (p *pointConstraintW) separation(motion *normalMotion) floatW {
 	rotated := dotP(&motion.normalB, &p.anchorB).sub(dotP(&motion.normalA, &p.anchorA))
 	return motion.separation.add(rotated).add(p.baseSeparation)
@@ -363,8 +357,7 @@ func pushContactsW(constraints []contactConstraintW, context *stepContext) {
 		for j := range c.manifolds {
 			m := &c.manifolds[j]
 			m.normalMotion(&motion, &bodyA, &bodyB)
-			relative = bodyB.v
-			relative.subFrom(&bodyA.v)
+			relative.setSub(&bodyB.v, &bodyA.v)
 			normalVelocity := dotP(&m.normal, &relative)
 			totalImpulse := m.pushPoints(c, &soft, &motion, normalVelocity, &bodyA, &bodyB)
 
@@ -420,8 +413,7 @@ func solveContactsW(constraints []contactConstraintW, context *stepContext) {
 		for j := range c.manifolds {
 			m := &c.manifolds[j]
 			m.normalMotion(&motion, &bodyA, &bodyB)
-			linearVelocity = bodyB.v
-			linearVelocity.subFrom(&bodyA.v)
+			linearVelocity.setSub(&bodyB.v, &bodyA.v)
 			normalVelocity := dotP(&m.normal, &linearVelocity)
 
 			appliedImpulse, totalImpulse, twistLimit := m.solvePoints(c, invH, &motion, normalVelocity, &bodyA, &bodyB)

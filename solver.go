@@ -219,7 +219,7 @@ func finalizeBodies(startIndex, endIndex, workerIndex int, context *stepContext)
 			context.solveContinuous(simIndex, worker)
 		}
 
-		sim.invInertiaWorld = worldInverseInertia(sim.transform.Q, sim.invInertiaLocal)
+		turnInertia(&sim.invInertiaWorld, sim.transform.Q, &sim.invInertiaLocal)
 		checkIslandSleep(world, b, worker)
 	}
 }

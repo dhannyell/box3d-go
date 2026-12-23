@@ -336,9 +336,16 @@ func (t *triangleHull) edgeAxis(triangleEdge, hullEdge int) (separatingAxis, boo
 // bestEdgeAxis returns the best axis of the edge pairs.
 func (t *triangleHull) bestEdgeAxis() separatingAxis {
 	best := separatingAxis{separation: float32(math.Inf(-1)), indexA: nullIndex, indexB: nullIndex}
-	for i := 0; i < len(t.hull.edges); i += 2 {
-		for j := range t.edges {
-			if axis, ok := t.edgeAxis(j, i); ok && axis.separation > best.separation {
+
+	// Most pairs do not make a face, so this finds the others first.
+	pairs := t.hull.facingEdges(&t.edges, t.plane.Normal)
+	edges := featureSet{pairs[0][0] | pairs[1][0] | pairs[2][0], pairs[0][1] | pairs[1][1] | pairs[2][1]}
+	for i := edges.next(0); i != nullIndex; i = edges.next(i + 1) {
+		for j := range pairs {
+			if !pairs[j].has(i) {
+				continue
+			}
+			if axis, ok := t.edgeAxis(j, 2*i); ok && axis.separation > best.separation {
 				best = axis
 			}
 		}

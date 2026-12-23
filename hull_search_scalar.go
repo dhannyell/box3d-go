@@ -173,3 +173,21 @@ func bestEdgeAxis(
 	}
 	return best
 }
+
+// facingEdges returns, for each edge of a triangle, the full edges of the hull
+// that make a face of the Minkowski difference with it.
+func (h *HullData) facingEdges(triangleEdges *[3]Vec3, normal Vec3) [3]featureSet {
+	var pairs [3]featureSet
+	for i := 0; i+1 < len(h.edges); i += 2 {
+		edge, twin := &h.edges[i], &h.edges[i+1]
+		normal1, normal2 := &h.planes[edge.Face].Normal, &h.planes[twin.Face].Normal
+		bcd := normal.Dot(h.points[twin.Origin].Sub(h.points[edge.Origin]))
+		for j := range triangleEdges {
+			cab, dab := normal1.Dot(triangleEdges[j]), normal2.Dot(triangleEdges[j])
+			if cab*dab < 0 && cab*bcd > 0 {
+				pairs[j].add(i / 2)
+			}
+		}
+	}
+	return pairs
+}

@@ -74,8 +74,10 @@ func (r *symMat3W) setInverse(m *symMat3W) {
 // The helpers below read and write through pointers. A vec3W is too large for
 // the registers, so a copy at each call costs more than the arithmetic.
 
-func (r *vec3W) addTo(a *vec3W) {
-	r.x, r.y, r.z = r.x.add(a.x), r.y.add(a.y), r.z.add(a.z)
+// setSub sets r to a - b. A copy of a vector followed by subFrom is slower with
+// vectors, because the copy goes in parts of 16 bytes.
+func (r *vec3W) setSub(a, b *vec3W) {
+	r.x, r.y, r.z = a.x.sub(b.x), a.y.sub(b.y), a.z.sub(b.z)
 }
 
 func (r *vec3W) subFrom(a *vec3W) {
@@ -124,16 +126,6 @@ func (r *vec3W) addCross(a, b *vec3W) {
 	y := a.z.mul(b.x).sub(a.x.mul(b.z))
 	z := a.x.mul(b.y).sub(a.y.mul(b.x))
 	r.x, r.y, r.z = r.x.add(x), r.y.add(y), r.z.add(z)
-}
-
-// setInvRotate sets r to a rotated by the inverse of q. r must not be a.
-func (r *vec3W) setInvRotate(q *quatW, a *vec3W) {
-	var t vec3W
-	t.setCross(&q.v, a)
-	t.addTo(&t)
-	*r = *a
-	r.subScaled(&t, q.s)
-	r.addCross(&q.v, &t)
 }
 
 // setMul sets r to m * a. The sum starts at the last term, unlike in MulMV.
