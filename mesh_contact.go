@@ -67,6 +67,7 @@ type meshScratch struct {
 	clusters      []meshCluster
 	clusterPoints []meshPoint
 	cull          []cullPoint
+	oldManifolds  []Manifold
 
 	// The hull tests of the worker, for Counters.
 	satCalls     int
@@ -750,10 +751,10 @@ func (c *meshCollision) collide(caches []triangleCache, capacity int) []meshClus
 	return c.clusters[:count]
 }
 
-// manifold moves a cluster to the directions of the world. The offset is the
+// writeManifold moves a cluster to the directions of the world. The offset is the
 // position of the shape from the mesh.
-func (cluster *meshCluster) manifold(matrix *Mat3, offset Vec3) Manifold {
-	m := Manifold{Normal: MulMV(*matrix, cluster.normal), PointCount: len(cluster.points)}
+func (cluster *meshCluster) writeManifold(m *Manifold, matrix *Mat3, offset Vec3) {
+	*m = Manifold{Normal: MulMV(*matrix, cluster.normal), PointCount: len(cluster.points)}
 	for i := range cluster.points {
 		source := &cluster.points[i]
 		anchor := MulMV(*matrix, source.Point)
@@ -767,7 +768,6 @@ func (cluster *meshCluster) manifold(matrix *Mat3, offset Vec3) Manifold {
 			MeshFlags:       source.flags,
 		}
 	}
-	return m
 }
 
 // updateMeshManifolds computes the manifolds of a mesh and a convex shape, and
@@ -788,13 +788,13 @@ func (c *contact) updateMeshManifolds(
 	}
 	clusters := collision.collide(c.triangleCaches, maxManifolds)
 
-	var buffer [maxManifolds]Manifold
-	old := buffer[:copy(buffer[:], c.manifolds)]
+	scratch.oldManifolds = append(scratch.oldManifolds[:0], c.manifolds...)
+	old := scratch.oldManifolds
 	c.resizeManifolds(len(clusters))
 	matrixB := MakeMatrixFromQuat(xfB.Q)
 	for i := range clusters {
 		manifold := &c.manifolds[i]
-		*manifold = clusters[i].manifold(&matrixB, xfB.P.Sub(xfA.P))
+		clusters[i].writeManifold(manifold, &matrixB, xfB.P.Sub(xfA.P))
 		old = manifold.keepImpulses(old)
 	}
 	return len(clusters) > 0
@@ -829,6 +829,9 @@ func (m *Manifold) keepImpulses(old []Manifold) []Manifold {
 				break
 			}
 		}
+	}
+	if bestIndex == 0 {
+		return old[1:]
 	}
 	return append(old[:bestIndex], old[bestIndex+1:]...)
 }
@@ -883,7 +886,9 @@ func collideMesh(
 	var manifolds []Manifold
 	matrixB := MakeMatrixFromQuat(transformBtoA.Q)
 	for _, cluster := range collision.collide(caches, capacity) {
-		manifolds = append(manifolds, cluster.manifold(&matrixB, transformBtoA.P))
+		var m Manifold
+		cluster.writeManifold(&m, &matrixB, transformBtoA.P)
+		manifolds = append(manifolds, m)
 	}
 	return manifolds
 }

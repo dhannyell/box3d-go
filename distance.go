@@ -132,33 +132,34 @@ func (s *Simplex) hasSupport(indexA, indexB int) bool {
 // closest point. The arguments must not point into the simplex. A region
 // without a size returns false.
 
-func (s *Simplex) reduceToVertex(a *SimplexVertex) bool {
+// The reduce methods keep some vertices, by index, with their new weights.
+
+func (s *Simplex) reduceToVertex(a int) bool {
 	s.Count = 1
-	s.Vertices[0] = *a
+	s.Vertices[0] = s.Vertices[a]
 	s.Vertices[0].A = 1
 	return true
 }
 
-func (s *Simplex) reduceToEdge(a, b *SimplexVertex, w *[3]float32) bool {
+func (s *Simplex) reduceToEdge(a, b int, w *[3]float32) bool {
 	if w[2] <= 0 {
 		return false
 	}
 	s.Count = 2
-	s.Vertices[0] = *a
-	s.Vertices[1] = *b
+	s.Vertices[0], s.Vertices[1] = s.Vertices[a], s.Vertices[b]
 	s.Vertices[0].A = w[0] / w[2]
 	s.Vertices[1].A = w[1] / w[2]
 	return true
 }
 
-func (s *Simplex) reduceToTriangle(a, b, c *SimplexVertex, w *[4]float32) bool {
+func (s *Simplex) reduceToTriangle(a, b, c int, w *[4]float32) bool {
 	if w[3] <= 0 {
 		return false
 	}
 	s.Count = 3
-	s.Vertices[0] = *a
-	s.Vertices[1] = *b
-	s.Vertices[2] = *c
+	if a != 0 || b != 1 || c != 2 {
+		s.Vertices[0], s.Vertices[1], s.Vertices[2] = s.Vertices[a], s.Vertices[b], s.Vertices[c]
+	}
 	s.Vertices[0].A = w[0] / w[3]
 	s.Vertices[1].A = w[1] / w[3]
 	s.Vertices[2].A = w[2] / w[3]
@@ -182,13 +183,13 @@ func (s *Simplex) solve() bool {
 }
 
 func (s *Simplex) solve2() bool {
-	a, b := s.Vertices[0], s.Vertices[1]
-	w := barycentricEdge(a.W, b.W)
+	a, b := s.Vertices[0].W, s.Vertices[1].W
+	w := barycentricEdge(a, b)
 	switch {
 	case w[1] <= 0:
-		return s.reduceToVertex(&a)
+		return s.reduceToVertex(0)
 	case w[0] <= 0:
-		return s.reduceToVertex(&b)
+		return s.reduceToVertex(1)
 	case w[2] <= 0:
 		return false
 	}
@@ -201,81 +202,81 @@ func (s *Simplex) solve2() bool {
 }
 
 func (s *Simplex) solve3() bool {
-	a, b, c := s.Vertices[0], s.Vertices[1], s.Vertices[2]
+	a, b, c := s.Vertices[0].W, s.Vertices[1].W, s.Vertices[2].W
 
-	wAB := barycentricEdge(a.W, b.W)
-	wBC := barycentricEdge(b.W, c.W)
-	wCA := barycentricEdge(c.W, a.W)
+	wAB := barycentricEdge(a, b)
+	wBC := barycentricEdge(b, c)
+	wCA := barycentricEdge(c, a)
 	switch {
 	case wAB[1] <= 0 && wCA[0] <= 0:
-		return s.reduceToVertex(&a)
+		return s.reduceToVertex(0)
 	case wBC[1] <= 0 && wAB[0] <= 0:
-		return s.reduceToVertex(&b)
+		return s.reduceToVertex(1)
 	case wCA[1] <= 0 && wBC[0] <= 0:
-		return s.reduceToVertex(&c)
+		return s.reduceToVertex(2)
 	}
 
-	wABC := barycentricTriangle(a.W, b.W, c.W)
+	wABC := barycentricTriangle(a, b, c)
 	switch {
 	case wABC[2] <= 0 && wAB[0] > 0 && wAB[1] > 0:
-		return s.reduceToEdge(&a, &b, &wAB)
+		return s.reduceToEdge(0, 1, &wAB)
 	case wABC[0] <= 0 && wBC[0] > 0 && wBC[1] > 0:
-		return s.reduceToEdge(&b, &c, &wBC)
+		return s.reduceToEdge(1, 2, &wBC)
 	case wABC[1] <= 0 && wCA[0] > 0 && wCA[1] > 0:
-		return s.reduceToEdge(&c, &a, &wCA)
+		return s.reduceToEdge(2, 0, &wCA)
 	}
-	return s.reduceToTriangle(&a, &b, &c, &wABC)
+	return s.reduceToTriangle(0, 1, 2, &wABC)
 }
 
 func (s *Simplex) solve4() bool {
-	a, b, c, d := s.Vertices[0], s.Vertices[1], s.Vertices[2], s.Vertices[3]
+	a, b, c, d := s.Vertices[0].W, s.Vertices[1].W, s.Vertices[2].W, s.Vertices[3].W
 
-	wAB := barycentricEdge(a.W, b.W)
-	wAC := barycentricEdge(a.W, c.W)
-	wAD := barycentricEdge(a.W, d.W)
-	wBC := barycentricEdge(b.W, c.W)
-	wCD := barycentricEdge(c.W, d.W)
-	wDB := barycentricEdge(d.W, b.W)
+	wAB := barycentricEdge(a, b)
+	wAC := barycentricEdge(a, c)
+	wAD := barycentricEdge(a, d)
+	wBC := barycentricEdge(b, c)
+	wCD := barycentricEdge(c, d)
+	wDB := barycentricEdge(d, b)
 	switch {
 	case wAB[1] <= 0 && wAC[1] <= 0 && wAD[1] <= 0:
-		return s.reduceToVertex(&a)
+		return s.reduceToVertex(0)
 	case wAB[0] <= 0 && wDB[0] <= 0 && wBC[1] <= 0:
-		return s.reduceToVertex(&b)
+		return s.reduceToVertex(1)
 	case wAC[0] <= 0 && wBC[0] <= 0 && wCD[1] <= 0:
-		return s.reduceToVertex(&c)
+		return s.reduceToVertex(2)
 	case wAD[0] <= 0 && wCD[0] <= 0 && wDB[1] <= 0:
-		return s.reduceToVertex(&d)
+		return s.reduceToVertex(3)
 	}
 
-	wACB := barycentricTriangle(a.W, c.W, b.W)
-	wABD := barycentricTriangle(a.W, b.W, d.W)
-	wADC := barycentricTriangle(a.W, d.W, c.W)
-	wBCD := barycentricTriangle(b.W, c.W, d.W)
+	wACB := barycentricTriangle(a, c, b)
+	wABD := barycentricTriangle(a, b, d)
+	wADC := barycentricTriangle(a, d, c)
+	wBCD := barycentricTriangle(b, c, d)
 	switch {
 	case wABD[2] <= 0 && wACB[1] <= 0 && wAB[0] > 0 && wAB[1] > 0:
-		return s.reduceToEdge(&a, &b, &wAB)
+		return s.reduceToEdge(0, 1, &wAB)
 	case wACB[2] <= 0 && wADC[1] <= 0 && wAC[0] > 0 && wAC[1] > 0:
-		return s.reduceToEdge(&a, &c, &wAC)
+		return s.reduceToEdge(0, 2, &wAC)
 	case wADC[2] <= 0 && wABD[1] <= 0 && wAD[0] > 0 && wAD[1] > 0:
-		return s.reduceToEdge(&a, &d, &wAD)
+		return s.reduceToEdge(0, 3, &wAD)
 	case wACB[0] <= 0 && wBCD[2] <= 0 && wBC[0] > 0 && wBC[1] > 0:
-		return s.reduceToEdge(&b, &c, &wBC)
+		return s.reduceToEdge(1, 2, &wBC)
 	case wADC[0] <= 0 && wBCD[0] <= 0 && wCD[0] > 0 && wCD[1] > 0:
-		return s.reduceToEdge(&c, &d, &wCD)
+		return s.reduceToEdge(2, 3, &wCD)
 	case wABD[0] <= 0 && wBCD[1] <= 0 && wDB[0] > 0 && wDB[1] > 0:
-		return s.reduceToEdge(&d, &b, &wDB)
+		return s.reduceToEdge(3, 1, &wDB)
 	}
 
-	wABCD := barycentricTetrahedron(a.W, b.W, c.W, d.W)
+	wABCD := barycentricTetrahedron(a, b, c, d)
 	switch {
 	case wABCD[3] < 0 && wACB[0] > 0 && wACB[1] > 0 && wACB[2] > 0:
-		return s.reduceToTriangle(&a, &c, &b, &wACB)
+		return s.reduceToTriangle(0, 2, 1, &wACB)
 	case wABCD[2] < 0 && wABD[0] > 0 && wABD[1] > 0 && wABD[2] > 0:
-		return s.reduceToTriangle(&a, &b, &d, &wABD)
+		return s.reduceToTriangle(0, 1, 3, &wABD)
 	case wABCD[1] < 0 && wADC[0] > 0 && wADC[1] > 0 && wADC[2] > 0:
-		return s.reduceToTriangle(&a, &d, &c, &wADC)
+		return s.reduceToTriangle(0, 3, 2, &wADC)
 	case wABCD[0] < 0 && wBCD[0] > 0 && wBCD[1] > 0 && wBCD[2] > 0:
-		return s.reduceToTriangle(&b, &c, &d, &wBCD)
+		return s.reduceToTriangle(1, 2, 3, &wBCD)
 	case wABCD[4] <= 0:
 		return false
 	}

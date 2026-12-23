@@ -20,6 +20,11 @@ func overlapSiblings(leaf *treeNode, b *[2]treeNode) uint32 {
 	return hits
 }
 
+// enclose gives the node the box around two siblings.
+func (n *treeNode) enclose(children *[2]treeNode) {
+	n.aabb = AABBUnion(children[0].aabb, children[1].aabb)
+}
+
 // centerBounds finds the smallest and the largest number of each axis. New
 // limits are rare, so the processor predicts these branches well.
 func centerBounds(centers []treeCenter, lower, upper *treeCenter) {

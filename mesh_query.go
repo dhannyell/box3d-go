@@ -22,6 +22,12 @@ func (m *Mesh) vertices(triangleIndex int) [3]Vec3 {
 	return [3]Vec3{m.Data.vertices[t[0]], m.Data.vertices[t[1]], m.Data.vertices[t[2]]}
 }
 
+// corners returns the corners of a triangle without the scale.
+func (m *MeshData) corners(triangleIndex int) (a, b, c *Vec3) {
+	t := &m.triangles[triangleIndex]
+	return &m.vertices[t[0]], &m.vertices[t[1]], &m.vertices[t[2]]
+}
+
 // scaled applies the scale to the corners of a triangle.
 func (m *Mesh) scaled(t [3]Vec3) [3]Vec3 {
 	return [3]Vec3{Mul(m.Scale, t[0]), Mul(m.Scale, t[1]), Mul(m.Scale, t[2])}
@@ -41,48 +47,6 @@ func (m *Mesh) triangleCorners(triangleIndex int) (a, b, c Vec3) {
 		b, c = c, b
 	}
 	return a, b, c
-}
-
-// oriented applies the scale and keeps the counter-clockwise order.
-func (m *Mesh) oriented(t [3]Vec3) [3]Vec3 {
-	t = m.scaled(t)
-	if m.isReflected() {
-		t[1], t[2] = t[2], t[1]
-	}
-	return t
-}
-
-func anyPositive(a Vec3) bool { return a.X > 0 || a.Y > 0 || a.Z > 0 }
-
-// isEdgeSeparating tests a triangle edge against the axes of a box. The sum is
-// the one of two corners, and other is another edge.
-func isEdgeSeparating(edge, sum, other, extent Vec3) bool {
-	distance := Abs(Cross(edge, sum)).Sub(Abs(Cross(edge, other)))
-	return anyPositive(distance.Sub(modifiedCross(Abs(edge), extent).Mul(2)))
-}
-
-// isAxisSeparating tests the coordinates of three corners against one axis of a
-// box. The builtin min and max are slower, because they check for NaN.
-func isAxisSeparating(a, b, c, extent float32) bool {
-	return (a > extent && b > extent && c > extent) || (a < -extent && b < -extent && c < -extent)
-}
-
-// boxOverlapsTriangle uses the separating axis test.
-func boxOverlapsTriangle(center, extent Vec3, t *[3]Vec3) bool {
-	v1, v2, v3 := t[0].Sub(center), t[1].Sub(center), t[2].Sub(center)
-	if isAxisSeparating(v1.X, v2.X, v3.X, extent.X) || isAxisSeparating(v1.Y, v2.Y, v3.Y, extent.Y) ||
-		isAxisSeparating(v1.Z, v2.Z, v3.Z, extent.Z) {
-		return false
-	}
-
-	edge1, edge2, edge3 := v2.Sub(v1), v3.Sub(v2), v1.Sub(v3)
-	normal := Cross(edge1, edge2)
-	if AbsFloat(normal.Dot(v1))-Abs(normal).Dot(extent) > 0 {
-		return false
-	}
-	return !isEdgeSeparating(edge1, v1.Add(v3), edge3, extent) &&
-		!isEdgeSeparating(edge2, v1.Add(v2), edge1, extent) &&
-		!isEdgeSeparating(edge3, v2.Add(v3), edge2, extent)
 }
 
 // intersectRayTriangle returns the fraction where a ray enters the front of a
@@ -179,8 +143,8 @@ func QueryMesh(mesh *Mesh, bounds AABB, callback func(triangleIndex int, triangl
 		}
 		for i := range leaf.count() {
 			index := int(leaf.triangleOffset) + i
-			vertices := mesh.vertices(index)
-			if boxOverlapsTriangle(box.center, box.extent, &vertices) && !callback(index, mesh.oriented(vertices)) {
+			a, b, c := mesh.Data.corners(index)
+			if boxOverlapsTriangle(&box.center, &box.extent, a, b, c) && !callback(index, mesh.triangle(index)) {
 				return
 			}
 		}
@@ -203,7 +167,7 @@ func OverlapMesh(mesh *Mesh, transform Transform, proxy *ShapeProxy) bool {
 	box := mesh.unscale(MakeAABB(local.Points, local.Radius))
 	return !mesh.Data.visit(&box, func(index int) bool {
 		vertices := mesh.vertices(index)
-		if !boxOverlapsTriangle(box.center, box.extent, &vertices) {
+		if !boxOverlapsTriangle(&box.center, &box.extent, &vertices[0], &vertices[1], &vertices[2]) {
 			return true
 		}
 		corners := mesh.scaled(vertices)
@@ -221,7 +185,7 @@ func collideMoverAndMesh(mesh *Mesh, mover *Capsule, callback func(PlaneResult) 
 		if reflected {
 			vertices[1], vertices[2] = vertices[2], vertices[1]
 		}
-		if !boxOverlapsTriangle(box.center, box.extent, &vertices) {
+		if !boxOverlapsTriangle(&box.center, &box.extent, &vertices[0], &vertices[1], &vertices[2]) {
 			return true
 		}
 		corners := mesh.scaled(vertices)

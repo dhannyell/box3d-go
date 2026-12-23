@@ -39,6 +39,18 @@ func overlapSiblings(leaf *treeNode, b *[2]treeNode) uint32 {
 	return a.overlaps(loadBounds(&b[0])) | a.overlaps(loadBounds(&b[1]))<<1
 }
 
+// enclose gives the node the box around two siblings. Min and Max have no fixed
+// order for the two zeros, so it selects the lanes like MinFloat and MaxFloat.
+func (n *treeNode) enclose(children *[2]treeNode) {
+	a, b := loadBounds(&children[0]), loadBounds(&children[1])
+	flagIndex := n.flagIndex
+	p := unsafe.Pointer(n)
+	a.lower.IfElse(a.lower.Less(b.lower), b.lower).StoreArray((*[4]float32)(p))
+	a.upper.IfElse(a.upper.Greater(b.upper), b.upper).StoreArray((*[4]float32)(unsafe.Add(p, unsafe.Offsetof(n.aabb.UpperBound))))
+	// The last lane went over the flags.
+	n.flagIndex = flagIndex
+}
+
 // centerBounds finds the smallest and the largest number of each axis.
 func centerBounds(centers []treeCenter, lower, upper *treeCenter) {
 	low := archsimd.LoadFloat32x4Array((*[4]float32)(&centers[0]))

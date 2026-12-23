@@ -63,14 +63,12 @@ func makeEmptyNode() treeNode {
 	}
 }
 
-// makeInternalNode returns the node above a pair of siblings.
-func makeInternalNode(nodes []treeNode, pair int) treeNode {
-	c1, c2 := &nodes[pair], &nodes[pair+1]
-	return treeNode{
-		aabb:          AABBUnion(c1.aabb, c2.aabb),
-		flagIndex:     uint32(pair) | (c1.flagIndex|c2.flagIndex)&movedNode,
-		heightOrShape: 1 + max(c1.height(), c2.height()),
-	}
+// setInternalNode puts a node above a pair of siblings.
+func setInternalNode(nodes []treeNode, index, pair int) {
+	node, children := &nodes[index], (*[2]treeNode)(nodes[pair:])
+	node.flagIndex = uint32(pair) | (children[0].flagIndex|children[1].flagIndex)&movedNode
+	node.heightOrShape = 1 + max(children[0].height(), children[1].height())
+	node.enclose(children)
 }
 
 type treeProxy struct {
@@ -198,7 +196,7 @@ func (t *DynamicTree) refreshAncestors(index int, rotate bool) {
 		if rotate {
 			t.rotateNodes(index)
 		}
-		t.nodes[index] = makeInternalNode(t.nodes, t.nodes[index].index())
+		setInternalNode(t.nodes, index, t.nodes[index].index())
 		index = int(t.parents[index])
 	}
 }
@@ -320,7 +318,7 @@ func (t *DynamicTree) rotateNodes(index int) {
 
 	// The sibling of the child has other nodes below it now.
 	sibling := bestDown ^ 1
-	nodes[sibling] = makeInternalNode(nodes, nodes[sibling].index())
+	setInternalNode(nodes, sibling, nodes[sibling].index())
 }
 
 func (t *DynamicTree) insertLeaf(aabb AABB, proxyId int, moved, rotate bool) {
@@ -351,7 +349,7 @@ func (t *DynamicTree) insertLeaf(aabb AABB, proxyId int, moved, rotate bool) {
 	t.linkChildren(pair)
 	proxy.node = int32(pair + 1)
 
-	t.nodes[sibling] = makeInternalNode(t.nodes, pair)
+	setInternalNode(t.nodes, sibling, pair)
 	t.checkOrder(sibling)
 	t.checkOrder(pair)
 	t.refreshAncestors(sibling, rotate)
@@ -480,8 +478,7 @@ func (t *DynamicTree) refit() {
 	for i := len(t.nodes) - 1; i >= 0; i-- {
 		node := &t.nodes[i]
 		if node.flagIndex&(leafNode|movedNode) == movedNode {
-			pair := node.index()
-			node.aabb = AABBUnion(t.nodes[pair].aabb, t.nodes[pair+1].aabb)
+			node.enclose((*[2]treeNode)(t.nodes[node.index():]))
 		}
 	}
 }
@@ -888,7 +885,7 @@ func (t *DynamicTree) buildSubtree(nodeIndex, startIndex, endIndex int) {
 	split := startIndex + partitionMid(t.leafIndices[startIndex:endIndex], t.leafCenters[startIndex:endIndex])
 	t.buildSubtree(pair, startIndex, split)
 	t.buildSubtree(pair+1, split, endIndex)
-	t.swapNodes[nodeIndex] = makeInternalNode(t.swapNodes, pair)
+	setInternalNode(t.swapNodes, nodeIndex, pair)
 }
 
 // gatherLeaves finds the leaves of a rebuild. A node that moved falls apart,

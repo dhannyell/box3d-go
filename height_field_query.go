@@ -76,8 +76,8 @@ func OverlapHeightField(heightField *HeightFieldData, transform Transform, proxy
 	return !heightField.visit(&bounds, func(row, column int) bool {
 		corners := heightField.corners(row, column)
 		first, second, turned := cellTriangle(corners, false), cellTriangle(corners, true), turnedTriangle(&corners)
-		return !(boxOverlapsTriangle(center, extent, &first) && triangleOverlapsProxy(&first, &local)) &&
-			!(boxOverlapsTriangle(center, extent, &turned) && triangleOverlapsProxy(&second, &local))
+		return !(boxOverlapsTriangle(&center, &extent, &first[0], &first[1], &first[2]) && triangleOverlapsProxy(&first, &local)) &&
+			!(boxOverlapsTriangle(&center, &extent, &turned[0], &turned[1], &turned[2]) && triangleOverlapsProxy(&second, &local))
 	})
 }
 
@@ -96,7 +96,7 @@ func collideMoverAndHeightField(h *HeightFieldData, mover *Capsule, callback fun
 			if i != 0 {
 				tested = turnedTriangle(&corners)
 			}
-			if !boxOverlapsTriangle(center, extent, &tested) {
+			if !boxOverlapsTriangle(&center, &extent, &tested[0], &tested[1], &tested[2]) {
 				continue
 			}
 			plane, ok := collideMoverAndTriangle(&t, mover)
