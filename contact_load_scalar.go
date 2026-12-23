@@ -5,6 +5,30 @@ package b3
 // This file moves the data between the structs of the world and the lanes. The
 // SIMD form in contact_load_simd.go loads whole vectors.
 
+func gatherBodies(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
+	var lanes [laneCount]*bodyState
+	selectStates(states, indices, &lanes)
+	out.gatherVelocities(&lanes)
+	out.gatherMotion(&lanes)
+}
+
+// gatherVelocities loads only the velocities, for the stages that do not need
+// the motion of the sub-step.
+func gatherVelocities(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
+	var lanes [laneCount]*bodyState
+	selectStates(states, indices, &lanes)
+	out.gatherVelocities(&lanes)
+}
+
+func selectStates(states []bodyState, indices *[laneCount]int, lanes *[laneCount]*bodyState) {
+	for i, index := range indices {
+		lanes[i] = &identityState
+		if index != nullIndex {
+			lanes[i] = &states[index]
+		}
+	}
+}
+
 func (r *bodyStateW) gatherVelocities(s *[laneCount]*bodyState) {
 	a, b, c, d := s[0], s[1], s[2], s[3]
 	r.v.gather(&a.linearVelocity, &b.linearVelocity, &c.linearVelocity, &d.linearVelocity)
@@ -79,9 +103,14 @@ func (r *manifoldPointW) gather(s *[laneCount]*Manifold, i int) {
 	r.normalImpulse = floatW{a.NormalImpulse, b.NormalImpulse, c.NormalImpulse, d.NormalImpulse}
 }
 
-// prepareRecycledContacts updates the recycled contacts of the lanes.
-func (context *stepContext) prepareRecycledContacts(contacts *[laneCount]*contact) {
+// recycleW updates the recycled contacts of the lanes. This form does all the
+// work in load.
+type recycleW struct{ any bool }
+
+func (*recycleW) load(context *stepContext, contacts *[laneCount]*contact) {
 	for _, c := range contacts {
 		c.prepareRecycledContact(context)
 	}
 }
+
+func (*recycleW) update(*manifoldPointW, *vec3W, *[laneCount]*Manifold, int) {}

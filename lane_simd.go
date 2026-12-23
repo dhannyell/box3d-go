@@ -125,18 +125,10 @@ var constants struct {
 
 func oneW() floatW { return constants.one }
 
-func twoW() floatW { return constants.two }
-
 func halfW() floatW { return constants.half }
 
 func tinyW() floatW { return constants.tiny }
 
 func epsilonW() floatW { return constants.epsilon }
-
-func speculativeW() floatW { return constants.speculative }
-
-func minFrictionW() floatW { return constants.minFriction }
-
-func toiW() floatW { return constants.toi }
 
 func indexW(i int) floatW { return constants.index[i] }

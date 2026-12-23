@@ -51,17 +51,24 @@ func (r *vec3W) gather(s *lanePointers, offset uintptr) {
 
 // gather loads the Quat at the offset in each struct.
 func (r *quatW) gather(s *lanePointers, offset uintptr) {
+	r.v.x, r.v.y, r.v.z, r.s = gatherFour(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], offset)
+}
+
+// gatherFour loads the four floats at the offset in each struct. A load into
+// one half of a vector is cheaper than a shuffle between the halves.
+func gatherFour(a, b, c, d, e, f, g, h unsafe.Pointer, offset uintptr) (r0, r1, r2, r3 floatW) {
 	var zero archsimd.Uint32x8
-	ae := zero.SetLo(load4(s[0], offset)).SetHi(load4(s[4], offset))
-	bf := zero.SetLo(load4(s[1], offset)).SetHi(load4(s[5], offset))
-	cg := zero.SetLo(load4(s[2], offset)).SetHi(load4(s[6], offset))
-	dh := zero.SetLo(load4(s[3], offset)).SetHi(load4(s[7], offset))
+	ae := zero.SetLo(load4(a, offset)).SetHi(load4(e, offset))
+	bf := zero.SetLo(load4(b, offset)).SetHi(load4(f, offset))
+	cg := zero.SetLo(load4(c, offset)).SetHi(load4(g, offset))
+	dh := zero.SetLo(load4(d, offset)).SetHi(load4(h, offset))
 	lo, hi := ae.InterleaveLoGrouped(bf).ReshapeToUint64s(), cg.InterleaveLoGrouped(dh).ReshapeToUint64s()
-	r.v.x.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
-	r.v.y.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r0.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r1.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
 	lo, hi = ae.InterleaveHiGrouped(bf).ReshapeToUint64s(), cg.InterleaveHiGrouped(dh).ReshapeToUint64s()
-	r.v.z.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
-	r.s.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r2.v = lo.InterleaveLoGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	r3.v = lo.InterleaveHiGrouped(hi).ReshapeToUint32s().BitsToFloat32()
+	return r0, r1, r2, r3
 }
 
 // lowHalves joins the low halves of a and b, and highHalves the high ones.
@@ -99,14 +106,44 @@ func gatherEight(s *lanePointers, offset uintptr) (r0, r1, r2, r3, r4, r5, r6, r
 	)
 }
 
-func (r *bodyStateW) gatherVelocities(s *[laneCount]*bodyState) {
-	r.v.x, r.v.y, r.v.z, _, r.w.x, r.w.y, r.w.z, _ = gatherEight(
-		pointers(s), unsafe.Offsetof(bodyState{}.linearVelocity))
+// statePointer gives the state of a body, or the identity for a static body.
+func statePointer(states []bodyState, index int) unsafe.Pointer {
+	if uint(index) < uint(len(states)) {
+		return unsafe.Pointer(&states[index])
+	}
+	return unsafe.Pointer(&identityState)
 }
 
-func (r *bodyStateW) gatherMotion(s *[laneCount]*bodyState) {
-	r.dp.x, r.dp.y, r.dp.z, _, r.dq.v.x, r.dq.v.y, r.dq.v.z, r.dq.s = gatherEight(
-		pointers(s), unsafe.Offsetof(bodyState{}.deltaPosition))
+func gatherBodies(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
+	const (
+		linear   = unsafe.Offsetof(bodyState{}.linearVelocity)
+		angular  = unsafe.Offsetof(bodyState{}.angularVelocity)
+		position = unsafe.Offsetof(bodyState{}.deltaPosition)
+		rotation = unsafe.Offsetof(bodyState{}.deltaRotation)
+	)
+	a, b := statePointer(states, indices[0]), statePointer(states, indices[1])
+	c, d := statePointer(states, indices[2]), statePointer(states, indices[3])
+	e, f := statePointer(states, indices[4]), statePointer(states, indices[5])
+	g, h := statePointer(states, indices[6]), statePointer(states, indices[7])
+	out.v.x, out.v.y, out.v.z, _ = gatherFour(a, b, c, d, e, f, g, h, linear)
+	out.w.x, out.w.y, out.w.z, _ = gatherFour(a, b, c, d, e, f, g, h, angular)
+	out.dp.x, out.dp.y, out.dp.z, _ = gatherFour(a, b, c, d, e, f, g, h, position)
+	out.dq.v.x, out.dq.v.y, out.dq.v.z, out.dq.s = gatherFour(a, b, c, d, e, f, g, h, rotation)
+}
+
+// gatherVelocities loads only the velocities, for the stages that do not need
+// the motion of the sub-step.
+func gatherVelocities(states []bodyState, indices *[laneCount]int, out *bodyStateW) {
+	const (
+		linear  = unsafe.Offsetof(bodyState{}.linearVelocity)
+		angular = unsafe.Offsetof(bodyState{}.angularVelocity)
+	)
+	a, b := statePointer(states, indices[0]), statePointer(states, indices[1])
+	c, d := statePointer(states, indices[2]), statePointer(states, indices[3])
+	e, f := statePointer(states, indices[4]), statePointer(states, indices[5])
+	g, h := statePointer(states, indices[6]), statePointer(states, indices[7])
+	out.v.x, out.v.y, out.v.z, _ = gatherFour(a, b, c, d, e, f, g, h, linear)
+	out.w.x, out.w.y, out.w.z, _ = gatherFour(a, b, c, d, e, f, g, h, angular)
 }
 
 // rows turns the lanes of a vector into rows of x, y, z and zero. Row i holds
