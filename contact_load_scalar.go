@@ -18,6 +18,20 @@ func (r *bodyStateW) gatherMotion(s *[laneCount]*bodyState) {
 	r.dq.s = floatW{a.deltaRotation.S, b.deltaRotation.S, c.deltaRotation.S, d.deltaRotation.S}
 }
 
+// scatterBodies writes the velocities. It skips a body that is not dynamic,
+// because workers can share it.
+func scatterBodies(states []bodyState, indices *[laneCount]int, body *bodyStateW) {
+	var skipped bodyState
+	var lanes [laneCount]*bodyState
+	for i, index := range indices {
+		lanes[i] = &skipped
+		if index != nullIndex && states[index].flags&dynamicFlag != 0 {
+			lanes[i] = &states[index]
+		}
+	}
+	body.scatter(&lanes)
+}
+
 // scatter writes the velocities of each lane.
 func (r *bodyStateW) scatter(s *[laneCount]*bodyState) {
 	a, b, c, d := s[0], s[1], s[2], s[3]
@@ -63,4 +77,11 @@ func (r *manifoldPointW) gather(s *[laneCount]*Manifold, i int) {
 	r.anchorB.gather(&a.AnchorB, &b.AnchorB, &c.AnchorB, &d.AnchorB)
 	r.separation = floatW{a.Separation, b.Separation, c.Separation, d.Separation}
 	r.normalImpulse = floatW{a.NormalImpulse, b.NormalImpulse, c.NormalImpulse, d.NormalImpulse}
+}
+
+// prepareRecycledContacts updates the recycled contacts of the lanes.
+func (context *stepContext) prepareRecycledContacts(contacts *[laneCount]*contact) {
+	for _, c := range contacts {
+		c.prepareRecycledContact(context)
+	}
 }

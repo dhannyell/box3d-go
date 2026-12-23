@@ -177,7 +177,7 @@ func prepareOverflow(context *stepContext) {
 }
 
 func (context *stepContext) prepareContact(constraint *contactConstraint, c *contact) {
-	c.prepareRecycledContact(context.sims, context.staticSims)
+	c.prepareRecycledContact(context)
 
 	indexA, indexB := decodeAwakeIndex(c.encodedBodySimA), decodeAwakeIndex(c.encodedBodySimB)
 	simA, simB := context.solverSim(indexA), context.solverSim(indexB)

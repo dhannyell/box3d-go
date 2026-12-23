@@ -50,15 +50,14 @@ func perpW(a vec3W) vec3W {
 	return p.mul(oneW().div(lengthSquared.sqrt()).where(lengthSquared.greater(tinyW())))
 }
 
-func (m *symMat3W) add(b *symMat3W) symMat3W {
-	return symMat3W{
-		xx: m.xx.add(b.xx), xy: m.xy.add(b.xy), xz: m.xz.add(b.xz),
-		yy: m.yy.add(b.yy), yz: m.yz.add(b.yz), zz: m.zz.add(b.zz),
-	}
+// setSum sets r to a + b.
+func (r *symMat3W) setSum(a, b *symMat3W) {
+	r.xx, r.xy, r.xz = a.xx.add(b.xx), a.xy.add(b.xy), a.xz.add(b.xz)
+	r.yy, r.yz, r.zz = a.yy.add(b.yy), a.yz.add(b.yz), a.zz.add(b.zz)
 }
 
-// invert returns the inverse of each lane, or zero for a singular matrix.
-func (m *symMat3W) invert() symMat3W {
+// setInverse sets r to the inverse of m, or to zero for a singular matrix.
+func (r *symMat3W) setInverse(m *symMat3W) {
 	xx := m.yy.mul(m.zz).sub(m.yz.mul(m.yz))
 	xy := m.xz.mul(m.yz).sub(m.xy.mul(m.zz))
 	xz := m.xy.mul(m.yz).sub(m.xz.mul(m.yy))
@@ -68,10 +67,8 @@ func (m *symMat3W) invert() symMat3W {
 
 	det := m.xx.mul(xx).add(m.xy.mul(xy).add(m.xz.mul(xz)))
 	inv := oneW().div(det).where(det.abs().greater(tinyW()))
-	return symMat3W{
-		xx: inv.mul(xx), xy: inv.mul(xy), xz: inv.mul(xz),
-		yy: inv.mul(yy), yz: inv.mul(yz), zz: inv.mul(zz),
-	}
+	r.xx, r.xy, r.xz = inv.mul(xx), inv.mul(xy), inv.mul(xz)
+	r.yy, r.yz, r.zz = inv.mul(yy), inv.mul(yz), inv.mul(zz)
 }
 
 // The helpers below read and write through pointers. A vec3W is too large for
@@ -127,13 +124,6 @@ func (r *vec3W) addCross(a, b *vec3W) {
 	y := a.z.mul(b.x).sub(a.x.mul(b.z))
 	z := a.x.mul(b.y).sub(a.y.mul(b.x))
 	r.x, r.y, r.z = r.x.add(x), r.y.add(y), r.z.add(z)
-}
-
-// setCrossSum sets r to a x b + c x d + e. r must not be an argument.
-func (r *vec3W) setCrossSum(a, b, c, d, e *vec3W) {
-	r.x = a.y.mul(b.z).sub(a.z.mul(b.y)).add(c.y.mul(d.z).sub(c.z.mul(d.y))).add(e.x)
-	r.y = a.z.mul(b.x).sub(a.x.mul(b.z)).add(c.z.mul(d.x).sub(c.x.mul(d.z))).add(e.y)
-	r.z = a.x.mul(b.y).sub(a.y.mul(b.x)).add(c.x.mul(d.y).sub(c.y.mul(d.x))).add(e.z)
 }
 
 // setInvRotate sets r to a rotated by the inverse of q. r must not be a.
