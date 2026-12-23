@@ -9,6 +9,10 @@ type geometryTable struct {
 	// These find the index of an item.
 	byPointer map[any]int
 	byContent map[string]int
+
+	// byReference is for a snapshot that stays in memory. The table then does
+	// not encode the data before encode, and so it can hold equal data twice.
+	byReference bool
 }
 
 type geometryItem struct {
@@ -16,7 +20,7 @@ type geometryItem struct {
 	// CompoundData.
 	data any
 
-	// content is the encoded data.
+	// content is the encoded data. It is nil in a table by reference.
 	content []byte
 }
 
@@ -40,24 +44,69 @@ func (t *geometryTable) add(data any) int {
 	if index, found := t.byPointer[data]; found {
 		return index
 	}
-	c := codec{geometries: t}
-	c.geometryData(&data)
-	return t.insert(data, c.data)
+	if t.byReference {
+		return t.addReference(data)
+	}
+	return t.insert(data, t.encodeItem(data))
 }
 
+func (t *geometryTable) addReference(data any) int {
+	if compound, ok := data.(*CompoundData); ok {
+		for i := range compound.children {
+			t.addChild(&compound.children[i].geometry)
+		}
+	}
+	if t.byPointer == nil {
+		t.byPointer = map[any]int{}
+	}
+	index := len(t.items)
+	t.items = append(t.items, geometryItem{data: data})
+	t.byPointer[data] = index
+	return index
+}
+
+func (t *geometryTable) addChild(g *geometry) {
+	switch g.shapeType {
+	case HullShape:
+		t.add(g.hull)
+	case MeshShape:
+		t.add(g.mesh.Data)
+	default:
+	}
+}
+
+func (t *geometryTable) encodeItem(data any) []byte {
+	c := codec{geometries: t}
+	c.geometryData(&data)
+	return c.data
+}
+
+// encode writes equal data once. A length of zero comes before the index of the
+// first equal item.
 func (t *geometryTable) encode() []byte {
 	var c codec
+	first := map[string]int{}
 	count := len(t.items)
 	integer(&c, &count)
 	for i := range t.items {
-		content := string(t.items[i].content)
-		c.string(&content)
+		content := t.items[i].content
+		if content == nil {
+			content = t.encodeItem(t.items[i].data)
+		}
+		text := string(content)
+		if index, found := first[text]; found {
+			var length int
+			integers(&c, &length, &index)
+			continue
+		}
+		first[text] = i
+		c.string(&text)
 	}
 	return c.data
 }
 
 func decodeGeometryTable(data []byte) (*geometryTable, error) {
-	t := &geometryTable{}
+	t := &geometryTable{byPointer: map[any]int{}, byContent: map[string]int{}}
 	c := codec{data: data, decoding: true}
 	var count int
 	integer(&c, &count)
@@ -68,6 +117,15 @@ func decodeGeometryTable(data []byte) (*geometryTable, error) {
 		if c.failed {
 			return nil, errDamagedData
 		}
+		if length == 0 {
+			var index int
+			integer(&c, &index)
+			if c.failed || index < 0 || len(t.items) <= index {
+				return nil, errDamagedData
+			}
+			t.items = append(t.items, t.items[index])
+			continue
+		}
 		// The table holds only the items before this one, so a compound cannot
 		// hold itself.
 		item := codec{data: content, decoding: true, geometries: t}
@@ -76,19 +134,12 @@ func decodeGeometryTable(data []byte) (*geometryTable, error) {
 		if item.failed || len(item.data) != 0 {
 			return nil, errDamagedData
 		}
+		t.byPointer[data] = len(t.items)
+		t.byContent[string(content)] = len(t.items)
 		t.items = append(t.items, geometryItem{data: data, content: content})
 	}
 	if c.failed || len(c.data) != 0 {
 		return nil, errDamagedData
-	}
-
-	// The indices are final now, so more snapshots can use the table.
-	items := t.items
-	t.items = nil
-	for _, item := range items {
-		if t.insert(item.data, item.content) != len(t.items)-1 {
-			return nil, errDamagedData
-		}
 	}
 	return t, nil
 }

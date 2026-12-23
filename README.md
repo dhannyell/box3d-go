@@ -220,23 +220,29 @@ application.
 
 ## Save and restore a world
 
-A snapshot holds the whole state of a world. Use it to save a game, or to go
-back in time for a rollback:
+A snapshot holds the whole state of a world. Use it to go back in time, for
+example for a rollback. It shares the meshes and the hulls with the world, so it
+stays small:
 
 ```go
-image, err := worldId.GetSnapshot()
-if err != nil {
-	return err
-}
+snapshot := worldId.GetSnapshot()
 // Step the world, then go back.
-if err := worldId.RestoreFromSnapshot(image); err != nil {
+if err := worldId.RestoreFromSnapshot(snapshot); err != nil {
 	return err
 }
 ```
 
-`b3.CreateWorldFromSnapshot` makes a new world from the same bytes. A snapshot
-does not hold the callbacks and the user data, so set the user data again after a
-restore. This part is experimental: a new version can change the format.
+To save a game, encode the snapshot. The bytes hold the geometry too:
+
+```go
+data := snapshot.Encode()
+// Write the data to a file and read it later.
+snapshot, err := b3.DecodeSnapshot(data)
+```
+
+`b3.CreateWorldFromSnapshot` makes a new world from a snapshot. A snapshot does
+not hold the callbacks and the user data, so set the user data again after a
+restore. The encoded format is experimental: a new version can change it.
 
 ## Differences from Box3D
 

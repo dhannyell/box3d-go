@@ -377,38 +377,84 @@ func TestSnapshotHoldsEveryField(t *testing.T) {
 func TestSnapshotAPI(t *testing.T) {
 	worldId := createSnapshotScene(t, 1)
 	stepAndHash(worldId, 30)
-	image, err := worldId.GetSnapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	snapshot := worldId.GetSnapshot()
 	want := stepAndHash(worldId, 30)
 
-	created, err := CreateWorldFromSnapshot(image, 2)
+	decoded, err := DecodeSnapshot(snapshot.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer DestroyWorld(created)
-	if got := stepAndHash(created, 30); !reflect.DeepEqual(want, got) {
-		t.Error("the created world takes other steps")
-	}
-	if err := worldId.RestoreFromSnapshot(image); err != nil {
-		t.Fatal(err)
-	}
-	if got := stepAndHash(worldId, 30); !reflect.DeepEqual(want, got) {
-		t.Error("the restored world takes other steps")
+	for name, s := range map[string]*Snapshot{"memory": snapshot, "decoded": decoded} {
+		created, err := CreateWorldFromSnapshot(s, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stepAndHash(created, 30); !reflect.DeepEqual(want, got) {
+			t.Errorf("%s: the created world takes other steps", name)
+		}
+		DestroyWorld(created)
+
+		// The steps after a restore must not change the snapshot.
+		for range 2 {
+			if err := worldId.RestoreFromSnapshot(s); err != nil {
+				t.Fatal(err)
+			}
+			if got := stepAndHash(worldId, 30); !reflect.DeepEqual(want, got) {
+				t.Errorf("%s: the restored world takes other steps", name)
+			}
+		}
 	}
 }
 
-func TestDamagedSnapshotDoesNotChangeTheWorld(t *testing.T) {
-	worldId := createSnapshotScene(t, 1)
-	stepAndHash(worldId, 5)
-	image, err := worldId.GetSnapshot()
+func TestSnapshotSharesTheGeometry(t *testing.T) {
+	worldId := createTestWorld(t)
+	bodyDef, shapeDef := DefaultBodyDef(), DefaultShapeDef()
+	body := CreateBody(worldId, &bodyDef)
+	mesh, err := CreateBoxMesh(Vec3{}, Vec3{X: 1, Y: 1, Z: 1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	shape := CreateMeshShape(body, &shapeDef, mesh, Vec3{X: 1, Y: 1, Z: 1})
+
+	// The hull of the compound is in no other shape.
+	compound, err := CreateCompound(&CompoundDef{Hulls: []CompoundHullDef{
+		{Hull: MakeCubeHull(2), Transform: TransformIdentity(), Material: DefaultSurfaceMaterial()},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	CreateBakedCompoundShape(body, &shapeDef, compound)
+	// Two hulls with the same content.
+	first := CreateHullShape(body, &shapeDef, MakeCubeHull(1))
+	second := CreateHullShape(body, &shapeDef, MakeCubeHull(1))
+
+	snapshot := worldId.GetSnapshot()
+	if err := worldId.RestoreFromSnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if shape.GetMesh().Data != mesh {
+		t.Error("the restored shape has a copy of the mesh")
+	}
+
+	decoded, err := DecodeSnapshot(snapshot.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worldId.RestoreFromSnapshot(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if shape.GetMesh().Data == mesh {
+		t.Error("the decoded snapshot depends on the old mesh")
+	}
+	if first.GetHull() != second.GetHull() {
+		t.Error("the bytes hold two equal hulls")
+	}
+}
+
+func TestDecodeDamagedSnapshot(t *testing.T) {
+	worldId := createSnapshotScene(t, 1)
 	stepAndHash(worldId, 5)
-	before := getWorldFromId(worldId).snapshot(&geometryTable{})
-	worldCount := GetWorldCount()
+	image := worldId.GetSnapshot().Encode()
 
 	damaged := map[string][]byte{"empty": nil, "cut": image[:len(image)-1], "header only": image[:snapshotHeaderSize]}
 	for _, offset := range []int{0, snapshotChecksumOffset, snapshotVersionOffset, snapshotSizeOffset, snapshotHeaderSize, len(image) - 1} {
@@ -417,17 +463,22 @@ func TestDamagedSnapshotDoesNotChangeTheWorld(t *testing.T) {
 		damaged[fmt.Sprintf("byte %d", offset)] = data
 	}
 	for name, data := range damaged {
-		if worldId.RestoreFromSnapshot(data) == nil {
-			t.Errorf("%s: no error from RestoreFromSnapshot", name)
-		}
-		if id, err := CreateWorldFromSnapshot(data, 1); err == nil || id.IsValid() {
-			t.Errorf("%s: CreateWorldFromSnapshot made a world", name)
+		if _, err := DecodeSnapshot(data); err == nil {
+			t.Errorf("%s: no error from DecodeSnapshot", name)
 		}
 	}
-	if GetWorldCount() != worldCount {
-		t.Error("a world is left over")
+
+	// An empty snapshot changes no world and makes none.
+	before, worldCount := worldId.Checksum(), GetWorldCount()
+	for _, empty := range []*Snapshot{nil, {}} {
+		if worldId.RestoreFromSnapshot(empty) == nil {
+			t.Error("no error from RestoreFromSnapshot")
+		}
+		if _, err := CreateWorldFromSnapshot(empty, 1); err == nil {
+			t.Error("no error from CreateWorldFromSnapshot")
+		}
 	}
-	if !bytes.Equal(getWorldFromId(worldId).snapshot(&geometryTable{}), before) {
-		t.Error("the damaged data changed the world")
+	if worldId.Checksum() != before || GetWorldCount() != worldCount {
+		t.Error("the empty snapshot changed a world")
 	}
 }

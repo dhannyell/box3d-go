@@ -26,8 +26,9 @@
 // or a text, and give it to [WorldId.Draw] after each step.
 //
 // [WorldId.GetSnapshot] saves the state of a world, and
-// [WorldId.RestoreFromSnapshot] goes back to it. A [Recording] holds the calls
-// that change a world, and a [Player] repeats them.
+// [WorldId.RestoreFromSnapshot] goes back to it. [Snapshot.Encode] gives the
+// bytes for a file. A [Recording] holds the calls that change a world, and a
+// [Player] repeats them.
 //
 // # Scalars
 //

@@ -1,11 +1,13 @@
 package b3
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 )
 
 var (
+	errEmptySnapshot   = errors.New("box3d: the snapshot is empty")
 	errNotASnapshot    = errors.New("box3d: the data is not a snapshot of box3d-go")
 	errSnapshotVersion = errors.New("box3d: another version of box3d-go made the snapshot")
 )
@@ -22,64 +24,106 @@ const (
 	snapshotHeaderSize     = snapshotSizeOffset + 8
 )
 
-// GetSnapshot returns the whole state of the simulation, for example to save a
-// game or to go back in time. A world that restores it takes the same next
-// steps, bit for bit.
+// Snapshot holds the whole state of a simulation at one moment. Get one from
+// [WorldId.GetSnapshot] or [DecodeSnapshot].
+//
+// A snapshot does not change, so many goroutines can read it, and a world can
+// restore it many times. It shares the hulls, the meshes and the other large
+// geometry with the world, so many snapshots of one world stay small.
+type Snapshot struct {
+	state      []byte
+	geometries *geometryTable
+}
+
+// GetSnapshot returns the whole state of the simulation, for example to go back
+// in time. A world that restores it takes the same next steps, bit for bit. To
+// save a game in a file, use [Snapshot.Encode].
 //
 // The snapshot holds the bodies, the shapes with their geometry, the joints and
 // the contacts. It does not hold what belongs to the application: the
 // callbacks, the user data, the worker count and the events of the last step.
-//
-// The snapshots are experimental. A new version of this package can change the
-// format, and then it gives an error for an old snapshot.
-func (id WorldId) GetSnapshot() ([]byte, error) {
+func (id WorldId) GetSnapshot() *Snapshot {
 	w := getWorldFromId(id).mustBeUnlocked()
-	var geometries geometryTable
-	state := w.snapshot(&geometries)
-	geometry := geometries.encode()
-
-	image := make([]byte, snapshotHeaderSize, snapshotHeaderSize+len(state)+len(geometry))
-	copy(image, snapshotMagic)
-	binary.LittleEndian.PutUint32(image[snapshotVersionOffset:], snapshotVersion)
-	binary.LittleEndian.PutUint64(image[snapshotSizeOffset:], uint64(len(state)))
-	image = append(append(image, state...), geometry...)
-	checksum := hashBytes(fnvOffsetBasis, image[snapshotVersionOffset:])
-	binary.LittleEndian.PutUint64(image[snapshotChecksumOffset:], checksum)
-	return image, nil
+	geometries := &geometryTable{byReference: true}
+	return &Snapshot{state: w.snapshot(geometries), geometries: geometries}
 }
 
-// RestoreFromSnapshot replaces the state of the world with the one of
-// [WorldId.GetSnapshot]. The world keeps its callbacks and its worker count.
+// Encode returns the snapshot as bytes, for a file or a network. The bytes also
+// hold a copy of the geometry, so they can be large.
+//
+// The format is experimental. A new version of this package can change it, and
+// then [DecodeSnapshot] gives an error for the old bytes.
+func (s *Snapshot) Encode() []byte {
+	if s.isEmpty() {
+		return nil
+	}
+	geometry := s.geometries.encode()
+	data := make([]byte, snapshotHeaderSize, snapshotHeaderSize+len(s.state)+len(geometry))
+	copy(data, snapshotMagic)
+	binary.LittleEndian.PutUint32(data[snapshotVersionOffset:], snapshotVersion)
+	binary.LittleEndian.PutUint64(data[snapshotSizeOffset:], uint64(len(s.state)))
+	data = append(append(data, s.state...), geometry...)
+	checksum := hashBytes(fnvOffsetBasis, data[snapshotVersionOffset:])
+	binary.LittleEndian.PutUint64(data[snapshotChecksumOffset:], checksum)
+	return data
+}
+
+// DecodeSnapshot returns the snapshot of [Snapshot.Encode]. The snapshot does
+// not use the data after the call.
+//
+// Damaged data gives an error. The checksum does not protect from an attacker,
+// so do not restore a snapshot from a source that you do not trust.
+func DecodeSnapshot(data []byte) (*Snapshot, error) {
+	if len(data) < snapshotHeaderSize || string(data[:snapshotChecksumOffset]) != snapshotMagic {
+		return nil, errNotASnapshot
+	}
+	if binary.LittleEndian.Uint32(data[snapshotVersionOffset:]) != snapshotVersion {
+		return nil, errSnapshotVersion
+	}
+	if binary.LittleEndian.Uint64(data[snapshotChecksumOffset:]) != hashBytes(fnvOffsetBasis, data[snapshotVersionOffset:]) {
+		return nil, errDamagedData
+	}
+	size := binary.LittleEndian.Uint64(data[snapshotSizeOffset:])
+	parts := bytes.Clone(data[snapshotHeaderSize:])
+	if size > uint64(len(parts)) {
+		return nil, errDamagedData
+	}
+	geometries, err := decodeGeometryTable(parts[size:])
+	if err != nil {
+		return nil, err
+	}
+	return &Snapshot{state: parts[:size:size], geometries: geometries}, nil
+}
+
+// RestoreFromSnapshot replaces the state of the world with the one of the
+// snapshot. The world keeps its callbacks and its worker count.
 //
 // The ids from the time of the snapshot work again in the world that made it.
 // The user data of every body, shape and joint is empty, so set it again. The
 // world must not have a recording.
 //
-// Damaged data gives an error, and the world does not change. The checksum does
-// not protect from an attacker, so do not restore a snapshot from a source that
-// you do not trust.
-func (id WorldId) RestoreFromSnapshot(image []byte) error {
+// An empty snapshot gives an error, and the world does not change. A snapshot
+// of [WorldId.GetSnapshot] gives no error.
+func (id WorldId) RestoreFromSnapshot(snapshot *Snapshot) error {
 	w := getWorldFromId(id).mustBeUnlocked()
 	if w.recording != nil {
 		panic("box3d: stop the recording before RestoreFromSnapshot")
 	}
-	state, geometries, err := openSnapshot(image)
-	if err != nil {
-		return err
+	if snapshot.isEmpty() {
+		return errEmptySnapshot
 	}
-	return w.restore(state, geometries)
+	return w.restore(snapshot.state, snapshot.geometries)
 }
 
-// CreateWorldFromSnapshot creates a world with the state of
-// [WorldId.GetSnapshot]. The worker count is the one of [WorldDef]. Set the
-// callbacks again, because the new world has none.
+// CreateWorldFromSnapshot creates a world with the state of the snapshot. The
+// worker count is the one of [WorldDef]. Set the callbacks again, because the
+// new world has none.
 //
 // An id names its world, so the ids of the old world do not work in the new one.
 // Find the bodies with a query such as [WorldId.OverlapAABB].
-func CreateWorldFromSnapshot(image []byte, workerCount int) (WorldId, error) {
-	state, geometries, err := openSnapshot(image)
-	if err != nil {
-		return WorldId{}, err
+func CreateWorldFromSnapshot(snapshot *Snapshot, workerCount int) (WorldId, error) {
+	if snapshot.isEmpty() {
+		return WorldId{}, errEmptySnapshot
 	}
 	def := DefaultWorldDef()
 	def.WorkerCount = workerCount
@@ -87,29 +131,11 @@ func CreateWorldFromSnapshot(image []byte, workerCount int) (WorldId, error) {
 	if !id.IsValid() {
 		return WorldId{}, errTooManyWorlds
 	}
-	if err := getWorldFromId(id).restore(state, geometries); err != nil {
+	if err := getWorldFromId(id).restore(snapshot.state, snapshot.geometries); err != nil {
 		DestroyWorld(id)
 		return WorldId{}, err
 	}
 	return id, nil
 }
 
-// openSnapshot checks the image and returns its two parts.
-func openSnapshot(image []byte) (state []byte, geometries *geometryTable, err error) {
-	if len(image) < snapshotHeaderSize || string(image[:snapshotChecksumOffset]) != snapshotMagic {
-		return nil, nil, errNotASnapshot
-	}
-	if binary.LittleEndian.Uint32(image[snapshotVersionOffset:]) != snapshotVersion {
-		return nil, nil, errSnapshotVersion
-	}
-	if binary.LittleEndian.Uint64(image[snapshotChecksumOffset:]) != hashBytes(fnvOffsetBasis, image[snapshotVersionOffset:]) {
-		return nil, nil, errDamagedData
-	}
-	size := binary.LittleEndian.Uint64(image[snapshotSizeOffset:])
-	parts := image[snapshotHeaderSize:]
-	if size > uint64(len(parts)) {
-		return nil, nil, errDamagedData
-	}
-	geometries, err = decodeGeometryTable(parts[size:])
-	return parts[:size], geometries, err
-}
+func (s *Snapshot) isEmpty() bool { return s == nil || len(s.state) == 0 }
