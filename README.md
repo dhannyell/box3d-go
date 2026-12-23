@@ -10,9 +10,9 @@
 Box2D. It simulates rigid bodies for games and other real-time programs. It needs
 no cgo, has no dependencies, and gives the same bits as the C code.
 
-**[![Convex bodies, ragdolls, dominoes and a washer in the box3d-go samples](samples/demo.gif)](https://dhannyell.github.io/box3d-go/)**
+**[![Gophers, dominoes and an explosion in the box3d-go samples](samples/demo.gif)](https://dhannyell.github.io/box3d-go/)**
 
-**[Open the live demo](https://dhannyell.github.io/box3d-go/)**: 147 samples that
+**[Open the live demo](https://dhannyell.github.io/box3d-go/)**: 148 samples that
 run in your browser. The demo needs WebGPU. It uses one worker, because
 [Go has no threads in WebAssembly](#why-the-browser-uses-one-worker). The
 [native samples](samples/README.md) use many.
@@ -254,3 +254,6 @@ lists each place where the port does something else, and why.
 
 MIT. This is a derivative work of Box3D, which is also MIT. See
 [LICENSE](LICENSE).
+
+The Go gopher in the samples was designed by Renée French and is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
