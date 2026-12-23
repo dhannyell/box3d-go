@@ -226,6 +226,7 @@ func (w *world) reportEndTouch(c *contact) {
 // GetContactEvents returns the contacts that began, ended or hit in the last
 // step. A shape reports them when its [ShapeDef] has EnableContactEvents or
 // EnableHitEvents.
+// The slices are valid until the next step or [WorldId.RestoreFromSnapshot].
 func (id WorldId) GetContactEvents() ContactEvents {
 	w := getWorldFromId(id).mustBeUnlocked()
 	return ContactEvents{

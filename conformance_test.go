@@ -143,7 +143,7 @@ var mathTrace = map[string]func(a *traceArgs) []float32{
 	"lerpFloat":       func(a *traceArgs) []float32 { return flat(LerpFloat(a.f(), a.f(), a.f())) },
 	"add":             func(a *traceArgs) []float32 { return flat(a.v3().Add(a.v3())) },
 	"sub":             func(a *traceArgs) []float32 { return flat(a.v3().Sub(a.v3())) },
-	"mul":             func(a *traceArgs) []float32 { return flat(Mul(a.v3(), a.v3())) },
+	"mul":             func(a *traceArgs) []float32 { return flat(MulComponents(a.v3(), a.v3())) },
 	"mulSV":           func(a *traceArgs) []float32 { s := a.f(); return flat(a.v3().Mul(s)) },
 	"mulAdd":          func(a *traceArgs) []float32 { return flat(MulAdd(a.v3(), a.f(), a.v3())) },
 	"mulSub":          func(a *traceArgs) []float32 { return flat(MulSub(a.v3(), a.f(), a.v3())) },

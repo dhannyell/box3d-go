@@ -321,8 +321,8 @@ func Neg(a Vec3) Vec3 {
 	return Vec3{X: -a.X, Y: -a.Y, Z: -a.Z}
 }
 
-// Mul returns the component-wise product of a and b.
-func Mul(a, b Vec3) Vec3 {
+// MulComponents returns the component-wise product of a and b.
+func MulComponents(a, b Vec3) Vec3 {
 	return Vec3{X: float32(a.X * b.X), Y: float32(a.Y * b.Y), Z: float32(a.Z * b.Z)}
 }
 
@@ -431,7 +431,7 @@ func Clamp(a, lower, upper Vec3) Vec3 {
 // away from zero. A negative scale stays negative.
 func SafeScale(a Vec3) Vec3 {
 	least := Vec3{X: MinScale, Y: MinScale, Z: MinScale}
-	return Mul(Sign(a), Max(Abs(a), least))
+	return MulComponents(Sign(a), Max(Abs(a), least))
 }
 
 // IsNormalizedQuat reports whether q has unit length.

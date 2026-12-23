@@ -176,6 +176,7 @@ func (w *world) reportSensorChanges(sensor *sensor, s *shape) {
 
 // GetSensorEvents returns the shapes that entered or left a sensor in the last
 // step. The sensor and the shape both need [ShapeDef].EnableSensorEvents.
+// The slices are valid until the next step or [WorldId.RestoreFromSnapshot].
 func (id WorldId) GetSensorEvents() SensorEvents {
 	w := getWorldFromId(id).mustBeUnlocked()
 	return SensorEvents{

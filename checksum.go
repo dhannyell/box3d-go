@@ -11,8 +11,8 @@ const (
 // Checksum returns a hash of the pose and the velocity of every body. Two
 // worlds that got the same calls have the same checksum on every machine, so
 // a replay or a network game can compare it to find a difference.
-func Checksum(worldId WorldId) uint64 {
-	return getWorldFromId(worldId).mustBeUnlocked().checksum()
+func (id WorldId) Checksum() uint64 {
+	return getWorldFromId(id).mustBeUnlocked().checksum()
 }
 
 func (w *world) checksum() uint64 {

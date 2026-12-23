@@ -25,7 +25,10 @@
 // To see a world, fill a [DebugDraw] with functions that draw a shape, a segment
 // or a text, and give it to [WorldId.Draw] after each step.
 //
-// The port is at its start. See PORTING.md for the order of the work.
+// [WorldId.GetSnapshot] saves the state of a world, and
+// [WorldId.RestoreFromSnapshot] goes back to it. [Snapshot.Encode] gives the
+// bytes for a file. A [Recording] holds the calls that change a world, and a
+// [Player] repeats them.
 //
 // # Scalars
 //

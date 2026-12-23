@@ -80,7 +80,7 @@ func (h *HeightFieldData) Point(x, z int) Vec3 { return h.point(z, x) }
 
 func (h *HeightFieldData) point(row, column int) Vec3 {
 	height := h.minHeight + float32(h.heightScale*float32(h.heights[row*h.columnCount+column]))
-	return Mul(h.scale, Vec3{X: float32(column), Y: height, Z: float32(row)})
+	return MulComponents(h.scale, Vec3{X: float32(column), Y: height, Z: float32(row)})
 }
 
 // cellCount returns the number of cells of a row and of a column.

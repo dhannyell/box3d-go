@@ -282,9 +282,9 @@ func (m *Mesh) neighborNormal(triangleIndex, edgeIndex int) (Vec3, bool) {
 	unscaled := normal.Mul(cs.Cosine).Add(outward.Mul(cs.Sine))
 	if m.isUniform() {
 		// The sign keeps the length, so there is nothing to normalize.
-		return Mul(Sign(scale), unscaled), true
+		return MulComponents(Sign(scale), unscaled), true
 	}
-	return Mul(m.inverseScale(), unscaled).Normalize(), true
+	return MulComponents(m.inverseScale(), unscaled).Normalize(), true
 }
 
 func (m *Mesh) isUniform() bool {
@@ -330,7 +330,7 @@ func (m *Mesh) isInVertexRing(triangleIndex, corner int, normal Vec3, tolerance 
 	ring := m.Data.rings[m.Data.ringStarts[vertex]:m.Data.ringStarts[vertex+1]]
 	if len(ring) == 0 {
 		t := m.vertices(triangleIndex)
-		faceNormal := Mul(cliffScale, makeNormalFromPoints(t[0], t[1], t[2])).Normalize()
+		faceNormal := MulComponents(cliffScale, makeNormalFromPoints(t[0], t[1], t[2])).Normalize()
 		cosAngle := normal.Dot(faceNormal)
 		return cosAngle > 0 && cosAngle*cosAngle >= 1-float32(tolerance*tolerance)
 	}
@@ -344,9 +344,9 @@ func (m *Mesh) isInVertexRing(triangleIndex, corner int, normal Vec3, tolerance 
 		direction := decodeDirection(code)
 		limit := tolerance
 		if !uniform {
-			limit = float32(limit * Mul(scale, direction).Len())
+			limit = float32(limit * MulComponents(scale, direction).Len())
 		}
-		if Mul(scale, normal).Dot(direction) > limit {
+		if MulComponents(scale, normal).Dot(direction) > limit {
 			return false
 		}
 	}

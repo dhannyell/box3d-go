@@ -70,11 +70,11 @@ func TestPlayerReachesTheRecordedStates(t *testing.T) {
 	const frameCount = 40
 	source := createSnapshotScene(t, 1)
 	source.Step(1.0/60, 4)
-	states := []uint64{Checksum(source)}
+	states := []uint64{source.Checksum()}
 	data := recordScene(source, func(worldId WorldId) {
 		for range frameCount {
 			stepAndLook(1)(worldId)
-			states = append(states, Checksum(worldId))
+			states = append(states, worldId.Checksum())
 		}
 	})
 
@@ -86,7 +86,7 @@ func TestPlayerReachesTheRecordedStates(t *testing.T) {
 	worldId := player.WorldId()
 	check := func(frame int) {
 		t.Helper()
-		if player.Frame() != frame || Checksum(worldId) != states[frame] || player.DivergeFrame() != -1 || player.Err() != nil {
+		if player.Frame() != frame || worldId.Checksum() != states[frame] || player.DivergeFrame() != -1 || player.Err() != nil {
 			t.Fatalf("the player is at frame %d and not %d, frame %d differs, error %v",
 				player.Frame(), frame, player.DivergeFrame(), player.Err())
 		}
@@ -246,9 +246,9 @@ func TestSeekUsesTheKeyframes(t *testing.T) {
 	const frameCount = 50
 	player := openPlayer(t, recordScene(createSnapshotScene(t, 1), stepAndLook(frameCount)))
 	player.SetKeyframePolicy(0, 4)
-	states := []uint64{Checksum(player.WorldId())}
+	states := []uint64{player.WorldId().Checksum()}
 	for player.StepFrame() {
-		states = append(states, Checksum(player.WorldId()))
+		states = append(states, player.WorldId().Checksum())
 	}
 	if len(states) != frameCount+1 || len(player.keyframes.items) != frameCount/4 {
 		t.Fatalf("got %d frames and %d keyframes", len(states)-1, len(player.keyframes.items))
@@ -257,7 +257,7 @@ func TestSeekUsesTheKeyframes(t *testing.T) {
 	// The states are right only if each keyframe is.
 	for frame := frameCount - 1; frame >= 0; frame-- {
 		player.SeekFrame(frame)
-		if player.Frame() != frame || Checksum(player.WorldId()) != states[frame] || player.DivergeFrame() != -1 {
+		if player.Frame() != frame || player.WorldId().Checksum() != states[frame] || player.DivergeFrame() != -1 {
 			t.Fatalf("the seek to frame %d is at frame %d, and frame %d differs", frame, player.Frame(), player.DivergeFrame())
 		}
 		if want := min(frame, 1); len(player.Queries()) != want {

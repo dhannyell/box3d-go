@@ -679,7 +679,7 @@ func flatJoints(worldId WorldId) []float32 {
 		hashInts(links, len(w.constraintGraph[i].joints))
 		hashInts(links, w.constraintGraph[i].joints...)
 	}
-	for _, event := range worldId.GetJointEvents().JointEvents {
+	for _, event := range worldId.GetJointEvents().Events {
 		hashInts(events, int(event.JointId.index1), event.UserData.(int))
 	}
 	return flat(links.Sum64(), values.Sum64(), events.Sum64())

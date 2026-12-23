@@ -360,7 +360,7 @@ for a stage that has no order yet.
 | `src/compound.h`, `src/compound.c` | `compound.go` | T3 | shapes2 | — | 1215 lines. The children, their tree, the queries and the contacts of a child. Depends on every other shape type. See D-025. |
 | `src/recording.h`, `src/recording.c`, `src/recording_ops.inl` | `recording.go`, `recording_ops.go`, `recording_wire.go`, `recording_query.go` | T2 | recording | — | 1932 lines. The records have the bytes of the reference; the file around them is of the port. See D-029. |
 | `src/replay.h`, `src/replay.c` | `replay.go`, `replay_ops.go`, `replay_query.go`, `replay_keyframe.go`, `replay_view.go` | T2 | recording | — | 4082 lines. Steps, seeks with keyframes, compares the states and the query hits, and shows the recorded queries. See D-030 and D-031. |
-| `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go`, `snapshot_joints.go`, `snapshot_geometry.go`, `codec.go` | T2 | recording | — | 1426 lines. Writes and reads every solver set, tree and pool. Internal until the recording uses it. See D-028. |
+| `src/world_snapshot.h`, `src/world_snapshot.c` | `snapshot.go`, `snapshot_api.go`, `snapshot_joints.go`, `snapshot_geometry.go`, `codec.go` | T2 | recording | — | 1426 lines. Writes and reads every solver set, tree and pool. The public functions are an extension of the port. See D-028 and D-032. |
 | `src/verstable.h` | Go map | T2 | — | — | No iteration reaches a result; see finding 4. |
 | `src/rapidhash.h` | `core.go` | T2 | — | — | One consumer. The port keeps the hash it needs and drops the header. |
 | `src/qsort.h` | `slices` package | T2 | — | — | Three consumers: `broad_phase.c`, `hull.c` and `sensor.c`. See finding 4. |

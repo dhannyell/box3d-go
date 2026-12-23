@@ -77,7 +77,7 @@ type Counters struct {
 	// ColorCounts holds the contacts and the joints of each color. The solver
 	// handles the ones of a color together. The last count is the rest, which
 	// it handles one by one.
-	ColorCounts [graphColorCount]int
+	ColorCounts []int
 
 	// SATCallCount is the number of hull pairs that the last step tested.
 	// SATCacheHitCount is how many of them kept the axis of the step before.
@@ -85,7 +85,7 @@ type Counters struct {
 	SATCacheHitCount int
 
 	// ManifoldCounts holds the contacts with 1, 2 and more manifolds.
-	ManifoldCounts [maxManifolds]int
+	ManifoldCounts []int
 
 	// The largest iteration counts of a time of impact since the world began.
 	// High counts mean that fast bodies are hard to stop.
@@ -1176,5 +1176,5 @@ type JointEvent struct {
 // JointEvents holds the joint events of the last step. The slice is valid
 // until the next step.
 type JointEvents struct {
-	JointEvents []JointEvent
+	Events []JointEvent
 }

@@ -406,7 +406,7 @@ func ExampleWorldId_GetJointEvents() {
 
 	for range 60 {
 		world.Step(1.0/60, 4)
-		for _, event := range world.GetJointEvents().JointEvents {
+		for _, event := range world.GetJointEvents().Events {
 			fmt.Println("the", event.UserData, "breaks")
 			b3.DestroyJoint(event.JointId, true)
 		}

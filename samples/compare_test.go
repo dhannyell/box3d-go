@@ -35,7 +35,7 @@ func TestCompareScenesMatchTheReference(t *testing.T) {
 				}
 				world.Step(1.0/60, 4)
 			}
-			if got := b3.Checksum(world); got != want[scene.Name].checksum {
+			if got := world.Checksum(); got != want[scene.Name].checksum {
 				t.Errorf("checksum %#x, want %#x", got, want[scene.Name].checksum)
 			}
 		})

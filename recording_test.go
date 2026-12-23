@@ -90,7 +90,7 @@ func TestRecordingHoldsTheStart(t *testing.T) {
 		}
 	}
 	stepBoth()
-	start := Checksum(recorded)
+	start := recorded.Checksum()
 	var recording Recording
 	recorded.StartRecording(&recording)
 	if recording.Bytes() != nil {
@@ -101,7 +101,7 @@ func TestRecordingHoldsTheStart(t *testing.T) {
 	recorded.StopRecording()
 	size := len(recording.Bytes())
 	stepBoth()
-	if Checksum(recorded) != Checksum(plain) {
+	if recorded.Checksum() != plain.Checksum() {
 		t.Fatal("the recording changed the simulation")
 	}
 
@@ -125,7 +125,7 @@ func TestRecordingHoldsTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	op, values, _ := nextRecord(records)
-	if op != opStateHash || binary.LittleEndian.Uint64(values[4:]) != start || Checksum(restored) != start {
+	if op != opStateHash || binary.LittleEndian.Uint64(values[4:]) != start || restored.Checksum() != start {
 		t.Fatal("the recording does not hold the state of the start")
 	}
 

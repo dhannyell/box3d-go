@@ -13,7 +13,7 @@ const laneCount = 8
 // The vector instructions of the lanes need AVX2.
 func init() {
 	if !archsimd.X86.AVX2() {
-		panic("b3: the box3d_simd tag needs a CPU with AVX2")
+		panic("box3d: the box3d_simd tag needs a CPU with AVX2")
 	}
 	constants.one, constants.two, constants.half = splatW(1), splatW(2), splatW(0.5)
 	constants.tiny, constants.epsilon = splatW(scalarTiny), splatW(scalarEpsilon)
