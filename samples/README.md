@@ -90,3 +90,7 @@ without a window.
 
 The scenes come from the samples of [Box3D](https://github.com/erincatto/box3d),
 by Erin Catto, under the MIT license.
+
+"Gophers" in [`gopher.go`](gopher.go) is not in the C samples. The Go gopher was
+designed by Renée French and is licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
