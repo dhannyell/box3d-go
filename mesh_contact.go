@@ -78,7 +78,7 @@ type meshScratch struct {
 
 // triangleSurface is a mesh or a height field.
 type triangleSurface interface {
-	triangle(triangleIndex int) [3]Vec3
+	triangleCorners(triangleIndex int) (a, b, c Vec3)
 	neighborNormal(triangleIndex, edgeIndex int) (Vec3, bool)
 	isConvexVertex(triangleIndex, corner int) bool
 	isInVertexRing(triangleIndex, corner int, normal Vec3, tolerance float32) bool
@@ -445,11 +445,18 @@ func (c *meshCollision) isCulled(triangle *[3]Vec3) bool {
 	if c.shape.shapeType != HullShape {
 		return false
 	}
-	box := AABBInflate(AABB{
-		LowerBound: Min(triangle[0], Min(triangle[1], triangle[2])),
-		UpperBound: Max(triangle[0], Max(triangle[1], triangle[2])),
-	}, c.hullLimit())
-	return !boxesOverlap(&box, &c.shape.hull.aabb)
+	v1, v2, v3 := &triangle[0], &triangle[1], &triangle[2]
+	lower, upper, limit := &c.shape.hull.aabb.LowerBound, &c.shape.hull.aabb.UpperBound, c.hullLimit()
+	return areOutside(v1.X, v2.X, v3.X, lower.X, upper.X, limit) ||
+		areOutside(v1.Y, v2.Y, v3.Y, lower.Y, upper.Y, limit) ||
+		areOutside(v1.Z, v2.Z, v3.Z, lower.Z, upper.Z, limit)
+}
+
+// areOutside reports whether three numbers are on the same side of an interval
+// and farther from it than the limit.
+func areOutside(a, b, c, lower, upper, limit float32) bool {
+	return a+limit < lower && b+limit < lower && c+limit < lower ||
+		a-limit > upper && b-limit > upper && c-limit > upper
 }
 
 // collideTriangle finds the points of one triangle, before the neighbor tests.
@@ -567,9 +574,11 @@ func (c *meshCollision) collideTriangles(caches []triangleCache) {
 	c.manifolds, c.points = c.manifolds[:0], c.points[:0]
 	for i := range caches {
 		cache := &caches[i]
-		triangle := c.mesh.triangle(cache.triangleIndex)
-		for j, v := range triangle {
-			triangle[j] = MulMV(c.matrix, v).Add(c.transform.P)
+		v1, v2, v3 := c.mesh.triangleCorners(cache.triangleIndex)
+		triangle := [3]Vec3{
+			MulMV(c.matrix, v1).Add(c.transform.P),
+			MulMV(c.matrix, v2).Add(c.transform.P),
+			MulMV(c.matrix, v3).Add(c.transform.P),
 		}
 		if c.isCulled(&triangle) {
 			cache.satCache = SATCache{}

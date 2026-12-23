@@ -267,6 +267,39 @@ func cullEdgeLanes(blocks []edgeLanes, edges featureSet, point vec3Bits, bound u
 	return kept
 }
 
+// facingEdges returns, for each edge of a triangle, the full edges of the hull
+// that make a face of the Minkowski difference with it.
+func (h *HullData) facingEdges(triangleEdges *[3]Vec3, normal Vec3) [3]featureSet {
+	var pairs [3]featureSet
+	directions := [3]vec3Bits{toBits(triangleEdges[0]), toBits(triangleEdges[1]), toBits(triangleEdges[2])}
+	facingEdgeLanes(h.columns.edges, &directions, toBits(normal), &pairs)
+
+	// The end of the last block repeats an edge.
+	valid := firstFeatures(len(h.edges) / 2)
+	for j := range pairs {
+		pairs[j][0] &= valid[0]
+		pairs[j][1] &= valid[1]
+	}
+	return pairs
+}
+
+//go:noinline
+func facingEdgeLanes(blocks []edgeLanes, directions *[3]vec3Bits, normal vec3Bits, pairs *[3]featureSet) {
+	var zero archsimd.Float32x8
+	nx, ny, nz := normal.splat()
+	for i := range blocks {
+		b := &blocks[i]
+		bcd := b.direction.dot(nx, ny, nz)
+		for j := range directions {
+			x, y, z := directions[j].splat()
+			cab, dab := b.normal1.dot(x, y, z), b.normal2.dot(x, y, z)
+			crosses := cab.mul(dab).v.Less(zero)
+			pairs[j].setBlock(i, crosses.And(cab.mul(bcd).v.Greater(zero)).ToBits())
+		}
+	}
+	clearUpper()
+}
+
 // vec3LaneBits holds the bits of eight vectors.
 type vec3LaneBits struct {
 	x, y, z [laneCount]uint32

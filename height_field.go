@@ -276,6 +276,11 @@ func (h *HeightFieldData) triangle(triangleIndex int) [3]Vec3 {
 	return cellTriangle(h.windingCorners(row, column), odd)
 }
 
+func (h *HeightFieldData) triangleCorners(triangleIndex int) (a, b, c Vec3) {
+	t := h.triangle(triangleIndex)
+	return t[0], t[1], t[2]
+}
+
 // vertexIndices returns the points of a triangle, in the order of its corners.
 func (h *HeightFieldData) vertexIndices(triangleIndex int) [3]int {
 	row, column, odd := h.cell(triangleIndex)

@@ -30,7 +30,17 @@ func (m *Mesh) scaled(t [3]Vec3) [3]Vec3 {
 // triangle returns the corners of a triangle with the scale, in
 // counter-clockwise order.
 func (m *Mesh) triangle(triangleIndex int) [3]Vec3 {
-	return m.oriented(m.vertices(triangleIndex))
+	a, b, c := m.triangleCorners(triangleIndex)
+	return [3]Vec3{a, b, c}
+}
+
+func (m *Mesh) triangleCorners(triangleIndex int) (a, b, c Vec3) {
+	t, vertices := &m.Data.triangles[triangleIndex], m.Data.vertices
+	a, b, c = Mul(m.Scale, vertices[t[0]]), Mul(m.Scale, vertices[t[1]]), Mul(m.Scale, vertices[t[2]])
+	if m.isReflected() {
+		b, c = c, b
+	}
+	return a, b, c
 }
 
 // oriented applies the scale and keeps the counter-clockwise order.
@@ -51,12 +61,17 @@ func isEdgeSeparating(edge, sum, other, extent Vec3) bool {
 	return anyPositive(distance.Sub(modifiedCross(Abs(edge), extent).Mul(2)))
 }
 
+// isAxisSeparating tests the coordinates of three corners against one axis of a
+// box. The builtin min and max are slower, because they check for NaN.
+func isAxisSeparating(a, b, c, extent float32) bool {
+	return (a > extent && b > extent && c > extent) || (a < -extent && b < -extent && c < -extent)
+}
+
 // boxOverlapsTriangle uses the separating axis test.
 func boxOverlapsTriangle(center, extent Vec3, t *[3]Vec3) bool {
 	v1, v2, v3 := t[0].Sub(center), t[1].Sub(center), t[2].Sub(center)
-	if min(v1.X, v2.X, v3.X)-extent.X > 0 || max(v1.X, v2.X, v3.X)+extent.X < 0 ||
-		min(v1.Y, v2.Y, v3.Y)-extent.Y > 0 || max(v1.Y, v2.Y, v3.Y)+extent.Y < 0 ||
-		min(v1.Z, v2.Z, v3.Z)-extent.Z > 0 || max(v1.Z, v2.Z, v3.Z)+extent.Z < 0 {
+	if isAxisSeparating(v1.X, v2.X, v3.X, extent.X) || isAxisSeparating(v1.Y, v2.Y, v3.Y, extent.Y) ||
+		isAxisSeparating(v1.Z, v2.Z, v3.Z, extent.Z) {
 		return false
 	}
 
@@ -114,26 +129,40 @@ func (m *Mesh) unscale(bounds AABB) meshBox {
 // box, until the function returns false. It reports whether it came to the
 // end.
 func (m *MeshData) visit(box *meshBox, callback func(triangleIndex int) bool) bool {
-	var buffer [meshStackSize]int
+	var buffer [meshStackSize]int32
 	stack := append(buffer[:0], 0)
-	for len(stack) > 0 {
-		index := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		node := &m.nodes[index]
-		if !node.overlaps(&box.bounds) {
-			continue
+	for {
+		var leaf *meshNode
+		if leaf, stack = m.nextLeaf(stack, &box.bounds); leaf == nil {
+			return true
 		}
-		if !node.isLeaf() {
-			stack = append(stack, index+node.count(), index+1)
-			continue
-		}
-		for i := range node.count() {
-			if !callback(int(node.triangleOffset) + i) {
+		for i := range leaf.count() {
+			if !callback(int(leaf.triangleOffset) + i) {
 				return false
 			}
 		}
 	}
-	return true
+}
+
+// nextLeaf takes nodes from the stack until it finds a leaf that overlaps the
+// box. It returns nil at the end.
+func (m *MeshData) nextLeaf(stack []int32, bounds *AABB) (*meshNode, []int32) {
+	for len(stack) > 0 {
+		index := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for {
+			node := &m.nodes[index]
+			if !node.overlaps(bounds) {
+				break
+			}
+			if node.isLeaf() {
+				return node, stack
+			}
+			stack = append(stack, index+int32(node.count()))
+			index++
+		}
+	}
+	return nil, stack
 }
 
 // QueryMesh calls a function with the corners of each triangle that overlaps a
@@ -141,10 +170,21 @@ func (m *MeshData) visit(box *meshBox, callback func(triangleIndex int) bool) bo
 // triangles can be close to the box without touching it.
 func QueryMesh(mesh *Mesh, bounds AABB, callback func(triangleIndex int, triangle [3]Vec3) bool) {
 	box := mesh.unscale(bounds)
-	mesh.Data.visit(&box, func(index int) bool {
-		vertices := mesh.vertices(index)
-		return !boxOverlapsTriangle(box.center, box.extent, &vertices) || callback(index, mesh.oriented(vertices))
-	})
+	var buffer [meshStackSize]int32
+	stack := append(buffer[:0], 0)
+	for {
+		var leaf *meshNode
+		if leaf, stack = mesh.Data.nextLeaf(stack, &box.bounds); leaf == nil {
+			return
+		}
+		for i := range leaf.count() {
+			index := int(leaf.triangleOffset) + i
+			vertices := mesh.vertices(index)
+			if boxOverlapsTriangle(box.center, box.extent, &vertices) && !callback(index, mesh.oriented(vertices)) {
+				return
+			}
+		}
+	}
 }
 
 // ComputeMeshAABB returns a box around a mesh that is moved by a transform.

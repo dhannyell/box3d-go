@@ -45,6 +45,8 @@ func firstFeatures(count int) featureSet {
 	return featureSet{math.MaxUint64, 1<<(count-64) - 1}
 }
 
+func (s *featureSet) has(i int) bool { return s[i>>6&1]>>(i&63)&1 != 0 }
+
 func (s *featureSet) count() int { return bits.OnesCount64(s[0]) + bits.OnesCount64(s[1]) }
 
 // next returns the first feature of the set from i on, or nullIndex.
