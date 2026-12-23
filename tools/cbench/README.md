@@ -51,24 +51,24 @@ reference. After a change of the reference, take the new checksums from
 
 ## Results
 
-AMD Ryzen 7 5800X3D 8-Core Processor, Windows, GCC, Go 1.27, 2026-12-22. The port has the `box3d_simd` tag.
+AMD Ryzen 7 5800X3D 8-Core Processor, Windows, GCC, Go 1.27, 2026-12-23. The port has the `box3d_simd` tag.
 
 | Scene | Reference, 1 worker | Port, 1 worker | Ratio | Reference, 8 workers | Port, 8 workers | Ratio |
 |---|---:|---:|---:|---:|---:|---:|
-| `large_pyramid` | 907 ms | 1642 ms | 1.81x | 189 ms | 350 ms | 1.85x |
-| `many_pyramids` | 824 ms | 1506 ms | 1.83x | 141 ms | 290 ms | 2.06x |
-| `joint_grid` | 1076 ms | 1360 ms | 1.26x | 176 ms | 251 ms | 1.43x |
-| `rain` | 1898 ms | 2658 ms | 1.40x | 401 ms | 582 ms | 1.45x |
-| `convex_pile` | 5477 ms | 10191 ms | 1.86x | 990 ms | 1872 ms | 1.89x |
-| `washer` | 14945 ms | 24528 ms | 1.64x | 2861 ms | 4627 ms | 1.62x |
-| `mesh_drop` | 1337 ms | 2346 ms | 1.75x | 256 ms | 522 ms | 2.04x |
+| `large_pyramid` | 904 ms | 1148 ms | 1.27x | 185 ms | 260 ms | 1.41x |
+| `many_pyramids` | 832 ms | 1065 ms | 1.28x | 153 ms | 220 ms | 1.44x |
+| `joint_grid` | 1062 ms | 1287 ms | 1.21x | 179 ms | 238 ms | 1.33x |
+| `rain` | 1740 ms | 2106 ms | 1.21x | 362 ms | 463 ms | 1.28x |
+| `convex_pile` | 5326 ms | 6116 ms | 1.15x | 983 ms | 1144 ms | 1.16x |
+| `washer` | 14759 ms | 19254 ms | 1.30x | 2866 ms | 3677 ms | 1.28x |
+| `mesh_drop` | 1357 ms | 1696 ms | 1.25x | 258 ms | 337 ms | 1.31x |
 
 | Workers | Port over reference | Reference speedup | Port speedup | Without the tag |
 |---:|---:|---:|---:|---:|
-| 1 | 1.64x | 1.00x | 1.00x | 3.01x |
-| 2 | 1.62x | 1.87x | 1.89x | 3.00x |
-| 4 | 1.62x | 3.35x | 3.38x | 2.92x |
-| 8 | 1.74x | 5.33x | 5.00x | 3.02x |
+| 1 | 1.24x | 1.00x | 1.00x | 2.80x |
+| 2 | 1.24x | 1.87x | 1.87x | 2.83x |
+| 4 | 1.25x | 3.35x | 3.31x | 2.71x |
+| 8 | 1.31x | 5.26x | 4.96x | 2.80x |
 
 The build without the tag has two runs of each side, not four. The reference
 uses AVX2 in both comparisons.
